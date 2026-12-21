@@ -67,7 +67,9 @@ cargo run --release
 If no server is running yet, HomeTube shows you how to set one up. `hometube --help` lists the
 command line options.
 
-## Credits
+## License and credits
+
+HomeTube is under the [MIT License](LICENSE).
 
 Roboto and Material Symbols are by Google, under the Apache License 2.0. HomeTube is not connected
 to YouTube, Google or Invidious.
