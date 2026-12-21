@@ -42,17 +42,38 @@ To install only the app, for example because you already have an Invidious serve
 curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | bash -s -- --no-server
 ```
 
+## Install (Windows)
+
+For 64-bit Windows 10 or 11:
+
+1. Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) and
+   open it. It runs the Invidious server.
+2. Download and open
+   **[HomeTube-Setup.exe](https://github.com/shrx74/hometube/releases/latest/download/HomeTube-Setup.exe)**.
+3. Open HomeTube, go to **Server settings**, and start the server from there.
+
+The installer isn't signed, so Windows may warn about an unknown publisher. To continue, choose
+**More info**, then **Run anyway**.
+
+The Windows version is new and has had little testing on real computers. Please
+[report problems](https://github.com/shrx74/hometube/issues). For the best download quality, also
+install ffmpeg by running `winget install Gyan.FFmpeg` in a terminal.
+
 ## Update
 
-Run the install command again. It updates both the app and the server.
+On Linux, run the install command again. It updates both the app and the server. On Windows,
+download and open the newest installer.
 
 ## Uninstall
+
+On Windows, remove HomeTube in Settings, under Apps. On Linux, run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | bash -s -- --uninstall
 ```
 
-This keeps Docker and your library, which is in `~/.local/share/hometube`.
+Both keep Docker and your library, which is in `~/.local/share/hometube` on Linux and
+`%APPDATA%\HomeTube` on Windows.
 
 ## Build it yourself
 
@@ -71,5 +92,6 @@ command line options.
 
 HomeTube is under the [MIT License](LICENSE).
 
+The Windows installer includes [mpv](https://mpv.io)'s video library, under the LGPL 2.1 or later.
 Roboto and Material Symbols are by Google, under the Apache License 2.0. HomeTube is not connected
 to YouTube, Google or Invidious.
