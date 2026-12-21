@@ -11,7 +11,7 @@ RUST_NEEDED="1.96"
 BIN="/usr/local/bin/hometube"
 DESKTOP="/usr/local/share/applications/hometube.desktop"
 ICON="/usr/local/share/icons/hicolor/scalable/apps/hometube.svg"
-STATS="http://127.0.0.1:3000/api/v1/stats"
+STATS="http://127.0.0.1:28473/api/v1/stats"
 
 WORK=""
 NOTES=()
@@ -191,11 +191,6 @@ answers() { curl -fsS --max-time 5 "$STATS" >/dev/null 2>&1; }
 
 start_server() {
     say "Starting the Invidious server"
-    local data="${XDG_DATA_HOME:-$HOME/.local/share}/hometube"
-    if [ ! -f "$data/invidious/docker-compose.yml" ] && answers; then
-        echo "An Invidious server is already running on port 3000. HomeTube will use that one."
-        return
-    fi
     local dir
     dir="$("$BIN" --server-files)" || { note "The server's setup file couldn't be written."; return; }
     if ! sudo docker compose -f "$dir/docker-compose.yml" up -d --pull always </dev/null; then

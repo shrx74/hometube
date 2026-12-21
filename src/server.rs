@@ -114,7 +114,7 @@ impl Progress {
         let all = self.lines.join("\n").to_lowercase();
         let has = |w: &[&str]| w.iter().any(|w| all.contains(w));
         if has(&["address already in use", "port is already allocated"]) {
-            Some("Another program on this computer is already using port 3000. Close it, then try again.")
+            Some("Another program on this computer is already using port 28473. Close it, then try again.")
         } else if has(&["no space left"]) {
             Some("The disk is full. Free some space, then try again.")
         } else if has(&[
@@ -143,6 +143,11 @@ pub struct Helper {
     looked: Arc<Mutex<Option<Instant>>>,
 }
 
+/// The port on this computer, then the one inside Docker. See `api::DEFAULT_SERVER`.
+const PORTS: &str = "127.0.0.1:28473:3000";
+/// The same, as written before version 0.1.2.
+const OLD_PORTS: &str = "127.0.0.1:3000:3000";
+
 const COMPOSE: &str = r#"# Made by HomeTube. Runs Invidious on this computer only.
 name: hometube-invidious
 services:
@@ -150,7 +155,7 @@ services:
     image: quay.io/invidious/invidious:latest
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:3000"
+      - "@PORTS@"
     environment:
       INVIDIOUS_CONFIG: |
         db:
@@ -231,6 +236,7 @@ fn secret() -> String {
 
 pub fn compose_text() -> String {
     COMPOSE
+        .replace("@PORTS@", PORTS)
         .replace("@COMPANION@", &secret())
         .replace("@HMAC@", &secret())
 }
@@ -474,7 +480,7 @@ impl Helper {
             "waiting" => p.finished = true,
             "failed" => {
                 p.failed = true;
-                p.take("Error response from daemon: Bind for 127.0.0.1:3000 failed: port is already allocated");
+                p.take("Error response from daemon: Bind for 127.0.0.1:28473 failed: port is already allocated");
             }
             _ => {}
         }
@@ -506,9 +512,22 @@ impl Helper {
         let file = self.dir.join("docker-compose.yml");
         // Keep an existing file: its keys belong to the server that is already set up.
         if !file.exists() {
-            std::fs::write(file, compose_text())?;
+            return std::fs::write(file, compose_text());
+        }
+        let text = std::fs::read_to_string(&file)?;
+        if text.contains(OLD_PORTS) {
+            // Written beside it first, so that the keys can't get lost halfway.
+            let new = self.dir.join("docker-compose.yml.new");
+            std::fs::write(&new, text.replace(OLD_PORTS, PORTS))?;
+            std::fs::rename(new, file)?;
         }
         Ok(())
+    }
+
+    /// True when the server set up here answers at `api::DEFAULT_SERVER`.
+    pub fn on_new_port(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("docker-compose.yml"))
+            .is_ok_and(|t| t.contains(PORTS))
     }
 
     pub fn start(&self, ctx: &Context) {
@@ -628,6 +647,26 @@ mod tests {
     }
 
     #[test]
+    fn an_older_setup_moves_and_keeps_its_keys() {
+        let root = std::env::temp_dir().join(format!("hometube-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let h = Helper::new(&root);
+        assert!(!h.on_new_port());
+        let now = compose_text();
+        assert!(crate::api::DEFAULT_SERVER.ends_with(PORTS.trim_end_matches(":3000")));
+        std::fs::create_dir_all(&h.dir).unwrap();
+        let file = h.dir.join("docker-compose.yml");
+        std::fs::write(&file, now.replace(PORTS, OLD_PORTS)).unwrap();
+        assert!(!h.on_new_port());
+        for _ in 0..2 {
+            h.write_files().unwrap();
+            assert!(h.on_new_port());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), now);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn words_survive_the_shell() {
         let r = Runner {
             program: "echo",
@@ -655,7 +694,7 @@ mod tests {
         assert_eq!(p.stage(), "Downloading the server, part 2 of 3");
         p.take(" Container hometube-invidious-companion-1 Creating ");
         assert_eq!(p.stage(), "Starting the server");
-        p.take("Bind for 127.0.0.1:3000 failed: port is already allocated");
-        assert!(p.reason().unwrap().contains("port 3000"));
+        p.take("Bind for 127.0.0.1:28473 failed: port is already allocated");
+        assert!(p.reason().unwrap().contains("port 28473"));
     }
 }

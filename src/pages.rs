@@ -2117,7 +2117,7 @@ impl App {
                         let f = text_field(
                             ui,
                             &mut address,
-                            "http://127.0.0.1:3000",
+                            crate::api::DEFAULT_SERVER,
                             w - bw - 12.0,
                             &pal,
                         );
@@ -2508,13 +2508,13 @@ impl App {
             tail(ui, &progress.lines, 0, 12, &pal);
             ui.add_space(12.0);
             if button(ui, "Start it again", Tone::Strong, &pal) {
-                self.helper.start(&ctx);
+                self.start_server(&ctx);
             }
         } else if progress.failed {
             self.trouble(ui, progress);
             ui.add_space(12.0);
             if button(ui, "Try again", Tone::Strong, &pal) {
-                self.helper.start(&ctx);
+                self.start_server(&ctx);
             }
         } else {
             heading(ui, "Docker is ready. Start your server", &pal);
@@ -2525,7 +2525,7 @@ impl App {
             );
             ui.add_space(12.0);
             if button(ui, "Start my server", Tone::Strong, &pal) {
-                self.helper.start(&ctx);
+                self.start_server(&ctx);
             }
         }
     }

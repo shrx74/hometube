@@ -230,7 +230,7 @@ impl App {
             .unwrap_or_else(crate::store::default_dir);
         // A check run looks at the library but never changes it.
         let read_only = opts.screenshot.is_some();
-        let store = Store::open(&dir, read_only);
+        let mut store = Store::open(&dir, read_only);
         // Respect the OS display scaling (`native_pixels_per_point`) and apply any user zoom on top.
         let zoom = opts
             .zoom
@@ -251,6 +251,11 @@ impl App {
         };
         let pal = Pal::for_theme(&theme_id, accent_idx);
         theme::apply(ctx, &pal);
+        let helper = Helper::new(&dir);
+        if helper.on_new_port() && store.data.settings.server == OLD_SERVER {
+            store.data.settings.server = DEFAULT_SERVER.into();
+            store.touch();
+        }
         let servers = match &opts.server {
             Some(s) => vec![s.clone()],
             None => store.data.settings.all_servers(),
@@ -258,7 +263,6 @@ impl App {
         let api = Api::with_servers(servers, &store.data.settings.proxy);
         api.no_shorts
             .store(store.data.settings.no_shorts, Ordering::Relaxed);
-        let helper = Helper::new(&dir);
         match &opts.setup {
             Some(step) => helper.pretend(step),
             None => helper.check(ctx),
@@ -869,6 +873,26 @@ impl App {
     }
 
     // ------------------------------------------------------------ the server
+
+    /// Starts the person's own server, and follows it if that moved it to the newer port.
+    pub fn start_server(&mut self, ctx: &egui::Context) {
+        self.helper.start(ctx);
+        self.follow_server();
+    }
+
+    fn follow_server(&mut self) {
+        if self.store.data.settings.server != OLD_SERVER || !self.helper.on_new_port() {
+            return;
+        }
+        self.store.data.settings.server = DEFAULT_SERVER.into();
+        self.store.touch();
+        if self.opts.server.is_none() {
+            self.api.set_servers(self.store.data.settings.all_servers());
+            self.address = self.api.base();
+            self.checking = None;
+            self.checked_at = -100.0;
+        }
+    }
 
     pub fn use_server(&mut self, address: &str) {
         self.store.data.settings.server = clean_address(address);
@@ -1509,6 +1533,7 @@ impl App {
         if !self.store.switch_account(id) {
             return;
         }
+        self.follow_server();
         let st = self.store.data.settings.clone();
         let active_dir = self.store.dir().to_path_buf();
         self.me = crate::profile::load(&active_dir)

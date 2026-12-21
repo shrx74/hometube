@@ -30,7 +30,7 @@ free space, most of which is given back at the end.
 4. Installs Docker if it's missing, and turns it on at startup.
 5. Adds you to the `docker` group, so the app can start and stop the server. Members of this group
    can effectively act as administrator on the computer.
-6. Starts Invidious in Docker, reachable only from your own computer on port 3000.
+6. Starts Invidious in Docker, reachable only from your own computer on port 28473.
 
 You can [read the script](install.sh) before running it.
 
@@ -41,6 +41,8 @@ To install only the app, for example because you already have an Invidious serve
 ```bash
 curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | bash -s -- --no-server
 ```
+
+Then type your server's address in HomeTube, under **Server settings**.
 
 ## Install (Windows)
 

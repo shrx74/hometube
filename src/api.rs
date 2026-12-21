@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-pub const DEFAULT_SERVER: &str = "http://127.0.0.1:3000";
+/// Where the server that HomeTube sets up answers. The port is also in `server::PORTS`.
+pub const DEFAULT_SERVER: &str = "http://127.0.0.1:28473";
+/// Where it answered before version 0.1.2. Many other programs use that port too.
+pub const OLD_SERVER: &str = "http://127.0.0.1:3000";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -678,7 +681,7 @@ impl Api {
     pub fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
         let agent = self.agent();
         let mut resp = agent
-            .get(url)
+            .get(moved_url(&self.base(), url))
             .header("User-Agent", "HomeTube/0.1")
             .call()
             .map_err(|_| "The server didn't answer.".to_string())?;
@@ -1107,6 +1110,14 @@ pub fn split_url(url: &str) -> Option<(&str, &str)> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     })
+}
+
+/// Pictures in the library were saved with the server's address at that time.
+fn moved_url(base: &str, url: &str) -> String {
+    match url.strip_prefix(OLD_SERVER) {
+        Some(path) if path.starts_with('/') => format!("{base}{path}"),
+        _ => url.into(),
+    }
 }
 
 /// Points an address at the person's own server wherever the server can fetch it for them,
@@ -1554,6 +1565,18 @@ mod tests {
     use super::*;
 
     const B: &str = "http://127.0.0.1:3000";
+
+    #[test]
+    fn saved_pictures_follow_the_server() {
+        let new = DEFAULT_SERVER;
+        assert_eq!(
+            moved_url(new, "http://127.0.0.1:3000/vi/a/b.jpg"),
+            format!("{new}/vi/a/b.jpg")
+        );
+        for other in ["http://127.0.0.1:30001/vi/a.jpg", "https://a.example/vi/a.jpg"] {
+            assert_eq!(moved_url(new, other), other);
+        }
+    }
 
     #[test]
     fn addresses_go_through_the_local_server() {
