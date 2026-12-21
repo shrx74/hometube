@@ -46,18 +46,22 @@ curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | b
 
 For 64-bit Windows 10 or 11:
 
-1. Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) and
-   open it. It runs the Invidious server.
-2. Download and open
+1. Download and open
    **[HomeTube-Setup.exe](https://github.com/shrx74/hometube/releases/latest/download/HomeTube-Setup.exe)**.
+   Keep **Install Docker Desktop** ticked: Docker runs the Invidious server. Windows asks for
+   permission while it installs.
+2. Open Docker Desktop once and accept its terms. If it asks you to restart the computer, do that.
 3. Open HomeTube, go to **Server settings**, and start the server from there.
+
+The Docker and ffmpeg options download them with `winget`, which comes with Windows. If that
+doesn't work, install [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
+yourself. It is free for personal use; larger companies need a paid plan.
 
 The installer isn't signed, so Windows may warn about an unknown publisher. To continue, choose
 **More info**, then **Run anyway**.
 
 The Windows version is new and has had little testing on real computers. Please
-[report problems](https://github.com/shrx74/hometube/issues). For the best download quality, also
-install ffmpeg by running `winget install Gyan.FFmpeg` in a terminal.
+[report problems](https://github.com/shrx74/hometube/issues).
 
 ## Update
 

@@ -85,6 +85,22 @@ jobs:
           for ($i = 0; (Test-Path "$app\hometube.exe") -and $i -lt 20; $i++) { Start-Sleep 1 }
           if (Test-Path "$app\hometube.exe") { throw 'The app was not removed' }
 
+      - name: Try the extra downloads
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          # Docker Desktop can't run on this machine, so only its name is checked. ffmpeg takes the same way.
+          winget show --exact --id Docker.DockerDesktop --source winget --accept-source-agreements
+          if ($LASTEXITCODE) { throw 'winget does not know Docker Desktop' }
+          if (Get-Command ffmpeg -ErrorAction Ignore) { throw 'ffmpeg is already here, so this proves nothing' }
+          $log = "$PWD\dist\setup.log"
+          $p = Start-Process dist/HomeTube-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=ffmpeg', "/LOG=`"$log`"" -Wait -PassThru
+          Select-String -Path $log -Pattern 'winget' | ForEach-Object Line
+          if ($p.ExitCode) { throw "Setup ended with $($p.ExitCode)" }
+          $env:PATH = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          (ffmpeg -version)[0]
+          if (-not (Select-String -Path $log -Pattern 'ffmpeg: winget ended with 0' -Quiet)) { throw 'winget failed' }
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
