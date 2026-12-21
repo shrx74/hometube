@@ -2106,6 +2106,8 @@ mod tests {
         assert_eq!(title_from(Path::new("/v/Trip [2024].mp4")), "Trip [2024]");
     }
 
+    // Only Linux has this file, and its paths don't count as whole ones on Windows.
+    #[cfg(unix)]
     #[test]
     fn the_videos_folder_is_found() {
         let home = Path::new("/home/a");
