@@ -1,0 +1,2 @@
+Roboto by Google, Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+Icons: Material Symbols by Google, Apache License 2.0, through the egui_material_icons package.

@@ -1,0 +1,7 @@
+# Build output
+/target/
+
+# Kept on the author's computer only: test pictures and development helpers
+/shots/
+/dev/
+/assets/cover*.jpg

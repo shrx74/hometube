@@ -1,0 +1,267 @@
+//! Small helpers: times, numbers and links written the way video sites write them.
+
+use crate::api::{split_url, Video};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+pub fn now() -> i64 {
+    (now_ms() / 1000) as i64
+}
+
+pub fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.0) as i64;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// 1234567 → "1.2M"
+pub fn short(n: i64) -> String {
+    let f = n as f64;
+    let (v, unit) = match n {
+        i64::MIN..=999 => return n.max(0).to_string(),
+        1_000..=999_999 => (f / 1e3, "K"),
+        1_000_000..=999_999_999 => (f / 1e6, "M"),
+        _ => (f / 1e9, "B"),
+    };
+    if v < 10.0 {
+        let t = format!("{:.1}", (v * 10.0).floor() / 10.0);
+        format!("{}{unit}", t.trim_end_matches(".0"))
+    } else {
+        format!("{}{unit}", v.floor() as i64)
+    }
+}
+
+/// 1234567 → "1,234,567"
+pub fn commas(n: i64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn ago(then: i64) -> String {
+    if then <= 0 {
+        return String::new();
+    }
+    let d = (now() - then).max(0);
+    let (n, unit) = match d {
+        0..=59 => (d, "second"),
+        60..=3599 => (d / 60, "minute"),
+        3600..=86_399 => (d / 3600, "hour"),
+        86_400..=604_799 => (d / 86_400, "day"),
+        604_800..=2_591_999 => (d / 604_800, "week"),
+        2_592_000..=31_535_999 => (d / 2_592_000, "month"),
+        _ => (d / 31_536_000, "year"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// Unix time → "Dec 21, 2026"
+pub fn date(t: i64) -> String {
+    let z = t.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + (month <= 2) as i64;
+    format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
+}
+
+pub fn views(v: &Video) -> String {
+    if v.live {
+        return match v.views {
+            Some(n) if n > 0 => format!("{} watching", short(n)),
+            _ => String::new(),
+        };
+    }
+    match v.views {
+        Some(1) => "1 view".into(),
+        Some(n) if n > 0 => format!("{} views", short(n)),
+        _ if v.views_text.is_empty() => String::new(),
+        // A downloaded file says what it is here instead.
+        _ if v.views_text.contains("view") || v.id.starts_with(crate::downloads::FILE) => {
+            v.views_text.clone()
+        }
+        _ => format!("{} views", v.views_text),
+    }
+}
+
+pub fn when(v: &Video) -> String {
+    if v.upcoming {
+        return "Upcoming".into();
+    }
+    if v.live {
+        return String::new();
+    }
+    if !v.published_text.is_empty() {
+        return v.published_text.clone();
+    }
+    ago(v.published)
+}
+
+pub fn join_dots(parts: &[String]) -> String {
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" • ")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Link {
+    Video(String, f64),
+    Playlist(String),
+    Channel(String),
+    /// A channel written as a name; the server knows its id.
+    Named(String),
+}
+
+fn param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .find_map(|p| p.strip_prefix(key)?.strip_prefix('='))
+}
+
+fn seconds(t: &str) -> f64 {
+    if let Ok(n) = t.trim_end_matches('s').parse::<f64>() {
+        return n;
+    }
+    let (mut total, mut n) = (0.0, 0.0);
+    for c in t.chars() {
+        match c {
+            '0'..='9' => n = n * 10.0 + c.to_digit(10).unwrap_or(0) as f64,
+            'h' => {
+                total += n * 3600.0;
+                n = 0.0
+            }
+            'm' => {
+                total += n * 60.0;
+                n = 0.0
+            }
+            's' => {
+                total += n;
+                n = 0.0
+            }
+            _ => return 0.0,
+        }
+    }
+    total
+}
+
+pub fn is_id(s: &str) -> bool {
+    s.len() == 11
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Understands pasted video, playlist and channel addresses.
+pub fn parse_link(text: &str) -> Option<Link> {
+    let text = text.trim();
+    if text.contains(char::is_whitespace) {
+        return None;
+    }
+    let full;
+    let url = if text.contains("://") {
+        text
+    } else if text.starts_with("youtu") || text.starts_with("www.youtu") {
+        full = format!("https://{text}");
+        &full
+    } else {
+        return None;
+    };
+    let (host, rest) = split_url(url)?;
+    let host = host.trim_start_matches("www.").trim_start_matches("m.");
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let start = param(query, "t")
+        .or(param(query, "start"))
+        .map(seconds)
+        .unwrap_or(0.0);
+    let first = path.trim_matches('/');
+    if host == "youtu.be" {
+        return is_id(first).then(|| Link::Video(first.into(), start));
+    }
+    if !host.ends_with("youtube.com") && !host.ends_with("youtube-nocookie.com") {
+        return None;
+    }
+    if let Some(v) = param(query, "v").filter(|v| is_id(v)) {
+        return Some(Link::Video(v.into(), start));
+    }
+    if let Some(l) = param(query, "list") {
+        return Some(Link::Playlist(l.into()));
+    }
+    let mut parts = first.split('/');
+    match (parts.next().unwrap_or(""), parts.next()) {
+        ("shorts" | "live" | "embed" | "v", Some(id)) if is_id(id) => {
+            Some(Link::Video(id.into(), start))
+        }
+        ("channel", Some(id)) => Some(Link::Channel(id.into())),
+        ("c" | "user", Some(_)) => Some(Link::Named(url.into())),
+        (name, _) if name.starts_with('@') => Some(Link::Named(url.into())),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_dates() {
+        assert_eq!(short(999), "999");
+        assert_eq!(short(1_250), "1.2K");
+        assert_eq!(short(2_000_000), "2M");
+        assert_eq!(short(45_900_000), "45M");
+        assert_eq!(commas(1_234_567), "1,234,567");
+        assert_eq!(clock(3_725.0), "1:02:05");
+        assert_eq!(date(1_797_811_200), "Dec 21, 2026");
+        assert_eq!(date(951_782_400), "Feb 29, 2000");
+    }
+
+    #[test]
+    fn links() {
+        let id = "aqz-KE-bpKQ";
+        let v = |t| Some(Link::Video(id.into(), t));
+        assert_eq!(
+            parse_link(&format!("https://www.youtube.com/watch?v={id}&t=1m5s")),
+            v(65.0)
+        );
+        assert_eq!(parse_link(&format!("youtu.be/{id}?t=42")), v(42.0));
+        assert_eq!(
+            parse_link(&format!("https://youtube.com/shorts/{id}")),
+            v(0.0)
+        );
+        assert_eq!(
+            parse_link("https://www.youtube.com/playlist?list=PLx"),
+            Some(Link::Playlist("PLx".into()))
+        );
+        assert!(matches!(
+            parse_link("https://www.youtube.com/@someone"),
+            Some(Link::Named(_))
+        ));
+        assert_eq!(parse_link("funny cats"), None);
+        assert_eq!(parse_link("https://example.org/watch?v=aqz-KE-bpKQ"), None);
+    }
+}

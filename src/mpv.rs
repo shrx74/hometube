@@ -1,0 +1,984 @@
+//! The video engine: libmpv, loaded at run time with zero-copy OpenGL rendering on `Glow`
+//! (automatically falling back to software `"sw"` rendering on `wgpu` or if GL init fails).
+
+use eframe::egui::{Color32, ColorImage, Context, TextureId};
+use eframe::glow::{self, HasContext};
+use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+#[repr(C)]
+struct RenderParam {
+    kind: c_int,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct OpenglInitParams {
+    get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    get_proc_address_ctx: *mut c_void,
+}
+
+#[repr(C)]
+struct OpenglFbo {
+    fbo: c_int,
+    w: c_int,
+    h: c_int,
+    internal_format: c_int,
+}
+
+#[repr(C)]
+struct Event {
+    id: c_int,
+    error: c_int,
+    userdata: u64,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct EventProperty {
+    name: *const c_char,
+    format: c_int,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct EventEndFile {
+    reason: c_int,
+    error: c_int,
+}
+
+const FMT_FLAG: c_int = 3;
+const FMT_DOUBLE: c_int = 5;
+
+const MPV_RENDER_PARAM_INVALID: c_int = 0;
+const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 6;
+
+type Handle = *mut c_void;
+pub type GetProcAddress = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
+
+#[derive(Clone)]
+pub struct GlInit {
+    pub gl: Arc<glow::Context>,
+    pub get_proc_address: GetProcAddress,
+}
+
+#[derive(Clone, Copy)]
+struct Fns {
+    create: unsafe extern "C" fn() -> Handle,
+    initialize: unsafe extern "C" fn(Handle) -> c_int,
+    set_option_string: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
+    set_property_string: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
+    command: unsafe extern "C" fn(Handle, *const *const c_char) -> c_int,
+    command_async: unsafe extern "C" fn(Handle, u64, *const *const c_char) -> c_int,
+    observe: unsafe extern "C" fn(Handle, u64, *const c_char, c_int) -> c_int,
+    wait_event: unsafe extern "C" fn(Handle, c_double) -> *mut Event,
+    wakeup: unsafe extern "C" fn(Handle),
+    error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    terminate: unsafe extern "C" fn(Handle),
+    render_create: unsafe extern "C" fn(*mut Handle, Handle, *mut RenderParam) -> c_int,
+    render_callback:
+        unsafe extern "C" fn(Handle, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
+    render_update: unsafe extern "C" fn(Handle) -> u64,
+    render: unsafe extern "C" fn(Handle, *mut RenderParam) -> c_int,
+    render_free: unsafe extern "C" fn(Handle),
+}
+
+fn load_fns() -> Result<Fns, String> {
+    let names = [
+        "libmpv.so.2",
+        "libmpv.so",
+        "libmpv.so.1",
+        "libmpv-2.dll",
+        "mpv-2.dll",
+        "libmpv.2.dylib",
+        "/opt/homebrew/lib/libmpv.2.dylib",
+        "/usr/local/lib/libmpv.2.dylib",
+    ];
+    for name in names {
+        let Ok(lib) = (unsafe { libloading::Library::new(name) }) else {
+            continue;
+        };
+        // The engine stays loaded for the life of the program.
+        let lib: &'static libloading::Library = Box::leak(Box::new(lib));
+        macro_rules! sym {
+            ($n:literal) => {
+                *unsafe { lib.get($n) }.map_err(|e| format!("The video engine is too old: {e}"))?
+            };
+        }
+        return Ok(Fns {
+            create: sym!(b"mpv_create\0"),
+            initialize: sym!(b"mpv_initialize\0"),
+            set_option_string: sym!(b"mpv_set_option_string\0"),
+            set_property_string: sym!(b"mpv_set_property_string\0"),
+            command: sym!(b"mpv_command\0"),
+            command_async: sym!(b"mpv_command_async\0"),
+            observe: sym!(b"mpv_observe_property\0"),
+            wait_event: sym!(b"mpv_wait_event\0"),
+            wakeup: sym!(b"mpv_wakeup\0"),
+            error_string: sym!(b"mpv_error_string\0"),
+            terminate: sym!(b"mpv_terminate_destroy\0"),
+            render_create: sym!(b"mpv_render_context_create\0"),
+            render_callback: sym!(b"mpv_render_context_set_update_callback\0"),
+            render_update: sym!(b"mpv_render_context_update\0"),
+            render: sym!(b"mpv_render_context_render\0"),
+            render_free: sym!(b"mpv_render_context_free\0"),
+        });
+    }
+    Err("The video engine (mpv) isn't installed on this computer. Install the \"mpv\" package and start the app again.".into())
+}
+
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub loaded: bool,
+    pub pos: f64,
+    pub dur: f64,
+    pub paused: bool,
+    pub buffering: bool,
+    pub cached_to: f64,
+    pub ended: bool,
+    pub width: f64,
+    pub height: f64,
+    pub error: Option<String>,
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            pos: 0.0,
+            dur: 0.0,
+            paused: false,
+            buffering: false,
+            cached_to: 0.0,
+            ended: false,
+            width: 16.0,
+            height: 9.0,
+            error: None,
+        }
+    }
+}
+
+struct Shared {
+    status: Mutex<Status>,
+    frame: Mutex<Option<ColorImage>>,
+    frame_no: AtomicU64,
+    want: Mutex<[usize; 2]>,
+    wake: Mutex<bool>,
+    wake_cv: Condvar,
+    gl_dirty: AtomicBool,
+    ctx: Context,
+    quit: AtomicBool,
+}
+
+impl Shared {
+    fn poke(&self) {
+        *self.wake.lock().unwrap() = true;
+        self.wake_cv.notify_one();
+    }
+}
+
+unsafe extern "C" fn on_render_update(data: *mut c_void) {
+    let shared = unsafe { &*(data as *const Shared) };
+    shared.poke();
+}
+
+unsafe extern "C" fn on_gl_render_update(data: *mut c_void) {
+    let shared = unsafe { &*(data as *const Shared) };
+    shared.gl_dirty.store(true, Ordering::Release);
+    shared.ctx.request_repaint();
+}
+
+unsafe extern "C" fn gl_proc_trampoline(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    if ctx.is_null() || name.is_null() {
+        return std::ptr::null_mut();
+    }
+    let f = unsafe { &*(ctx as *const GetProcAddress) };
+    let cname = unsafe { CStr::from_ptr(name) };
+    f(cname) as *mut c_void
+}
+
+#[derive(Clone, Copy)]
+struct Ptr(Handle);
+unsafe impl Send for Ptr {}
+unsafe impl Sync for Ptr {}
+impl Ptr {
+    fn get(self) -> Handle {
+        self.0
+    }
+}
+
+struct GlState {
+    gl: Arc<glow::Context>,
+    render: Ptr,
+    fbo: glow::Framebuffer,
+    tex: glow::Texture,
+    tex_id: Option<TextureId>,
+    size: [usize; 2],
+    has_frame: bool,
+    /// Keeps the closure alive for the lifetime of `mpv_render_context`.
+    _proc_box: Box<GetProcAddress>,
+}
+
+pub struct Player {
+    fns: Fns,
+    handle: Ptr,
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+    gl_state: Option<GlState>,
+    seen: u64,
+}
+
+fn c(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+impl Player {
+    pub fn new(ctx: &Context, silent: bool, gl_init: Option<&GlInit>) -> Result<Self, String> {
+        let fns = load_fns()?;
+        let handle = unsafe { (fns.create)() };
+        if handle.is_null() {
+            return Err("The video engine didn't start.".into());
+        }
+        let hwdec = if gl_init.is_some() {
+            "auto-safe"
+        } else {
+            "auto-copy-safe"
+        };
+        let mut options = vec![
+            ("config", "no"),
+            ("vo", "libmpv"),
+            ("idle", "yes"),
+            ("keep-open", "yes"),
+            ("hwdec", hwdec),
+            ("ytdl", "no"),
+            ("osc", "no"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("terminal", "no"),
+            ("cache", "yes"),
+            ("demuxer-max-bytes", "200MiB"),
+            ("demuxer-readahead-secs", "60"),
+            ("network-timeout", "30"),
+            ("sub-auto", "no"),
+            ("sub-font", "Roboto"),
+            ("sub-font-size", "40"),
+            ("sub-border-size", "0"),
+            ("sub-shadow-offset", "0"),
+            ("sub-border-style", "background-box"),
+            ("sub-back-color", "#BF080808"),
+            ("audio-client-name", "HomeTube"),
+            ("volume-max", "100"),
+        ];
+        if silent {
+            options.push(("ao", "null"));
+        }
+        for (k, v) in options {
+            unsafe { (fns.set_option_string)(handle, c(k).as_ptr(), c(v).as_ptr()) };
+        }
+        if unsafe { (fns.initialize)(handle) } < 0 {
+            unsafe { (fns.terminate)(handle) };
+            return Err("The video engine didn't start.".into());
+        }
+
+        let shared = Arc::new(Shared {
+            status: Mutex::new(Status::default()),
+            frame: Mutex::new(None),
+            frame_no: AtomicU64::new(0),
+            want: Mutex::new([640, 360]),
+            wake: Mutex::new(false),
+            wake_cv: Condvar::new(),
+            gl_dirty: AtomicBool::new(false),
+            ctx: ctx.clone(),
+            quit: AtomicBool::new(false),
+        });
+
+        // Try zero-copy OpenGL render context first when running on Glow.
+        let mut gl_state = gl_init.and_then(|init| init_gl_render(fns, handle, init, &shared));
+        let mut threads = Vec::new();
+
+        if gl_state.is_none() {
+            // Fall back cleanly to `"sw"` software rendering (e.g. wgpu or headless GL failure).
+            unsafe { (fns.set_property_string)(handle, c("hwdec").as_ptr(), c("auto-copy-safe").as_ptr()) };
+            let api = c("sw");
+            let mut params = [
+                RenderParam {
+                    kind: MPV_RENDER_PARAM_API_TYPE,
+                    data: api.as_ptr() as *mut c_void,
+                },
+                RenderParam {
+                    kind: MPV_RENDER_PARAM_INVALID,
+                    data: std::ptr::null_mut(),
+                },
+            ];
+            let mut render: Handle = std::ptr::null_mut();
+            if unsafe { (fns.render_create)(&mut render, handle, params.as_mut_ptr()) } < 0 {
+                unsafe { (fns.terminate)(handle) };
+                return Err("The video engine can't draw on this computer.".into());
+            }
+            unsafe {
+                (fns.render_callback)(
+                    render,
+                    Some(on_render_update),
+                    Arc::as_ptr(&shared) as *mut c_void,
+                )
+            };
+            let (shared_c, ctx_c, r) = (shared.clone(), ctx.clone(), Ptr(render));
+            threads.push(std::thread::spawn(move || {
+                render_loop(fns, r.get(), &shared_c, &ctx_c)
+            }));
+        } else if let Some(gs) = &mut gl_state {
+            // Ensure first frame triggers repaint once video starts decoding.
+            gs.has_frame = false;
+        }
+
+        for (name, format) in [
+            ("time-pos", FMT_DOUBLE),
+            ("duration", FMT_DOUBLE),
+            ("pause", FMT_FLAG),
+            ("paused-for-cache", FMT_FLAG),
+            ("seeking", FMT_FLAG),
+            ("demuxer-cache-time", FMT_DOUBLE),
+            ("eof-reached", FMT_FLAG),
+            ("dwidth", FMT_DOUBLE),
+            ("dheight", FMT_DOUBLE),
+        ] {
+            unsafe { (fns.observe)(handle, 0, c(name).as_ptr(), format) };
+        }
+
+        {
+            let (shared_c, ctx_c, h) = (shared.clone(), ctx.clone(), Ptr(handle));
+            threads.push(std::thread::spawn(move || {
+                event_loop(fns, h.get(), &shared_c, &ctx_c)
+            }));
+        }
+
+        Ok(Self {
+            fns,
+            handle: Ptr(handle),
+            shared,
+            threads,
+            gl_state,
+            seen: 0,
+        })
+    }
+
+    pub fn is_gl(&self) -> bool {
+        self.gl_state.is_some()
+    }
+
+    /// Renders the latest frame directly into the OpenGL FBO texture (zero CPU copy)
+    /// and returns `(TextureId, [width, height])` ready for egui painting.
+    pub fn render_gl(&mut self, frame: &mut eframe::Frame) -> Option<(TextureId, [usize; 2])> {
+        let gs = self.gl_state.as_mut()?;
+        let loaded = self.shared.status.lock().unwrap().loaded;
+        if !loaded {
+            gs.has_frame = false;
+            return None;
+        }
+        let tex_id = *gs
+            .tex_id
+            .get_or_insert_with(|| frame.register_native_glow_texture(gs.tex));
+
+        let [w, h] = *self.shared.want.lock().unwrap();
+        let w = w.max(2);
+        let h = h.max(2);
+        let resized = [w, h] != gs.size;
+        let dirty = self.shared.gl_dirty.swap(false, Ordering::AcqRel);
+        let needs_update = if dirty || resized || !gs.has_frame {
+            let new_frame = unsafe { (self.fns.render_update)(gs.render.get()) & 1 != 0 };
+            new_frame || resized || !gs.has_frame
+        } else {
+            false
+        };
+
+        if needs_update {
+            unsafe {
+                if resized {
+                    gs.gl.bind_texture(glow::TEXTURE_2D, Some(gs.tex));
+                    gs.gl.tex_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::RGBA8 as i32,
+                        w as i32,
+                        h as i32,
+                        0,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(None),
+                    );
+                    gs.gl.bind_texture(glow::TEXTURE_2D, None);
+                    gs.size = [w, h];
+                }
+                let mut fbo_param = OpenglFbo {
+                    fbo: gs.fbo.0.get() as c_int,
+                    w: gs.size[0] as c_int,
+                    h: gs.size[1] as c_int,
+                    internal_format: glow::RGBA8 as c_int,
+                };
+                // egui_glow samples FBO textures with v=0 at the top of the screen, which matches
+                // libmpv's default (unflipped) FBO orientation; setting FLIP_Y=1 turns it upside down.
+                let mut flip_y: c_int = 0;
+                let mut block: c_int = 0;
+                let mut params = [
+                    RenderParam {
+                        kind: MPV_RENDER_PARAM_OPENGL_FBO,
+                        data: &mut fbo_param as *mut OpenglFbo as *mut c_void,
+                    },
+                    RenderParam {
+                        kind: MPV_RENDER_PARAM_FLIP_Y,
+                        data: &mut flip_y as *mut c_int as *mut c_void,
+                    },
+                    RenderParam {
+                        kind: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                        data: &mut block as *mut c_int as *mut c_void,
+                    },
+                    RenderParam {
+                        kind: MPV_RENDER_PARAM_INVALID,
+                        data: std::ptr::null_mut(),
+                    },
+                ];
+                if (self.fns.render)(gs.render.get(), params.as_mut_ptr()) >= 0 {
+                    gs.has_frame = true;
+                }
+                // Restore default framebuffer so egui_glow renders cleanly.
+                gs.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            }
+        }
+
+        gs.has_frame.then_some((tex_id, gs.size))
+    }
+
+    fn run(&self, args: &[&str], wait: bool) {
+        let owned: Vec<CString> = args.iter().map(|a| c(a)).collect();
+        let mut ptrs: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        unsafe {
+            if wait {
+                (self.fns.command)(self.handle.0, ptrs.as_ptr());
+            } else {
+                (self.fns.command_async)(self.handle.0, 0, ptrs.as_ptr());
+            }
+        }
+    }
+
+    fn set(&self, name: &str, value: &str) {
+        unsafe {
+            (self.fns.set_property_string)(self.handle.0, c(name).as_ptr(), c(value).as_ptr())
+        };
+    }
+
+    pub fn load(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
+        *self.shared.status.lock().unwrap() = Status::default();
+        self.set("vid", if audio_only { "no" } else { "auto" });
+        self.run(&["change-list", "audio-files", "clr", ""], true);
+        if let Some(audio) = audio {
+            self.run(&["change-list", "audio-files", "append", audio], true);
+        }
+        self.set(
+            "start",
+            &if start > 1.0 {
+                format!("{start:.1}")
+            } else {
+                "none".into()
+            },
+        );
+        // Captions are chosen here; a file's own must not turn up by themselves.
+        self.set("sid", "no");
+        self.set("pause", "no");
+        self.run(&["loadfile", url, "replace"], false);
+    }
+
+    pub fn stop(&self) {
+        self.run(&["stop"], false);
+        *self.shared.status.lock().unwrap() = Status::default();
+        *self.shared.frame.lock().unwrap() = None;
+        self.shared.frame_no.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn status(&self) -> Status {
+        self.shared.status.lock().unwrap().clone()
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.status.lock().unwrap().paused = paused;
+        self.set("pause", if paused { "yes" } else { "no" });
+    }
+
+    pub fn seek(&self, to: f64) {
+        {
+            let mut s = self.shared.status.lock().unwrap();
+            s.pos = to.clamp(0.0, s.dur.max(0.0));
+            s.ended = false;
+        }
+        self.run(&["seek", &format!("{to:.2}"), "absolute"], false);
+    }
+
+    pub fn set_volume(&self, volume: f32, muted: bool) {
+        self.set("volume", &format!("{:.0}", volume * 100.0));
+        self.set("mute", if muted { "yes" } else { "no" });
+    }
+
+    /// Sets only the mute flag (used by SponsorBlock `mute` segments without overwriting user settings).
+    pub fn set_mute_only(&self, muted: bool) {
+        self.set("mute", if muted { "yes" } else { "no" });
+    }
+
+    pub fn set_volume_max(&self, max: u32) {
+        self.set("volume-max", &max.clamp(100, 200).to_string());
+    }
+
+    pub fn set_normalize(&self, on: bool) {
+        self.set("af", if on { "dynaudnorm" } else { "" });
+    }
+
+    pub fn set_proxy(&self, proxy: &str) {
+        self.set("http-proxy", proxy.trim());
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        self.set("speed", &format!("{speed:.2}"));
+    }
+
+    pub fn set_loop(&self, on: bool) {
+        self.set("loop-file", if on { "inf" } else { "no" });
+    }
+
+    pub fn set_subtitle_style(&self, font_size: u32, bg_opacity: u8) {
+        self.set("sub-font-size", &font_size.clamp(20, 80).to_string());
+        let alpha = ((bg_opacity.min(100) as u32) * 255 / 100) as u8;
+        self.set("sub-back-color", &format!("#{alpha:02X}080808"));
+    }
+
+    pub fn set_caption(&self, track: Option<(&str, &str)>) {
+        match track {
+            Some((url, title)) => {
+                self.set("sub-visibility", "yes");
+                self.run(&["sub-add", url, "select", title], false);
+            }
+            None => self.set("sid", "no"),
+        }
+    }
+
+    /// Steps one frame forward or backward (works best while paused).
+    pub fn frame_step(&self, forward: bool) {
+        self.run(
+            &[if forward {
+                "frame-step"
+            } else {
+                "frame-back-step"
+            }],
+            false,
+        );
+    }
+
+    /// Saves the current video frame (with subtitles) to `path`.
+    pub fn screenshot_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let s = path.to_string_lossy().to_string();
+        self.run(&["screenshot-to-file", &s, "subtitles"], false);
+        Ok(())
+    }
+
+    /// Tells the engine how many pixels the picture covers right now.
+    pub fn want_size(&self, w: usize, h: usize) {
+        let mut want = self.shared.want.lock().unwrap();
+        if *want != [w, h] && w > 1 && h > 1 {
+            *want = [w, h];
+            drop(want);
+            self.shared.poke();
+            self.shared.gl_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    /// The newest software-rendered picture, when there is one that hasn't been taken yet.
+    /// `Some(None)` means the screen was cleared.
+    pub fn new_frame(&mut self) -> Option<Option<ColorImage>> {
+        if self.gl_state.is_some() {
+            return None;
+        }
+        let no = self.shared.frame_no.load(Ordering::SeqCst);
+        if no == self.seen {
+            return None;
+        }
+        self.seen = no;
+        Some(self.shared.frame.lock().unwrap().take())
+    }
+}
+
+fn init_gl_render(
+    fns: Fns,
+    handle: Handle,
+    init: &GlInit,
+    shared: &Arc<Shared>,
+) -> Option<GlState> {
+    let mut proc_box = Box::new(init.get_proc_address.clone());
+    let mut gl_params = OpenglInitParams {
+        get_proc_address: gl_proc_trampoline,
+        get_proc_address_ctx: (&mut *proc_box) as *mut GetProcAddress as *mut c_void,
+    };
+    let api = c("opengl");
+    let mut params = [
+        RenderParam {
+            kind: MPV_RENDER_PARAM_API_TYPE,
+            data: api.as_ptr() as *mut c_void,
+        },
+        RenderParam {
+            kind: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+            data: &mut gl_params as *mut OpenglInitParams as *mut c_void,
+        },
+        RenderParam {
+            kind: MPV_RENDER_PARAM_INVALID,
+            data: std::ptr::null_mut(),
+        },
+    ];
+    let mut render: Handle = std::ptr::null_mut();
+    if unsafe { (fns.render_create)(&mut render, handle, params.as_mut_ptr()) } < 0
+        || render.is_null()
+    {
+        return None;
+    }
+
+    let gl = &init.gl;
+    let (fbo, tex) = unsafe {
+        let Ok(fbo) = gl.create_framebuffer() else {
+            (fns.render_free)(render);
+            return None;
+        };
+        let Ok(tex) = gl.create_texture() else {
+            gl.delete_framebuffer(fbo);
+            (fns.render_free)(render);
+            return None;
+        };
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAG_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_S,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_T,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            640,
+            360,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(None),
+        );
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(tex),
+            0,
+        );
+        let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        if status != glow::FRAMEBUFFER_COMPLETE {
+            gl.delete_texture(tex);
+            gl.delete_framebuffer(fbo);
+            (fns.render_free)(render);
+            return None;
+        }
+        (fbo, tex)
+    };
+
+    unsafe {
+        (fns.render_callback)(
+            render,
+            Some(on_gl_render_update),
+            Arc::as_ptr(shared) as *mut c_void,
+        );
+    }
+
+    Some(GlState {
+        gl: init.gl.clone(),
+        render: Ptr(render),
+        fbo,
+        tex,
+        tex_id: None,
+        size: [640, 360],
+        has_frame: false,
+        _proc_box: proc_box,
+    })
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shared.quit.store(true, Ordering::SeqCst);
+        self.shared.poke();
+        unsafe { (self.fns.wakeup)(self.handle.0) };
+        if let Some(gs) = self.gl_state.take() {
+            unsafe {
+                (self.fns.render_callback)(gs.render.get(), None, std::ptr::null_mut());
+                (self.fns.render_free)(gs.render.get());
+                gs.gl.delete_framebuffer(gs.fbo);
+                // If the texture was never registered with egui_glow, delete it ourselves.
+                if gs.tex_id.is_none() {
+                    gs.gl.delete_texture(gs.tex);
+                }
+            }
+        }
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+        unsafe { (self.fns.terminate)(self.handle.0) };
+    }
+}
+
+/// Launches an external video player (`mpv`, `vlc`, or a custom command) in the background.
+pub fn launch_external(
+    player_cmd: &str,
+    custom_args: &str,
+    url: &str,
+    title: &str,
+    start_pos: f64,
+) -> Result<(), String> {
+    let cmd_str = player_cmd.trim();
+    if cmd_str.is_empty() {
+        return Err("Set an external player command in Settings first.".into());
+    }
+    let mut parts = split_shell_words(cmd_str);
+    let program = parts.remove(0);
+    let mut args = parts;
+    args.extend(split_shell_words(custom_args));
+
+    let lower = Path::new(&program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&program)
+        .to_lowercase();
+    if lower.starts_with("mpv") {
+        if !title.is_empty() {
+            args.push(format!("--force-media-title={title}"));
+        }
+        if start_pos > 2.0 {
+            args.push(format!("--start={start_pos:.0}"));
+        }
+    } else if lower.starts_with("vlc") {
+        if !title.is_empty() {
+            args.push(format!("--meta-title={title}"));
+        }
+        if start_pos > 2.0 {
+            args.push(format!("--start-time={start_pos:.0}"));
+        }
+    }
+    args.push(url.to_string());
+
+    std::process::Command::new(&program)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't open {program}: {e}"))
+}
+
+pub fn split_shell_words(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in s.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
+    while !shared.quit.load(Ordering::SeqCst) {
+        let ev = unsafe { &*(fns.wait_event)(handle, 0.5) };
+        let mut repaint = true;
+        match ev.id {
+            0 => repaint = false,
+            1 => break,
+            7 if !ev.data.is_null() => {
+                let end = unsafe { &*(ev.data as *const EventEndFile) };
+                if end.reason == 4 {
+                    let msg = unsafe { CStr::from_ptr((fns.error_string)(end.error)) };
+                    shared.status.lock().unwrap().error = Some(msg.to_string_lossy().into_owned());
+                }
+            }
+            8 => shared.status.lock().unwrap().loaded = true,
+            22 if !ev.data.is_null() => {
+                let p = unsafe { &*(ev.data as *const EventProperty) };
+                let name = unsafe { CStr::from_ptr(p.name) }.to_str().unwrap_or("");
+                let num = (p.format == FMT_DOUBLE && !p.data.is_null())
+                    .then(|| unsafe { *(p.data as *const f64) });
+                let flag = (p.format == FMT_FLAG && !p.data.is_null())
+                    .then(|| unsafe { *(p.data as *const c_int) } != 0);
+                let mut s = shared.status.lock().unwrap();
+                match name {
+                    "time-pos" => {
+                        if let Some(v) = num {
+                            // Repaint a few times a second, not for every tiny step.
+                            repaint = (v * 4.0) as i64 != (s.pos * 4.0) as i64;
+                            s.pos = v.max(0.0);
+                        }
+                    }
+                    "duration" => s.dur = num.unwrap_or(0.0),
+                    "pause" => s.paused = flag.unwrap_or(false),
+                    "paused-for-cache" | "seeking" => s.buffering = flag.unwrap_or(false),
+                    "demuxer-cache-time" => {
+                        s.cached_to = num.unwrap_or(0.0);
+                        repaint = false;
+                    }
+                    "eof-reached" => s.ended = s.loaded && flag.unwrap_or(false),
+                    "dwidth" => s.width = num.unwrap_or(16.0),
+                    "dheight" => s.height = num.unwrap_or(9.0),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if repaint {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// 64-byte aligned storage, which the engine's fast paths like.
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+struct Block([u8; 64]);
+
+fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
+    let mut buf: Vec<Block> = Vec::new();
+    let mut last = [0usize; 2];
+    let mut have_video = false;
+    let format = c("rgb0");
+    loop {
+        {
+            let guard = shared.wake.lock().unwrap();
+            let (mut woke, _) = shared
+                .wake_cv
+                .wait_timeout_while(guard, Duration::from_millis(500), |w| !*w)
+                .unwrap();
+            *woke = false;
+        }
+        if shared.quit.load(Ordering::SeqCst) {
+            break;
+        }
+        let new_picture = unsafe { (fns.render_update)(render) } & 1 != 0;
+        have_video |= new_picture;
+        let [w, h] = *shared.want.lock().unwrap();
+        if !new_picture && !(have_video && [w, h] != last) {
+            continue;
+        }
+        last = [w, h];
+        let blocks_per_row = (w * 4).div_ceil(64);
+        buf.resize(blocks_per_row * h + 1, Block([0; 64]));
+        let mut size = [w as c_int, h as c_int];
+        let mut stride: usize = blocks_per_row * 64;
+        let mut params = [
+            RenderParam {
+                kind: 17,
+                data: size.as_mut_ptr() as *mut c_void,
+            },
+            RenderParam {
+                kind: 18,
+                data: format.as_ptr() as *mut c_void,
+            },
+            RenderParam {
+                kind: 19,
+                data: &mut stride as *mut usize as *mut c_void,
+            },
+            RenderParam {
+                kind: 20,
+                data: buf.as_mut_ptr() as *mut c_void,
+            },
+            RenderParam {
+                kind: MPV_RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        if unsafe { (fns.render)(render, params.as_mut_ptr()) } < 0 {
+            continue;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, stride * h) };
+        let mut pixels = Vec::with_capacity(w * h);
+        for row in bytes.chunks_exact(stride) {
+            pixels.extend(
+                row[..w * 4]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| Color32::from_rgb(p[0], p[1], p[2])),
+            );
+        }
+        if shared.status.lock().unwrap().loaded {
+            *shared.frame.lock().unwrap() = Some(ColorImage::new([w, h], pixels));
+            shared.frame_no.fetch_add(1, Ordering::SeqCst);
+            ctx.request_repaint();
+        }
+    }
+    unsafe {
+        (fns.render_callback)(render, None, std::ptr::null_mut());
+        (fns.render_free)(render);
+    }
+}
+
+#[test]
+#[ignore = "Requires libmpv and the local test clip"]
+fn renders_local_video() {
+    let mut player = Player::new(&Context::default(), true, None).unwrap();
+    player.want_size(320, 180);
+    player.load(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/dev/media/v360.mp4"),
+        None,
+        0.,
+        false,
+    );
+    for _ in 0..250 {
+        std::thread::sleep(Duration::from_millis(20));
+        let state = player.status();
+        assert!(state.error.is_none(), "{:?}", state.error);
+        if let Some(Some(frame)) = player.new_frame() {
+            if state.pos > 0. && frame.pixels().iter().any(|p| p.r() > 100) {
+                return;
+            }
+        }
+    }
+    panic!("No video frame arrived");
+}

@@ -1,0 +1,332 @@
+//! Live Chat panel for live streams: polls messages when supported by the backend,
+//! pauses auto-scroll on hover, and supports collapsing/hiding.
+
+use crate::api::{encode, fix_url, Api, Fetch};
+use crate::theme::*;
+use crate::widgets::*;
+use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
+use egui_material_icons::icons::*;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatMessage {
+    pub id: String,
+    pub author: String,
+    pub avatar: String,
+    pub text: String,
+    pub owner: bool,
+    pub moderator: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ChatBatch {
+    pub messages: Vec<ChatMessage>,
+    pub next: Option<String>,
+    pub supported: bool,
+}
+
+pub struct LiveChat {
+    pub video_id: String,
+    pub collapsed: bool,
+    pub paused_hover: bool,
+    pub supported: bool,
+    pub messages: Vec<ChatMessage>,
+    seen: HashSet<String>,
+    next: Option<String>,
+    busy: Option<Fetch<ChatBatch>>,
+    last_poll: Option<Instant>,
+    error: Option<String>,
+}
+
+impl LiveChat {
+    pub fn new(video_id: &str) -> Self {
+        Self {
+            video_id: video_id.into(),
+            collapsed: false,
+            paused_hover: false,
+            supported: true,
+            messages: Vec::new(),
+            seen: HashSet::new(),
+            next: None,
+            busy: None,
+            last_poll: None,
+            error: None,
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context, api: &Api) {
+        if let Some(res) = self.busy.as_ref().and_then(|f| f.take()) {
+            self.busy = None;
+            self.last_poll = Some(Instant::now());
+            match res {
+                Ok(batch) => {
+                    self.supported = batch.supported;
+                    self.error = None;
+                    if let Some(tok) = batch.next {
+                        self.next = Some(tok);
+                    }
+                    for m in batch.messages {
+                        if self.seen.insert(m.id.clone()) {
+                            self.messages.push(m);
+                        }
+                    }
+                    if self.messages.len() > 300 {
+                        let drop_n = self.messages.len() - 300;
+                        self.messages.drain(..drop_n);
+                    }
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                }
+            }
+        }
+        if self.collapsed || !self.supported || self.busy.is_some() {
+            return;
+        }
+        let due = self
+            .last_poll
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        if due {
+            let api = api.clone();
+            let id = self.video_id.clone();
+            let tok = self.next.clone();
+            self.busy = Some(Fetch::run(ctx, move || fetch_chat(&api, &id, tok.as_deref())));
+        } else if let Some(t) = self.last_poll {
+            let left = Duration::from_secs(5).saturating_sub(t.elapsed());
+            ctx.request_repaint_after(left);
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, height: f32) {
+        let pal = cx.pal;
+        let width = ui.available_width();
+        let panel_h = if self.collapsed { 48.0 } else { height.clamp(240.0, 540.0) };
+        let (box_rect, _) = ui.allocate_exact_size(vec2(width, panel_h), Sense::hover());
+        ui.painter().rect(
+            box_rect,
+            round(12.0),
+            pal.card,
+            Stroke::new(1.0, pal.line),
+            egui::StrokeKind::Inside,
+        );
+
+        let head = Rect::from_min_size(box_rect.min, vec2(width, 48.0));
+        text(
+            ui.painter(),
+            head.min + vec2(16.0, 14.0),
+            if self.paused_hover && !self.collapsed {
+                "Live chat · Paused"
+            } else {
+                "Live chat"
+            },
+            spec(medium(15.0), pal.text, width - 110.0, 1, 20.0),
+        );
+        let toggle_label = if self.collapsed { "Show" } else { "Hide" };
+        let tw = pill_width(ui, false, toggle_label);
+        if pill(
+            ui,
+            pos2(head.right() - tw - 8.0, head.top() + 6.0),
+            None,
+            toggle_label,
+            Tone::Plain,
+            &pal,
+        )
+        .clicked()
+        {
+            self.collapsed = !self.collapsed;
+        }
+        if self.collapsed {
+            ui.add_space(16.0);
+            return;
+        }
+
+        ui.painter().hline(
+            box_rect.x_range(),
+            head.bottom(),
+            Stroke::new(1.0, pal.line),
+        );
+        let body = Rect::from_min_max(pos2(box_rect.left(), head.bottom()), box_rect.max);
+        self.paused_hover = ui
+            .ctx()
+            .pointer_hover_pos()
+            .is_some_and(|p| body.contains(p));
+
+        let mut c = ui.new_child(UiBuilder::new().max_rect(body).id_salt("live-chat-body"));
+        c.set_clip_rect(body);
+        if !self.supported {
+            text(
+                c.painter(),
+                body.min + vec2(16.0, 20.0),
+                "Live chat isn't provided by this Invidious server.",
+                spec(regular(13.0), pal.sub, body.width() - 32.0, 3, 19.0),
+            );
+        } else if self.messages.is_empty() {
+            let msg = match &self.error {
+                Some(_) => "Waiting for live chat messages…",
+                None => "Loading live chat…",
+            };
+            text(
+                c.painter(),
+                body.min + vec2(16.0, 20.0),
+                msg,
+                spec(regular(13.0), pal.sub, body.width() - 32.0, 2, 19.0),
+            );
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt(("live-chat-scroll", &self.video_id))
+                .auto_shrink(false)
+                .stick_to_bottom(!self.paused_hover)
+                .show(&mut c, |ui| {
+                    ui.add_space(8.0);
+                    for m in &self.messages {
+                        let w = body.width() - 56.0;
+                        let g = galley(
+                            ui.painter(),
+                            &m.text,
+                            &spec(regular(13.0), pal.text, w.max(80.0), 6, 18.0),
+                        );
+                        let h = (g.size().y + 22.0).max(38.0);
+                        let (r, _) =
+                            ui.allocate_exact_size(vec2(body.width(), h), Sense::hover());
+                        if !ui.is_rect_visible(r) {
+                            continue;
+                        }
+                        let av = Rect::from_min_size(r.min + vec2(12.0, 6.0), Vec2::splat(24.0));
+                        face(ui, cx, av, &m.avatar, &m.author);
+                        let name_color = if m.owner {
+                            Color32::from_rgb(0xfb, 0xc0, 0x2d)
+                        } else if m.moderator {
+                            pal.link
+                        } else {
+                            pal.sub
+                        };
+                        text(
+                            ui.painter(),
+                            r.min + vec2(44.0, 4.0),
+                            &m.author,
+                            spec(medium(12.0), name_color, w.max(80.0), 1, 16.0),
+                        );
+                        ui.painter()
+                            .galley(r.min + vec2(44.0, 20.0), g, pal.text);
+                    }
+                    ui.add_space(8.0);
+                });
+        }
+        if self.paused_hover && !self.messages.is_empty() {
+            let badge_w = 136.0;
+            let badge_r = Rect::from_min_size(
+                pos2(body.center().x - badge_w / 2.0, body.bottom() - 32.0),
+                vec2(badge_w, 24.0),
+            );
+            ui.painter()
+                .rect_filled(badge_r, round(12.0), Color32::from_black_alpha(190));
+            icon(
+                ui.painter(),
+                pos2(badge_r.left() + 14.0, badge_r.center().y),
+                ICON_PAUSE,
+                14.0,
+                Color32::WHITE,
+            );
+            text(
+                ui.painter(),
+                pos2(badge_r.left() + 26.0, badge_r.top() + 3.0),
+                "Chat paused",
+                spec(medium(12.0), Color32::WHITE, 100.0, 1, 18.0),
+            );
+        }
+        ui.add_space(16.0);
+    }
+}
+
+fn fetch_chat(api: &Api, video_id: &str, token: Option<&str>) -> Result<ChatBatch, String> {
+    let mut path = format!("livechat/{video_id}");
+    if let Some(t) = token {
+        path += &format!("?continuation={}", encode(t));
+    }
+    match api.get_json(&path, 12) {
+        Ok((v, base)) => Ok(parse_chat(&v, &base)),
+        Err(e) if e.contains("404") || e.contains("400") || e.contains("not found") => {
+            Ok(ChatBatch {
+                messages: Vec::new(),
+                next: None,
+                supported: false,
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub fn parse_chat(v: &Value, base: &str) -> ChatBatch {
+    let arr = v["comments"]
+        .as_array()
+        .or_else(|| v["messages"].as_array())
+        .or_else(|| v.as_array());
+    let mut messages = Vec::new();
+    if let Some(list) = arr {
+        for (i, item) in list.iter().enumerate() {
+            let text = item["content"]
+                .as_str()
+                .or_else(|| item["message"].as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                continue;
+            }
+            let author = item["author"].as_str().unwrap_or("Viewer").to_string();
+            let id = item["id"]
+                .as_str()
+                .or_else(|| item["commentId"].as_str())
+                .map(String::from)
+                .unwrap_or_else(|| format!("{author}:{i}:{text}"));
+            let avatar = item["authorThumbnails"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|t| t["url"].as_str())
+                .or_else(|| item["authorThumbnail"].as_str())
+                .map(|u| fix_url(base, u))
+                .unwrap_or_default();
+            messages.push(ChatMessage {
+                id,
+                author,
+                avatar,
+                text,
+                owner: item["authorIsChannelOwner"].as_bool().unwrap_or(false),
+                moderator: item["isModerator"].as_bool().unwrap_or(false),
+            });
+        }
+    }
+    let next = v["continuation"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    ChatBatch {
+        messages,
+        next,
+        supported: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_live_chat_payload() {
+        let v = serde_json::json!({
+            "continuation": "next_tok",
+            "comments": [
+                {"id": "m1", "author": "Host", "content": "Welcome!", "authorIsChannelOwner": true},
+                {"id": "m2", "author": "Mod", "message": "Hello all", "isModerator": true}
+            ]
+        });
+        let b = parse_chat(&v, "http://127.0.0.1:3000");
+        assert!(b.supported);
+        assert_eq!(b.next.as_deref(), Some("next_tok"));
+        assert_eq!(b.messages.len(), 2);
+        assert!(b.messages[0].owner);
+        assert!(b.messages[1].moderator);
+    }
+}

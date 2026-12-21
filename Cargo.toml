@@ -1,0 +1,32 @@
+[package]
+name = "hometube"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+description = "A desktop video front end that talks to your own Invidious server"
+
+[dependencies]
+eframe = { version = "0.38.1", features = ["glow"] }
+egui_material_icons = { version = "0.10.0", features = ["outline"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json", "socks-proxy"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+libloading = "0.9"
+rfd = "0.18.0"
+sha2 = "0.11.3"
+rusqlite = { version = "0.44", features = ["bundled"] }
+roxmltree = "0.21"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = "0.30"
