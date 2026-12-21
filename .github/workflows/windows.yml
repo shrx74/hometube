@@ -1,0 +1,110 @@
+# Builds the Windows installer and tries it out. Pushing a tag such as v0.1.0 also publishes it
+# on the Releases page; the tag must match the version in Cargo.toml.
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  # The makers remove old builds after a while. Then pick a newer "mpv-dev-lgpl-x86_64" file from
+  # https://github.com/zhongfly/mpv-winbuild/releases and change all three lines.
+  MPV_TAG: 2026-12-21-af4a2cd749
+  MPV_FILE: mpv-dev-lgpl-x86_64-20261221-git-af4a2cd749.7z
+  MPV_SHA256: 32f644986efc0fe61088b572259d8897933c437a3825d08a1530687bd497e58a
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      # Puts Microsoft's runtime inside the program, so nobody has to install it.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Get the video engine
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o mpv.7z "https://github.com/zhongfly/mpv-winbuild/releases/download/$MPV_TAG/$MPV_FILE"
+          echo "$MPV_SHA256  mpv.7z" | sha256sum -c -
+          mkdir -p windows/stage
+          7z e mpv.7z -owindows/stage libmpv-2.dll
+          test -f windows/stage/libmpv-2.dll
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Test, including video playback
+        shell: bash
+        run: |
+          export PATH="$PWD/windows/stage:$PATH"
+          cargo test --release --locked
+          cargo test --release --locked -- --ignored --exact mpv::renders_video
+
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          Copy-Item target/release/hometube.exe, windows/hometube.ico, windows/LGPL-2.1.txt windows/stage
+          Copy-Item LICENSE windows/stage/LICENSE.txt
+          (Get-Content windows/THIRD-PARTY.txt -Raw).Replace('@MPV_TAG@', $env:MPV_TAG) | Set-Content windows/stage/THIRD-PARTY.txt
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" windows\hometube.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item dist/HomeTube-Setup.exe | Select-Object Name, Length
+
+      - name: Install it, open it, remove it
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          $p = Start-Process dist/HomeTube-Setup.exe -ArgumentList $quiet -Wait -PassThru
+          if ($p.ExitCode) { throw "Setup ended with $($p.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\HomeTube"
+          Get-ChildItem $app | Select-Object Name, Length
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\HomeTube.lnk")) { throw 'No Start menu entry' }
+          $shot = "$PWD\dist\screenshot.png"
+          $p = Start-Process "$app\hometube.exe" -ArgumentList '--screenshot', "`"$shot`"", '--size', '1280x800' -PassThru -RedirectStandardError dist/errors.txt
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); Get-Content dist/errors.txt; throw 'The app did not finish' }
+          Get-Content dist/errors.txt
+          if (-not (Test-Path $shot)) { throw 'The app drew nothing' }
+          Start-Process "$app\unins000.exe" -ArgumentList $quiet -Wait
+          for ($i = 0; (Test-Path "$app\hometube.exe") -and $i -lt 20; $i++) { Start-Sleep 1 }
+          if (Test-Path "$app\hometube.exe") { throw 'The app was not removed' }
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows
+          path: dist/
+          if-no-files-found: ignore
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+      - name: Publish the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" HomeTube-Setup.exe
+          --repo "$GITHUB_REPOSITORY" --verify-tag --title "HomeTube ${GITHUB_REF_NAME#v}" --generate-notes

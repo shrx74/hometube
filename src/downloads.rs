@@ -391,7 +391,8 @@ pub fn has_ffmpeg() -> bool {
     find_program("ffmpeg").is_some()
 }
 
-fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+/// A command that doesn't open a console window of its own on Windows.
+pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(program);
     #[cfg(windows)]

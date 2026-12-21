@@ -5,3 +5,8 @@
 /shots/
 /dev/
 /assets/cover*.jpg
+
+# Made while building the Windows installer
+/windows/stage/
+/dist/
+/mpv.7z

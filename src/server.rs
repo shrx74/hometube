@@ -1,6 +1,7 @@
 //! Helps the person run Invidious on their own computer: writes its setup file and
 //! starts or stops it with Docker (or Podman), only when they press the button.
 
+use crate::downloads::quiet;
 use eframe::egui::Context;
 use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
@@ -252,7 +253,7 @@ impl Runner {
     fn command(&self, args: &[&str]) -> Command {
         let mut c = match self.group_tool {
             None => {
-                let mut c = Command::new(self.program);
+                let mut c = quiet(self.program);
                 c.args(args);
                 c
             }
@@ -261,7 +262,7 @@ impl Runner {
                     .chain(args)
                     .map(|w| quoted(w))
                     .collect();
-                let mut c = Command::new(tool);
+                let mut c = quiet(tool);
                 c.args(["docker", "-c", &line.join(" ")]);
                 c
             }
@@ -316,7 +317,7 @@ fn wait(child: &mut Child, limit: Duration) -> Option<bool> {
 /// True when the system lists this user in the "docker" group.
 fn listed_in_group() -> bool {
     let id = |args: &[&str]| {
-        Command::new("id")
+        quiet("id")
             .args(args)
             .stdin(Stdio::null())
             .output()

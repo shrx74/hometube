@@ -1,0 +1,12 @@
+HomeTube is under the MIT License (see LICENSE.txt). This installation also contains:
+
+libmpv-2.dll, the video engine
+  From the mpv project, with FFmpeg and other libraries inside, built for the
+  GNU Lesser General Public License 2.1 or later (see LGPL-2.1.txt).
+  Build used, unchanged:  https://github.com/zhongfly/mpv-winbuild/releases/tag/@MPV_TAG@
+  How it is built:        https://github.com/zhongfly/mpv-winbuild
+  Source code:            https://github.com/mpv-player/mpv and https://github.com/FFmpeg/FFmpeg
+  You may replace this file with another build of libmpv.
+
+Roboto and Material Symbols, by Google
+  Apache License 2.0:     https://www.apache.org/licenses/LICENSE-2.0

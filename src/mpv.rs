@@ -960,12 +960,13 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
 }
 
 #[test]
-#[ignore = "Requires libmpv and the local test clip"]
-fn renders_local_video() {
+#[ignore = "Requires libmpv"]
+fn renders_video() {
     let mut player = Player::new(&Context::default(), true, None).unwrap();
     player.want_size(320, 180);
     player.load(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/dev/media/v360.mp4"),
+        // A moving test pattern that the engine draws by itself.
+        "av://lavfi:testsrc=size=320x180:rate=30",
         None,
         0.,
         false,
