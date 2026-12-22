@@ -5,6 +5,8 @@
 use eframe::egui;
 use std::sync::mpsc::{channel, Receiver};
 
+// Only the Linux part sends these so far.
+#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Play,
