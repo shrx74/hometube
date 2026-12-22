@@ -2603,7 +2603,8 @@ impl App {
         let round_button = |ui: &mut Ui, x: f32, ic, tip: &str| {
             let at = pos2(x + 20.0, mid);
             let area = Rect::from_center_size(at, Vec2::splat(40.0));
-            let r = hit(ui, area, ("ctl", tip.len(), x as i32));
+            // Not by its name: "Pause" turns into "Play" when it is pressed, and stays chosen.
+            let r = hit(ui, area, ("ctl", (x - rect.left()) as i32));
             glass(ui, area, r.hovered());
             icon(ui.painter(), at, ic, 26.0, WHITE);
             r.on_hover_text(tip)
@@ -3453,6 +3454,7 @@ impl App {
             .auto_shrink(false)
             .show(ui, |ui| {
                 self.nudge_page(ui, view.height());
+                crate::focus::follow(ui);
                 ui.set_width(view.width());
                 let left = ui.min_rect().left();
                 let mut y = ui.cursor().top();
@@ -4789,15 +4791,13 @@ impl App {
             self.flip_armed = false;
             step = if wheel < 0.0 { 1 } else { -1 };
         }
-        if !ctx.egui_wants_keyboard_input() {
-            ui.input(|i| {
-                if i.key_pressed(egui::Key::ArrowDown) {
-                    step = 1;
+        if !ctx.text_edit_focused() {
+            for (key, by) in [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, -1)] {
+                let taken = crate::focus::takes(&ctx, key, egui::Modifiers::NONE);
+                if !taken && ui.input(|i| i.key_pressed(key)) {
+                    step = by;
                 }
-                if i.key_pressed(egui::Key::ArrowUp) {
-                    step = -1;
-                }
-            });
+            }
         }
         if step != 0 {
             self.last_flip = now;

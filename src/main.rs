@@ -10,6 +10,7 @@ mod dearrow;
 mod discord;
 mod downloads;
 mod downloads_ui;
+mod focus;
 mod images;
 mod import;
 mod kept;

@@ -340,6 +340,7 @@ pub fn install_fonts(ctx: &Context) {
 }
 
 pub fn apply(ctx: &Context, pal: &Pal) {
+    crate::focus::install(ctx);
     let mut v = if pal.dark {
         egui::Visuals::dark()
     } else {

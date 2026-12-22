@@ -563,6 +563,7 @@ impl App {
         }
         area.show(ui, |ui| {
             self.nudge_page(ui, view.height());
+            crate::focus::follow(ui);
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(24, 0))
                 .show(ui, |ui| {
@@ -622,6 +623,7 @@ impl App {
                 .auto_shrink(false)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut c, |ui| {
+                    crate::focus::follow_sideways(ui);
                     let labels: Vec<&str> = HOME_CHIPS.iter().map(|c| c.0).collect();
                     let total: f32 =
                         labels.iter().map(|l| chip_width(ui, l) + 12.0).sum::<f32>() + 36.0;
@@ -743,6 +745,7 @@ impl App {
                 .id_salt("faces")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
+                    crate::focus::follow_sideways(ui);
                     ui.horizontal(|ui| {
                         for s in &subs {
                             let (r, resp) =
