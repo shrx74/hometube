@@ -12,6 +12,8 @@ const FOR_COPY: &[u8] = b"hometube copy";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {
+    /// Before a backup took the library's place.
+    Restore,
     /// A readable library that differed from the encrypted one beside it.
     Found,
 }
@@ -19,6 +21,7 @@ pub enum Why {
 impl Why {
     fn name(self) -> &'static str {
         match self {
+            Why::Restore => "before-restore",
             Why::Found => "found",
         }
     }
@@ -26,7 +29,7 @@ impl Why {
     /// How many of these are kept.
     fn most(self) -> usize {
         match self {
-            Why::Found => 3,
+            Why::Restore | Why::Found => 3,
         }
     }
 }
@@ -84,14 +87,19 @@ fn all(dir: &Path) -> Vec<PathBuf> {
 pub fn keep(dir: &Path, key: Option<&Key>, why: Why, data: &Data) -> Result<PathBuf, String> {
     let text = Zeroizing::new(crate::import::export_backup_json(data)?);
     crate::lock::private_folder(&folder(dir)).map_err(|e| e.to_string())?;
-    let name = format!("{}-{}.json", why.name(), stamp(crate::util::now()));
-    let mut path = folder(dir).join(name);
-    let written = match key {
+    let base = format!("{}-{}", why.name(), stamp(crate::util::now()));
+    // Two within one second.
+    let path = (1..)
+        .map(|n| folder(dir).join(format!("{base}-{n}.json")))
+        .find(|p| !p.exists() && !sealed_name(p).exists())
+        .unwrap_or_default();
+    let (path, written) = match key {
         Some(k) => {
-            path = sealed_name(&path);
-            vault::write_whole(&path, &vault::seal(k, FOR_COPY, text.as_bytes()))
+            let path = sealed_name(&path);
+            let sealed = vault::seal(k, FOR_COPY, text.as_bytes());
+            (path.clone(), vault::write_whole(&path, &sealed))
         }
-        None => vault::write_whole(&path, text.as_bytes()),
+        None => (path.clone(), vault::write_whole(&path, text.as_bytes())),
     };
     written.map_err(|e| e.to_string())?;
     let mut same = all(dir);
@@ -104,6 +112,20 @@ pub fn keep(dir: &Path, key: Option<&Key>, why: Why, data: &Data) -> Result<Path
         let _ = std::fs::remove_file(old);
     }
     Ok(path)
+}
+
+/// The text of a copy, also of an encrypted one if the key is right.
+pub fn read(path: &Path, key: Option<&Key>) -> Result<Zeroizing<String>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("That file couldn't be read: {e}"))?;
+    let bytes = if is_sealed(path) {
+        key.and_then(|k| vault::unseal(k, FOR_COPY, &bytes))
+            .ok_or("That copy is encrypted with a password that isn't in use now.")?
+    } else {
+        Zeroizing::new(bytes)
+    };
+    String::from_utf8(bytes.to_vec())
+        .map(Zeroizing::new)
+        .map_err(|_| "That file isn't a HomeTube backup.".into())
 }
 
 /// Writes an encrypted copy of every readable one, and reads it back. Nothing is deleted.

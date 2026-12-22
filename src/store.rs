@@ -1,6 +1,7 @@
 //! Everything the app remembers, kept locally in SQLite (`library.db`) on this computer.
 
 use crate::api::Video;
+use crate::backups::{self, Why};
 use crate::db::{Db, DbOp, FeedMeta};
 use crate::sponsor::KINDS;
 use crate::vault::{Key, NewLock};
@@ -267,6 +268,52 @@ impl Settings {
         if from_then && !crate::discord::is_app_id(&self.discord_app) {
             self.discord = false;
         }
+    }
+
+    /// Every switch that decides whether somebody learns something, or whether what was watched is
+    /// written down, with the position that gives away the least.
+    fn switches(&mut self) -> [(&'static str, &mut bool, bool); 19] {
+        [
+            ("through_server", &mut self.through_server, true),
+            ("strict_server_only", &mut self.strict_server_only, true),
+            ("keep_history", &mut self.keep_history, false),
+            ("stats", &mut self.stats, false),
+            ("search_suggestions", &mut self.search_suggestions, false),
+            ("home_history", &mut self.home_history, false),
+            ("hover_previews", &mut self.hover_previews, false),
+            ("update_check", &mut self.update_check, false),
+            ("auto_update_tools", &mut self.auto_update_tools, false),
+            ("sponsor_block", &mut self.sponsor_block, false),
+            ("dearrow", &mut self.dearrow, false),
+            ("dearrow_titles", &mut self.dearrow_titles, false),
+            ("dearrow_thumbs", &mut self.dearrow_thumbs, false),
+            ("discord", &mut self.discord, false),
+            ("discord_title", &mut self.discord_title, false),
+            ("discord_picture", &mut self.discord_picture, false),
+            ("discord_channel", &mut self.discord_channel, false),
+            ("discord_time", &mut self.discord_time, false),
+            ("discord_link", &mut self.discord_link, false),
+        ]
+    }
+
+    /// Leaves every privacy switch where it is in `now` if that gives away less. Returns whether
+    /// one had to be held back.
+    pub fn no_less_private_than(&mut self, now: &Self) -> bool {
+        let mut held = false;
+        for ((_, mine, careful), (_, theirs, _)) in
+            self.switches().into_iter().zip(now.clone().switches())
+        {
+            if *theirs == careful && *mine != careful {
+                *mine = careful;
+                held = true;
+            }
+        }
+        // Zero is never.
+        if now.lock_after > 0 && (self.lock_after == 0 || self.lock_after > now.lock_after) {
+            self.lock_after = now.lock_after;
+            held = true;
+        }
+        held
     }
 
     pub fn sponsor_mode(&self, kind: usize) -> u8 {
@@ -810,11 +857,26 @@ impl Store {
         self.settings_dirty && !self.read_only
     }
 
-    /// Replaces the entire library (e.g. after restoring a backup).
-    pub fn replace_all(&mut self, data: Data) {
+    /// Replaces the entire library with a backup. What was there before is kept as a backup of
+    /// its own first, and without that nothing is replaced.
+    pub fn replace_all(&mut self, data: Data) -> Result<(), String> {
+        if self.read_only || self.unsaved() {
+            return Err("The library can't be written right now.".into());
+        }
+        backups::keep(&self.dir, self.key.as_ref(), Why::Restore, &self.data).map_err(|e| {
+            format!(
+                "A copy of your library couldn't be saved first, so nothing was replaced. ({e})"
+            )
+        })?;
         self.data = data;
         self.settings_dirty = false;
         self.db.send(DbOp::ReplaceAll(Box::new(self.data.clone())));
+        Ok(())
+    }
+
+    /// The key of the encrypted library, for reading HomeTube's own copies of it.
+    pub fn key(&self) -> Option<Key> {
+        self.key.clone()
     }
 
     // ------------------------------------------------------------ subscriptions & profiles
@@ -2343,5 +2405,43 @@ mod tests {
         assert_eq!(kept, 1);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_was_there_before_a_restore_is_kept() {
+        for password in [false, true] {
+            let dir = tmp_dir("restore");
+            let mut s = Store::open(&dir, false, None);
+            s.new_list("Before", None);
+            if password {
+                set_password(&mut s, &dir).unwrap();
+            }
+            let mut new = Data::default();
+            new.searches.push("from the backup".into());
+            // Nowhere to put the copy: then nothing is replaced.
+            std::fs::write(dir.join("backups"), "").unwrap();
+            assert!(s.replace_all(new.clone()).is_err());
+            assert_eq!(s.data.lists.len(), 1);
+            std::fs::remove_file(dir.join("backups")).unwrap();
+
+            s.replace_all(new).unwrap();
+            assert_eq!((s.data.lists.len(), s.data.searches.len()), (0, 1));
+            let copy = std::fs::read_dir(dir.join("backups")).unwrap();
+            let copy = copy.flatten().next().unwrap().path();
+            let raw = std::fs::read(&copy).unwrap();
+            assert_eq!(raw.windows(6).any(|w| w == b"Before"), !password);
+            // And it can be restored in turn.
+            let text = backups::read(&copy, s.key().as_ref()).unwrap();
+            s.replace_all(crate::import::parse_backup_json(&text).unwrap())
+                .unwrap();
+            drop(s);
+            let key = password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            let s = Store::open(&dir, false, key);
+            assert_eq!(s.data.lists[0].name, "Before");
+            let copies = std::fs::read_dir(dir.join("backups")).unwrap().count();
+            assert_eq!(copies, 2);
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

@@ -1594,7 +1594,10 @@ impl App {
                 &pal,
             );
             if b[0].clicked() && !busy {
-                self.import_job = Some(Fetch::run(ui.ctx(), crate::import::pick_restore_backup));
+                let key = self.store.key();
+                self.import_job = Some(Fetch::run(ui.ctx(), move || {
+                    crate::import::pick_restore_backup(key)
+                }));
             }
             if b[1].clicked() {
                 job = Some((

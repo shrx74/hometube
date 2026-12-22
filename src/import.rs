@@ -2,6 +2,7 @@
 //! HomeTube JSON), playlists, and full library backups.
 
 use crate::store::{Data, List, Sub};
+use crate::vault::Key;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::Path;
@@ -322,13 +323,65 @@ pub fn export_playlists_json(lists: &[List]) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Stands in every backup, so that no other file is taken for one.
+const BACKUP: u64 = 1;
+
 pub fn export_backup_json(data: &Data) -> Result<String, String> {
-    serde_json::to_string_pretty(data).map_err(|e| e.to_string())
+    #[derive(serde::Serialize)]
+    struct Marked<'a> {
+        hometube_backup: u64,
+        #[serde(flatten)]
+        data: &'a Data,
+    }
+    serde_json::to_string_pretty(&Marked {
+        hometube_backup: BACKUP,
+        data,
+    })
+    .map_err(|e| e.to_string())
 }
 
+/// Reads a backup, and nothing else: restoring replaces everything with what is in it.
 pub fn parse_backup_json(content: &str) -> Result<Data, String> {
-    serde_json::from_str::<Data>(content.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("That backup file couldn't be read: {e}"))
+    let other = "That isn't a HomeTube backup, so nothing was changed.";
+    let v: Value = serde_json::from_str(content.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("{other} ({e})"))?;
+    let has = |key: &str| v.get(key).is_some_and(Value::is_array);
+    match v.get("hometube_backup").and_then(Value::as_u64) {
+        Some(n) if n > BACKUP => {
+            return Err("That backup is from a newer HomeTube. Update this one first.".into())
+        }
+        Some(_) => {}
+        // Up to 0.2.0 backups had no mark, but always all of these.
+        None if v.get("settings").is_some_and(Value::is_object)
+            && ["subs", "history", "liked", "later", "lists"]
+                .into_iter()
+                .all(has) => {}
+        None if has("subscriptions") => {
+            return Err(
+                "That file has only subscriptions in it, not a whole backup. Use Import for it."
+                    .into(),
+            )
+        }
+        None if has("playlists") => {
+            return Err("That file has only playlists in it, not a whole backup.".into())
+        }
+        None => return Err(other.into()),
+    }
+    serde_json::from_value::<Data>(v).map_err(|e| format!("That backup couldn't be read: {e}"))
+}
+
+/// What is in a library, for comparing two before one takes the other's place.
+pub fn contents(d: &Data) -> String {
+    use crate::util::count;
+    [
+        count(d.subs.len(), "subscription"),
+        count(d.lists.len(), "playlist"),
+        format!("{} liked", d.liked.len()),
+        format!("{} to watch later", d.later.len()),
+        format!("{} in the history", d.history.len()),
+        count(d.notes.len(), "note"),
+    ]
+    .join(", ")
 }
 
 /// Sanitizes an imported backup before applying it: strips invalid video IDs and non-HTTP
@@ -422,6 +475,10 @@ pub fn sanitize_backup(
     s.discord_time = current.discord_time;
     s.discord_link = current.discord_link;
 
+    if s.no_less_private_than(current) {
+        kept.push("stricter privacy switches");
+    }
+
     kept
 }
 
@@ -457,16 +514,17 @@ pub fn pick_import_subs() -> Result<ImportOutcome, String> {
     Ok(ImportOutcome::Subs(parse_subscriptions(&content)?))
 }
 
-pub fn pick_restore_backup() -> Result<ImportOutcome, String> {
+pub fn pick_restore_backup(key: Option<Key>) -> Result<ImportOutcome, String> {
     let asked = Instant::now();
     let Some(path) = rfd::FileDialog::new()
         .set_title("Restore HomeTube backup")
-        .add_filter("JSON backup", &["json"])
+        // HomeTube's own copies are encrypted while there is a password.
+        .add_filter("HomeTube backup", &["json", "vault"])
         .pick_file()
     else {
         return Err(dialog_closed(asked));
     };
-    let content = read_text(&path)?;
+    let content = crate::backups::read(&path, key.as_ref())?;
     Ok(ImportOutcome::Backup(Box::new(parse_backup_json(
         &content,
     )?)))
@@ -567,6 +625,75 @@ mod tests {
 
         let pl_json = export_playlists_json(&data.lists).unwrap();
         assert!(pl_json.contains("vid12345678"));
+    }
+
+    /// HomeTube's own exports lie next to the backups, and all of them are JSON.
+    #[test]
+    fn only_a_backup_is_taken_for_one() {
+        let subs = vec![Sub {
+            id: "UC1111111111111111111111".into(),
+            name: "One".into(),
+            avatar: String::new(),
+        }];
+        let lists = [List::default()];
+        let refused = |text: &str| parse_backup_json(text).err();
+        let said = refused(&export_subs_json(&subs).unwrap());
+        assert!(said.unwrap_or_default().contains("only subscriptions"));
+        let said = refused(&export_playlists_json(&lists).unwrap());
+        assert!(said.unwrap_or_default().contains("only playlists"));
+        for text in [
+            "{}",
+            "[1, 2]",
+            r#"{"name": "some-website", "version": "1.0"}"#,
+            r#"{"app_version": "0.27", "subscriptions": [{"url": "x", "name": "y"}]}"#,
+            r#"{"settings": {"theme": "nord"}}"#,
+            r#"{"hometube_backup": 2}"#,
+            "not json",
+        ] {
+            assert!(refused(text).is_some(), "{text}");
+        }
+        // Today's, and those from before they had a mark.
+        let data = Data {
+            subs,
+            ..Default::default()
+        };
+        let new = export_backup_json(&data).unwrap();
+        assert_eq!(parse_backup_json(&new).unwrap().subs, data.subs);
+        let old = serde_json::to_string(&data).unwrap();
+        assert_eq!(parse_backup_json(&old).unwrap().subs, data.subs);
+    }
+
+    #[test]
+    fn a_backup_makes_nothing_less_private() {
+        use crate::store::Settings;
+        let strict = Settings {
+            proxy: "socks5h://127.0.0.1:9050".into(),
+            strict_server_only: true,
+            keep_history: false,
+            stats: false,
+            search_suggestions: false,
+            update_check: false,
+            lock_after: 5,
+            ..Default::default()
+        };
+        let mut loose = Data::default();
+        loose.settings.through_server = false;
+        loose.settings.theme = "nord".into();
+        let kept = sanitize_backup(&mut loose, &strict);
+        assert_eq!(kept, ["proxy", "stricter privacy switches"]);
+        let s = &loose.settings;
+        assert_eq!(s.proxy, strict.proxy);
+        assert!(s.strict_server_only && s.through_server);
+        assert!(!s.keep_history && !s.stats && !s.search_suggestions && !s.update_check);
+        assert_eq!((s.lock_after, s.theme.as_str()), (5, "nord"));
+
+        // The other way round the backup's own choices come back.
+        let mut mine = Data {
+            settings: strict.clone(),
+            ..Default::default()
+        };
+        sanitize_backup(&mut mine, &Settings::default());
+        assert!(mine.settings.strict_server_only && !mine.settings.keep_history);
     }
 
     #[test]

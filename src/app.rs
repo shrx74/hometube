@@ -14,7 +14,7 @@ use crate::preview::HoverPreview;
 use crate::rss::ChannelRefresh;
 use crate::scroll::{Scroller, SwipeDir, SwipeNav};
 use crate::server::{Helper, Job};
-use crate::store::{Settings, Store, Sub};
+use crate::store::{Data, Settings, Store, Sub};
 use crate::theme::{self, *};
 use crate::util::*;
 use crate::watch::{Mode, Screen, Watch};
@@ -214,6 +214,8 @@ pub enum Dialog {
     RenameProfile(String),
     DeleteGroup(String),
     ImportSubs(Vec<Sub>),
+    /// A backup, and which of the present settings stay.
+    Restore(Box<Data>, Vec<&'static str>),
     NewAccount,
     EditAccount(String),
     DeleteAccount(String),
@@ -2647,6 +2649,7 @@ impl App {
         };
         let pal = self.pal;
         let mut keep = true;
+        let mut restore = None;
         let shown = egui::Modal::new(Id::unique("dialog"))
             .frame(menu_frame(&pal).inner_margin(24))
             .show(ctx, |ui| {
@@ -3066,6 +3069,26 @@ impl App {
                             keep = false;
                         }
                     }
+                    Dialog::Restore(data, kept) => {
+                        title(ui, "Replace your library?");
+                        let now = crate::import::contents(&self.store.data);
+                        note(ui, &format!("What you have now: {now}."), &pal);
+                        ui.add_space(8.0);
+                        let new = crate::import::contents(data);
+                        note(ui, &format!("What the backup has: {new}."), &pal);
+                        ui.add_space(8.0);
+                        note(
+                            ui,
+                            "All of it is replaced, and most settings too. A copy of what you have now goes into the \"backups\" folder in HomeTube's folder. It can be restored like this one.",
+                            &pal,
+                        );
+                        if let Some(yes) = two(ui, "Replace", true) {
+                            if yes {
+                                restore = Some((data.clone(), kept.join(", ")));
+                            }
+                            keep = false;
+                        }
+                    }
                     Dialog::ImportSubs(subs) => {
                         title(ui, &format!("Import {}", count(subs.len(), "channel")));
                         note(
@@ -3276,6 +3299,25 @@ impl App {
         }
         if keep && self.dialog.is_none() {
             self.dialog = Some(dialog);
+        }
+        if let Some((data, kept)) = restore {
+            self.restore(ctx, *data, &kept);
+        }
+    }
+
+    /// Puts a backup in the library's place. `kept` names the settings that didn't change.
+    fn restore(&mut self, ctx: &egui::Context, data: Data, kept: &str) {
+        let before = self.store.data.settings.clone();
+        if let Err(e) = self.store.replace_all(data) {
+            self.toast(&e);
+            return;
+        }
+        self.keep_tabs_again();
+        self.adopt_settings(ctx, &before);
+        if kept.is_empty() {
+            self.toast("Library restored from backup");
+        } else {
+            self.toast(&format!("Backup restored. Kept your current {kept}."));
         }
     }
 
@@ -3686,18 +3728,7 @@ impl eframe::App for App {
                 }
                 Ok(ImportOutcome::Backup(mut data)) => {
                     let kept = crate::import::sanitize_backup(&mut data, &self.store.data.settings);
-                    let before = self.store.data.settings.clone();
-                    self.store.replace_all(*data);
-                    self.keep_tabs_again();
-                    self.adopt_settings(ctx, &before);
-                    if !kept.is_empty() {
-                        self.toast(&format!(
-                            "Backup restored. Kept your current {}.",
-                            kept.join(", ")
-                        ));
-                    } else {
-                        self.toast("Library restored from backup");
-                    }
+                    self.dialog = Some(Dialog::Restore(data, kept));
                 }
                 Ok(ImportOutcome::Saved(msg)) => self.toast(&msg),
                 Err(e) if !e.is_empty() => self.toast(&e),
