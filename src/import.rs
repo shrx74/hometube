@@ -384,19 +384,56 @@ pub fn contents(d: &Data) -> String {
     .join(", ")
 }
 
-/// Sanitizes an imported backup before applying it: strips invalid video IDs and non-HTTP
-/// avatars, and overwrites sensitive settings with `current`'s values. Returns labels for
-/// each sensitive category that differed from `current`.
+/// Whether an id is a file in the download folder. A backup may name any file, and only those
+/// are the app's to open.
+fn is_own_file(id: &str, root: &Path) -> bool {
+    use std::path::Component;
+    let Some(path) = crate::downloads::local_path(id) else {
+        return false;
+    };
+    let plain = path
+        .components()
+        .all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
+    path.is_absolute()
+        && plain
+        && path != root
+        && path.starts_with(root)
+        // A link in there may lead somewhere else. A file that is gone leads nowhere.
+        && (!path.exists() || crate::downloads::path_inside(root, path).is_some())
+}
+
+/// What `sanitize_backup` did, for telling the person.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sifted {
+    /// Settings that stay as they are.
+    pub kept: Vec<&'static str>,
+    /// Videos that can't come along.
+    pub left_out: usize,
+}
+
+/// Sanitizes an imported backup before applying it: strips invalid video IDs, files outside the
+/// download folder `root` and non-HTTP avatars, and overwrites sensitive settings with
+/// `current`'s values.
 pub fn sanitize_backup(
     incoming: &mut crate::store::Data,
     current: &crate::store::Settings,
-) -> Vec<&'static str> {
-    incoming.history.retain(|h| crate::util::is_id(&h.video.id));
-    incoming.liked.retain(|v| crate::util::is_id(&v.id));
-    incoming.later.retain(|v| crate::util::is_id(&v.id));
+    root: &Path,
+) -> Sifted {
+    let mut gone = HashSet::new();
+    let mut fine = |v: &crate::api::Video| {
+        let fine = crate::util::is_id(&v.id) || is_own_file(&v.id, root);
+        if !fine {
+            gone.insert(v.id.clone());
+        }
+        fine
+    };
+    incoming.history.retain(|h| fine(&h.video));
+    incoming.liked.retain(&mut fine);
+    incoming.later.retain(&mut fine);
     for list in &mut incoming.lists {
-        list.videos.retain(|v| crate::util::is_id(&v.id));
+        list.videos.retain(&mut fine);
     }
+    let left_out = gone.len();
     let later: std::collections::HashSet<&str> =
         incoming.later.iter().map(|v| v.id.as_str()).collect();
     incoming
@@ -479,7 +516,7 @@ pub fn sanitize_backup(
         kept.push("stricter privacy switches");
     }
 
-    kept
+    Sifted { kept, left_out }
 }
 
 // ---------------------------------------------------------------- file dialog workers (off UI thread)
@@ -664,6 +701,55 @@ mod tests {
     }
 
     #[test]
+    fn own_films_and_downloads_come_back() {
+        let root = std::env::temp_dir().join(format!("hometube-own-{}", crate::util::now_ms()));
+        std::fs::create_dir_all(root.join("Trips")).unwrap();
+        std::fs::write(root.join("Trips/Lake.mp4"), "").unwrap();
+        let file = |p: &Path| Video {
+            id: format!("file:{}", p.display()),
+            ..Default::default()
+        };
+        let own = file(&root.join("Trips/Lake.mp4"));
+        let moved = file(&root.join("Bridges [abcdefghijk].mp4"));
+        let odd = [
+            file(Path::new("/etc/passwd")),
+            file(&root.join("../secret.mp4")),
+            file(&root),
+        ];
+        let mut data = Data {
+            later: vec![own.clone(), moved.clone()],
+            liked: odd.iter().cloned().chain([own.clone()]).collect(),
+            lists: vec![List {
+                id: "L".into(),
+                name: "Films".into(),
+                videos: vec![own.clone(), odd[0].clone()],
+            }],
+            notes: vec![crate::store::Note {
+                id: "N".into(),
+                video: own.id.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        data.history = [&own, &moved, &odd[0]]
+            .map(|v| crate::store::Seen {
+                video: v.clone(),
+                ..Default::default()
+            })
+            .to_vec();
+        let text = export_backup_json(&data).unwrap();
+        let mut back = parse_backup_json(&text).unwrap();
+        let sifted = sanitize_backup(&mut back, &Default::default(), &root);
+        assert_eq!(back.history.len(), 2);
+        assert_eq!(back.later, [own.clone(), moved]);
+        assert_eq!(back.liked, [own.clone()]);
+        assert_eq!(back.lists[0].videos, [own]);
+        assert_eq!(back.notes.len(), 1);
+        assert_eq!(sifted.left_out, odd.len(), "and the person is told");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_backup_makes_nothing_less_private() {
         use crate::store::Settings;
         let strict = Settings {
@@ -679,7 +765,7 @@ mod tests {
         let mut loose = Data::default();
         loose.settings.through_server = false;
         loose.settings.theme = "nord".into();
-        let kept = sanitize_backup(&mut loose, &strict);
+        let kept = sanitize_backup(&mut loose, &strict, Path::new("/v")).kept;
         assert_eq!(kept, ["proxy", "stricter privacy switches"]);
         let s = &loose.settings;
         assert_eq!(s.proxy, strict.proxy);
@@ -692,7 +778,7 @@ mod tests {
             settings: strict.clone(),
             ..Default::default()
         };
-        sanitize_backup(&mut mine, &Settings::default());
+        sanitize_backup(&mut mine, &Settings::default(), Path::new("/v"));
         assert!(mine.settings.strict_server_only && !mine.settings.keep_history);
     }
 
@@ -763,9 +849,10 @@ mod tests {
             videos: vec![good_vid, bad_vid],
         });
 
-        let kept = sanitize_backup(&mut incoming, &current);
+        let sifted = sanitize_backup(&mut incoming, &current, Path::new("/home/user/Videos"));
+        assert_eq!(sifted.left_out, 1);
         assert_eq!(
-            kept,
+            sifted.kept,
             vec![
                 "server addresses",
                 "proxy",

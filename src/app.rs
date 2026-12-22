@@ -214,8 +214,8 @@ pub enum Dialog {
     RenameProfile(String),
     DeleteGroup(String),
     ImportSubs(Vec<Sub>),
-    /// A backup, and which of the present settings stay.
-    Restore(Box<Data>, Vec<&'static str>),
+    /// A backup, and what of it can't be taken over.
+    Restore(Box<Data>, crate::import::Sifted),
     NewAccount,
     EditAccount(String),
     DeleteAccount(String),
@@ -3069,7 +3069,7 @@ impl App {
                             keep = false;
                         }
                     }
-                    Dialog::Restore(data, kept) => {
+                    Dialog::Restore(data, sifted) => {
                         title(ui, "Replace your library?");
                         let now = crate::import::contents(&self.store.data);
                         note(ui, &format!("What you have now: {now}."), &pal);
@@ -3077,6 +3077,15 @@ impl App {
                         let new = crate::import::contents(data);
                         note(ui, &format!("What the backup has: {new}."), &pal);
                         ui.add_space(8.0);
+                        if sifted.left_out > 0 {
+                            let n = count(sifted.left_out, "file");
+                            note(
+                                ui,
+                                &format!("Left out: {n} outside your download folder."),
+                                &pal,
+                            );
+                            ui.add_space(8.0);
+                        }
                         note(
                             ui,
                             "All of it is replaced, and most settings too. A copy of what you have now goes into the \"backups\" folder in HomeTube's folder. It can be restored like this one.",
@@ -3084,7 +3093,7 @@ impl App {
                         );
                         if let Some(yes) = two(ui, "Replace", true) {
                             if yes {
-                                restore = Some((data.clone(), kept.join(", ")));
+                                restore = Some((data.clone(), sifted.kept.join(", ")));
                             }
                             keep = false;
                         }
@@ -3727,8 +3736,12 @@ impl eframe::App for App {
                     self.dialog = Some(Dialog::ImportSubs(subs));
                 }
                 Ok(ImportOutcome::Backup(mut data)) => {
-                    let kept = crate::import::sanitize_backup(&mut data, &self.store.data.settings);
-                    self.dialog = Some(Dialog::Restore(data, kept));
+                    let sifted = crate::import::sanitize_backup(
+                        &mut data,
+                        &self.store.data.settings,
+                        &self.download_root(),
+                    );
+                    self.dialog = Some(Dialog::Restore(data, sifted));
                 }
                 Ok(ImportOutcome::Saved(msg)) => self.toast(&msg),
                 Err(e) if !e.is_empty() => self.toast(&e),
