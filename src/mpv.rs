@@ -20,6 +20,9 @@ struct RenderParam {
 struct OpenglInitParams {
     get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
     get_proc_address_ctx: *mut c_void,
+    /// Only versions 0.32 to 0.34 read this, and they crash when it is missing. Later ones never
+    /// look at it.
+    extra_exts: *const c_char,
 }
 
 #[repr(C)]
@@ -789,6 +792,7 @@ fn init_gl_render(
     let mut gl_params = OpenglInitParams {
         get_proc_address: gl_proc_trampoline,
         get_proc_address_ctx: (&mut *proc_box) as *mut GetProcAddress as *mut c_void,
+        extra_exts: std::ptr::null(),
     };
     let api = c("opengl");
     let mut params = [
@@ -1272,6 +1276,18 @@ mod tests {
         assert_eq!(got(state), Some(vec![(2.0, 9.0), (20.0, 65.0)]));
         assert_eq!(got(r#"{"seekable-ranges":[]}"#), Some(vec![]));
         assert_eq!(got("nonsense"), None);
+    }
+
+    /// As in the header of mpv 0.32 to 0.34: three pointers, the last one for the extensions.
+    #[test]
+    fn older_engines_find_every_field_they_read() {
+        let one = size_of::<*const c_void>();
+        assert_eq!(size_of::<OpenglInitParams>(), 3 * one);
+        assert_eq!(
+            std::mem::offset_of!(OpenglInitParams, get_proc_address_ctx),
+            one
+        );
+        assert_eq!(std::mem::offset_of!(OpenglInitParams, extra_exts), 2 * one);
     }
 
     #[test]
