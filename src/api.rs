@@ -950,6 +950,24 @@ impl Api {
         Ok(c)
     }
 
+    /// The first page of a channel's tab with nothing left out, how many entries it had, and
+    /// whether the server understood all of them.
+    pub fn whole_tab(&self, id: &str, tab: &str) -> Result<(Vec<Video>, usize, bool), String> {
+        let (v, base) = self.get_with_base(&format!("channels/{id}/{tab}?sort_by=newest"), 30)?;
+        let Some(raw) = v["videos"].as_array() else {
+            return Err("The server gave no list.".into());
+        };
+        let clean = raw.iter().all(|x| x["type"].as_str() != Some("parse-error"));
+        let videos = items(&v["videos"], &base)
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Video(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        Ok((videos, raw.len(), clean))
+    }
+
     /// One tab of a channel: "videos", "shorts", "streams" or "playlists".
     pub fn channel_tab(
         &self,

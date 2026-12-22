@@ -1041,7 +1041,7 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
             meta,
         } => {
             let tx = conn.transaction()?;
-            for v in videos.iter().take(25) {
+            for v in videos.iter().take(60) {
                 if let Ok(vj) = serde_json::to_string(v) {
                     tx.execute(
                         "INSERT OR REPLACE INTO feed_cache (channel_id, video_id, video_json, published, fetched_at, is_short)

@@ -2,11 +2,10 @@
 //! `/feed/channel/{id}` endpoint with conditional `ETag`/`If-Modified-Since` headers
 //! and cache merging.
 
-use crate::api::{is_short, Api, CancelToken, ConditionalResponse, Cursor, Item, Video};
+use crate::api::{is_short, Api, CancelToken, ConditionalResponse, Video};
 use crate::db::FeedMeta;
 use crate::store::Sub;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
 
 /// Outcome of refreshing a single subscribed channel's RSS feed.
 pub struct ChannelRefresh {
@@ -17,10 +16,12 @@ pub struct ChannelRefresh {
 }
 
 /// Fetches RSS feeds concurrently for all `subs`, using conditional headers from `meta_map`.
+/// `cached` is what is known already; its videos are sorted out along the way.
 pub fn fetch_all(
     api: &Api,
     subs: &[Sub],
     meta_map: &HashMap<String, FeedMeta>,
+    cached: &[Video],
     cancel: &CancelToken,
 ) -> (Vec<ChannelRefresh>, Option<String>) {
     let jobs: Vec<Box<dyn FnOnce() -> Result<ChannelRefresh, String> + Send>> = subs
@@ -30,66 +31,166 @@ pub fn fetch_all(
             let sub = s.clone();
             let meta = meta_map.get(&sub.id).cloned().unwrap_or_default();
             let cancel = cancel.clone();
+            let known: Vec<Video> =
+                cached.iter().filter(|v| v.author_id == s.id).cloned().collect();
             Box::new(move || {
                 if cancel.is_cancelled() {
                     return Err("Cancelled".into());
                 }
-                fetch_channel(&api, &sub, &meta)
+                fetch_channel(&api, &sub, &meta, known)
             }) as Box<dyn FnOnce() -> Result<ChannelRefresh, String> + Send>
         })
         .collect();
     Api::many_cancellable(jobs, cancel)
 }
 
-fn fetch_channel(api: &Api, sub: &Sub, prev: &FeedMeta) -> Result<ChannelRefresh, String> {
+fn fetch_channel(
+    api: &Api,
+    sub: &Sub,
+    prev: &FeedMeta,
+    known: Vec<Video>,
+) -> Result<ChannelRefresh, String> {
     let url = format!("{}/feed/channel/{}", api.base(), sub.id);
-    match api.get_conditional(&url, &prev.etag, &prev.last_modified, 20)? {
-        ConditionalResponse::NotModified => Ok(ChannelRefresh {
-            channel_id: sub.id.clone(),
-            videos: None,
-            meta: None,
-        }),
-        ConditionalResponse::Body {
+    let (mut fresh, mut meta, mut failed) = (Vec::new(), None, None);
+    let mut unchanged = false;
+    match api.get_conditional(&url, &prev.etag, &prev.last_modified, 20) {
+        Ok(ConditionalResponse::NotModified) => unchanged = true,
+        Ok(ConditionalResponse::Body {
             text,
             etag,
             last_modified,
-        } => {
-            let mut videos = parse_atom(&text, sub)?;
-            if api.no_shorts.load(Ordering::Relaxed) && !videos.is_empty() {
-                let short_ids: HashSet<String> = api
-                    .channel_tab(&sub.id, "shorts", "newest", Cursor::Page(1))
-                    .map(|(items, _)| {
-                        items
-                            .into_iter()
-                            .filter_map(|it| match it {
-                                Item::Video(v) => Some(v.id),
-                                _ => None,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for v in &mut videos {
-                    if short_ids.contains(&v.id) || is_short(v) {
-                        v.is_short = true;
-                    }
+        }) => match parse_atom(&text, sub) {
+            Ok(videos) => {
+                fresh = videos;
+                // An empty answer isn't worth remembering.
+                if !fresh.is_empty() && !(etag.is_empty() && last_modified.is_empty()) {
+                    meta = Some(FeedMeta {
+                        etag,
+                        last_modified,
+                        updated_at: crate::util::now(),
+                    });
                 }
             }
-            let meta = if !etag.is_empty() || !last_modified.is_empty() {
-                Some(FeedMeta {
-                    etag,
-                    last_modified,
-                    updated_at: crate::util::now(),
-                })
-            } else {
-                None
-            };
-            Ok(ChannelRefresh {
-                channel_id: sub.id.clone(),
-                videos: Some(videos),
-                meta,
-            })
+            Err(e) => failed = Some(e),
+        },
+        Err(e) => failed = Some(e),
+    }
+    let no_feed = fresh.is_empty() && !unchanged;
+    let mut all = merge_videos(known, fresh, KEPT);
+
+    // The feed doesn't say what is a Short, and sometimes comes back empty. The channel's own
+    // lists fill in both, and are only asked when something is open.
+    if no_feed || all.iter().any(unsettled) {
+        let tabs = Tabs::fetch(api, &sub.id, &all);
+        if no_feed {
+            match &tabs {
+                Some(t) => {
+                    let have: HashSet<String> = all.iter().map(|v| v.id.clone()).collect();
+                    // Their dates are rough ("5 days ago"), so known videos keep theirs.
+                    let new = t.listed.iter().filter(|v| !have.contains(&v.id)).take(15);
+                    let new = new.cloned().map(|mut v| {
+                        v.avatar = sub.avatar.clone();
+                        v
+                    });
+                    all = merge_videos(all.clone(), new.collect(), KEPT);
+                }
+                None if failed.is_some() => return Err(failed.unwrap_or_default()),
+                None => {}
+            }
+        }
+        if let Some(t) = &tabs {
+            t.settle(&mut all);
+        }
+        // What the lists leave open is looked up by itself, a few at a time.
+        for v in all.iter_mut().filter(|v| unsettled(v) && !v.live).take(6) {
+            if let Ok(d) = api.details(&v.id, false) {
+                let d = d.video;
+                v.is_short = !d.live && !d.upcoming && (1..=LONGEST_SHORT).contains(&d.length);
+                v.length = d.length;
+                (v.live, v.upcoming) = (d.live, d.upcoming);
+            }
         }
     }
+    Ok(ChannelRefresh {
+        channel_id: sub.id.clone(),
+        videos: (!all.is_empty()).then_some(all),
+        meta,
+    })
+}
+
+/// As many videos as are kept of one channel.
+const KEPT: usize = 60;
+
+/// Shorts last up to three minutes.
+const LONGEST_SHORT: i64 = 180;
+
+/// Nobody has said yet what kind of video this is.
+fn unsettled(v: &Video) -> bool {
+    !is_short(v) && v.length == 0 && !v.upcoming
+}
+
+/// What a channel's own lists say. "Videos" and "Live" never contain a Short, so a recent video
+/// that is in neither must be one. That also works where the server can't read the Shorts list.
+struct Tabs {
+    listed: Vec<Video>,
+    shorts: HashSet<String>,
+    /// Both lists were read without gaps, back to this time.
+    back_to: Option<i64>,
+}
+
+impl Tabs {
+    fn fetch(api: &Api, channel: &str, all: &[Video]) -> Option<Self> {
+        let (mut listed, count, mut clean) = api.whole_tab(channel, "videos").ok()?;
+        let mut back_to = oldest(&listed);
+        let in_list = |l: &[Video], v: &Video| l.iter().any(|x| x.id == v.id);
+        let mut shorts = HashSet::new();
+        if all.iter().any(|v| unsettled(v) && !in_list(&listed, v)) {
+            match api.whole_tab(channel, "streams") {
+                Ok((streams, _, ok)) => {
+                    clean &= ok;
+                    back_to = back_to.max(oldest(&streams));
+                    listed.extend(streams);
+                }
+                Err(_) => clean = false,
+            }
+            // An empty or damaged list proves nothing by itself.
+            if count == 0 || !clean {
+                if let Ok((s, n, _)) = api.whole_tab(channel, "shorts") {
+                    clean &= n > 0;
+                    shorts = s.into_iter().map(|v| v.id).collect();
+                } else {
+                    clean = false;
+                }
+            }
+        }
+        Some(Tabs {
+            listed,
+            shorts,
+            back_to: clean.then_some(back_to),
+        })
+    }
+
+    fn settle(&self, all: &mut [Video]) {
+        for v in all.iter_mut() {
+            if let Some(t) = self.listed.iter().find(|t| t.id == v.id) {
+                v.is_short = false;
+                v.length = t.length;
+                v.views = t.views.or(v.views);
+                (v.live, v.upcoming) = (t.live, t.upcoming);
+            } else if unsettled(v) {
+                v.is_short = self.shorts.contains(&v.id)
+                    || self.back_to.is_some_and(|t| v.published > t);
+            }
+        }
+    }
+}
+
+/// How far back a list reaches. A short list is all there is.
+fn oldest(list: &[Video]) -> i64 {
+    if list.len() < 20 {
+        return i64::MIN;
+    }
+    list.iter().map(|v| v.published).min().unwrap_or(i64::MIN)
 }
 
 /// Parses a YouTube / Invidious Atom feed XML into `Video` entries.
@@ -204,7 +305,9 @@ pub fn merge_videos(cached: Vec<Video>, fresh: Vec<Video>, limit: usize) -> Vec<
             continue;
         }
         if let Some(old) = map.get(&v.id) {
-            if v.length == 0 && old.length > 0 {
+            // Once the length is known, so is the kind.
+            if v.length == 0 {
+                v.is_short |= old.is_short;
                 v.length = old.length;
             }
             if v.avatar.is_empty() && !old.avatar.is_empty() {
@@ -213,7 +316,6 @@ pub fn merge_videos(cached: Vec<Video>, fresh: Vec<Video>, limit: usize) -> Vec<
             if v.views.is_none() && old.views.is_some() {
                 v.views = old.views;
             }
-            v.is_short |= old.is_short;
         }
         map.insert(v.id.clone(), v);
     }
@@ -346,6 +448,46 @@ mod tests {
         assert_eq!(videos[0].id, "v1111111111");
     }
 
+    fn at(id: &str, published: i64, length: i64) -> Video {
+        Video {
+            id: id.into(),
+            published,
+            length,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn what_the_video_list_leaves_out_is_a_short() {
+        let mut all = vec![at("long", 90, 0), at("short", 80, 0), at("stream", 70, 0), at("old", 5, 0)];
+        // Marked wrongly before; the list knows better.
+        all[0].is_short = true;
+        let mut tabs = Tabs {
+            listed: vec![at("long", 91, 1500), at("stream", 71, 9000)],
+            shorts: HashSet::new(),
+            back_to: Some(10),
+        };
+        tabs.settle(&mut all);
+        let kinds: Vec<(bool, i64)> = all.iter().map(|v| (v.is_short, v.length)).collect();
+        assert_eq!(kinds, [(false, 1500), (true, 0), (false, 9000), (false, 0)]);
+        assert!(unsettled(&all[3]), "older than the list reaches");
+
+        // A list with gaps proves nothing; the Shorts list still does.
+        tabs.back_to = None;
+        tabs.shorts.insert("b".into());
+        let mut all = vec![at("a", 80, 0), at("b", 80, 0)];
+        tabs.settle(&mut all);
+        assert!(!all[0].is_short && all[1].is_short);
+    }
+
+    #[test]
+    fn a_known_length_corrects_an_old_mark() {
+        let mut old = at("a", 80, 0);
+        old.is_short = true;
+        assert!(merge_videos(vec![old.clone()], vec![at("a", 80, 0)], 9)[0].is_short);
+        assert!(!merge_videos(vec![old], vec![at("a", 80, 1500)], 9)[0].is_short);
+    }
+
     #[test]
     fn merges_cached_and_fresh_preserving_metadata() {
         let cached = vec![
@@ -392,5 +534,39 @@ mod tests {
         assert_eq!(merged[1].length, 620); // preserved from cache
         assert_eq!(merged[1].views, Some(900)); // updated from fresh
         assert_eq!(merged[2].id, "v2222222222");
+    }
+
+    /// Sorts the feed of real channels through a real server.
+    /// `HT_SERVER=http://127.0.0.1:3000 HT_CHANNELS=UC…,UC… cargo test real_feed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_feed_knows_its_shorts() {
+        let api = Api::with_servers(vec![std::env::var("HT_SERVER").unwrap()], "");
+        let subs: Vec<Sub> = std::env::var("HT_CHANNELS")
+            .unwrap()
+            .split(',')
+            .map(|id| Sub {
+                id: id.into(),
+                name: id.into(),
+                avatar: String::new(),
+            })
+            .collect();
+        let mut cached = Vec::new();
+        for round in 1..=2 {
+            let t = std::time::Instant::now();
+            let (got, err) =
+                fetch_all(&api, &subs, &HashMap::new(), &cached, &CancelToken::default());
+            println!("round {round}: {:.1}s {err:?}", t.elapsed().as_secs_f64());
+            cached = got.into_iter().flat_map(|c| c.videos.unwrap_or_default()).collect();
+        }
+        for v in &cached {
+            println!(
+                "{} {:>6}s {:.50}",
+                if is_short(v) { "SHORT" } else { "video" },
+                v.length,
+                v.title
+            );
+        }
+        assert!(!cached.iter().any(|v| unsettled(v) && !v.live));
     }
 }

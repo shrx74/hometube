@@ -424,8 +424,9 @@ impl App {
         let api = self.api.clone();
         if self.store.data.settings.rss_feeds {
             let meta = self.store.load_feed_meta();
+            let cached = self.sub_feed_cached.clone();
             self.rss_refresh = Some(Fetch::run_cancellable(ctx, move |cancel| {
-                Ok(crate::rss::fetch_all(&api, &subs, &meta, &cancel))
+                Ok(crate::rss::fetch_all(&api, &subs, &meta, &cached, &cancel))
             }));
             return;
         }
