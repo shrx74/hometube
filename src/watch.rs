@@ -272,6 +272,13 @@ const FAST: f32 = 2.0;
 
 const WHITE: Color32 = Color32::WHITE;
 
+/// Where the middle of the preview above the seek bar goes: over the pointer, but inside the
+/// picture. A Short in a low window is narrower than the preview itself.
+fn preview_middle(pointer: f32, wide: f32, screen: Rect) -> f32 {
+    let edge = wide / 2.0 + 12.0;
+    between(pointer, screen.left() + edge, screen.right() - edge)
+}
+
 fn glass(ui: &Ui, rect: Rect, strong: bool) {
     ui.painter().rect_filled(
         rect,
@@ -3015,15 +3022,13 @@ impl App {
             .watch
             .as_ref()
             .and_then(|w| w.previews.ready())
-            .and_then(|p| p.iter().find(|p| h >= p.from && h < p.to).cloned());
+            .and_then(|p| p.iter().find(|p| h >= p.from && h < p.to).cloned())
+            .filter(|p| p.rect.iter().all(|n| n.is_finite()));
         let size = shot
             .as_ref()
             .map(|p| vec2(p.rect[2], p.rect[3]) * (176.0 / p.rect[2].max(1.0)))
             .unwrap_or(vec2(60.0, 0.0));
-        let cx = x_of(h).clamp(
-            screen.left() + size.x / 2.0 + 12.0,
-            screen.right() - size.x / 2.0 - 12.0,
-        );
+        let cx = preview_middle(x_of(h), size.x, screen);
         let mut y = bar.top() - 34.0;
         let line = |text: &str, y: f32, bold: bool| {
             let g = galley(
@@ -5015,4 +5020,23 @@ fn comment_row(
     ui.data_mut(|d| d.insert_temp(id, height));
     ui.allocate_exact_size(vec2(width, height), Sense::hover());
     toggled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_fits_over_a_narrow_short() {
+        let at = |w: f32| Rect::from_min_size(pos2(175.0, 40.0), vec2(w, 300.0));
+        // A Short in the lowest window: 169 wide, and the preview is 176.
+        assert_eq!(preview_middle(200.0, 176.0, at(168.75)), 259.375);
+        // Enough room: over the pointer, and never past the edges.
+        assert_eq!(preview_middle(400.0, 176.0, at(500.0)), 400.0);
+        assert_eq!(preview_middle(180.0, 176.0, at(500.0)), 275.0);
+        assert_eq!(preview_middle(660.0, 176.0, at(500.0)), 575.0);
+        // A preview list full of nonsense.
+        preview_middle(400.0, f32::NAN, at(500.0));
+        preview_middle(f32::NAN, 176.0, at(500.0));
+    }
 }

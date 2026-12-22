@@ -175,6 +175,16 @@ pub fn round(r: f32) -> CornerRadius {
     CornerRadius::same(r.min(120.0) as u8)
 }
 
+/// Keeps `x` between two edges. A small window or a large interface can push the edges past each
+/// other, and `clamp` would end the app then: the middle is the best place left.
+pub fn between(x: f32, from: f32, to: f32) -> f32 {
+    if from <= to {
+        x.max(from).min(to)
+    } else {
+        (from + to) / 2.0
+    }
+}
+
 pub fn hit(ui: &Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> Response {
     ui.interact(rect, ui.scope_id().with(salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -1812,4 +1822,19 @@ pub fn switch(ui: &Ui, rect: Rect, on: bool, id: Id, pal: &Pal) -> Response {
     let over = motion::hover(ui, id, r.hovered());
     paint_switch(ui, rect, on, id, over, pal);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edges_that_pass_each_other_are_survived() {
+        assert_eq!(between(5.0, 0.0, 10.0), 5.0);
+        assert_eq!(between(-5.0, 0.0, 10.0), 0.0);
+        assert_eq!(between(50.0, 0.0, 10.0), 10.0);
+        // No room at all: in the middle, wherever it was meant to be.
+        assert_eq!(between(5.0, 8.0, 6.0), 7.0);
+        assert_eq!(between(f32::NAN, 0.0, 10.0), 0.0);
+    }
 }
