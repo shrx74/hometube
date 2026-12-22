@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -384,6 +384,25 @@ pub struct Info {
 pub type OpenFn = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut Info) -> c_int;
 pub type AddFn = unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void, OpenFn) -> c_int;
 
+/// The files the engine has open, by number. It is only ever given the number: some versions
+/// cancel a file they have closed already, or are just closing, and then find nothing here.
+fn open_files() -> &'static Mutex<BTreeMap<usize, Arc<Reader>>> {
+    static OPEN: OnceLock<Mutex<BTreeMap<usize, Arc<Reader>>>> = OnceLock::new();
+    OPEN.get_or_init(Default::default)
+}
+
+fn hand_out(r: Reader) -> *mut c_void {
+    // Never the same number twice, and never 0.
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    open_files().lock().unwrap().insert(n, Arc::new(r));
+    n as *mut c_void
+}
+
+fn opened(n: *mut c_void) -> Option<Arc<Reader>> {
+    open_files().lock().unwrap().get(&(n as usize)).cloned()
+}
+
 struct Reader {
     from: Arc<Source>,
     pos: AtomicU64,
@@ -480,7 +499,7 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
     }
     unsafe {
         *info = Info {
-            cookie: Box::into_raw(Box::new(r)) as *mut c_void,
+            cookie: hand_out(r),
             read: Some(on_read),
             seek: Some(on_seek),
             size: Some(on_size),
@@ -491,35 +510,37 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
     0
 }
 
-unsafe extern "C" fn on_read(r: *mut c_void, buf: *mut c_char, n: u64) -> i64 {
-    let r = unsafe { &*(r as *const Reader) };
-    let out = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, n as usize) };
-    r.read(out).map_or(-1, |n| n as i64)
+unsafe extern "C" fn on_read(n: *mut c_void, buf: *mut c_char, len: u64) -> i64 {
+    let out = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+    opened(n)
+        .and_then(|r| r.read(out))
+        .map_or(-1, |got| got as i64)
 }
 
-unsafe extern "C" fn on_seek(r: *mut c_void, to: i64) -> i64 {
-    let r = unsafe { &*(r as *const Reader) };
+unsafe extern "C" fn on_seek(n: *mut c_void, to: i64) -> i64 {
+    let Some(r) = opened(n) else { return -1 };
     r.pos.store(to.max(0) as u64, Ordering::SeqCst);
     r.run.store(0, Ordering::SeqCst);
     to.max(0)
 }
 
-unsafe extern "C" fn on_size(r: *mut c_void) -> i64 {
-    let r = unsafe { &*(r as *const Reader) };
-    let size = r.from.state.lock().unwrap().size;
+unsafe extern "C" fn on_size(n: *mut c_void) -> i64 {
+    let size = opened(n).and_then(|r| r.from.state.lock().unwrap().size);
     size.map_or(-1, |s| s as i64)
 }
 
-unsafe extern "C" fn on_cancel(r: *mut c_void) {
-    let r = unsafe { &*(r as *const Reader) };
+unsafe extern "C" fn on_cancel(n: *mut c_void) {
+    let Some(r) = opened(n) else { return };
     r.stop.store(true, Ordering::SeqCst);
     let _st = r.from.state.lock().unwrap();
     r.from.news.notify_all();
 }
 
-unsafe extern "C" fn on_close(r: *mut c_void) {
-    let r = unsafe { Box::from_raw(r as *mut Reader) };
-    r.from.close();
+unsafe extern "C" fn on_close(n: *mut c_void) {
+    let r = open_files().lock().unwrap().remove(&(n as usize));
+    if let Some(r) = r {
+        r.from.close();
+    }
 }
 
 /// Teaches an engine to open the names that `name` gives out.
@@ -622,9 +643,10 @@ mod tests {
     #[test]
     fn jumps_land_where_they_should() {
         let data = sample();
-        let r = reader(&format!("{}/b", serve(data.clone(), 0, true)));
+        let n = hand_out(reader(&format!("{}/b", serve(data.clone(), 0, true))));
+        let r = opened(n).unwrap();
         for at in [2_000_000usize, 5, 1_048_570, data.len() - 3, data.len()] {
-            unsafe { on_seek(&r as *const Reader as *mut c_void, at as i64) };
+            unsafe { on_seek(n, at as i64) };
             let mut buf = [0; 3];
             let mut got = Vec::new();
             while got.len() < 3 {
@@ -648,6 +670,40 @@ mod tests {
         let r = reader(&format!("{base}/c"));
         r.stop.store(true, Ordering::SeqCst);
         assert_eq!(r.read(&mut [0; 10]), None);
+    }
+
+    #[test]
+    fn a_cancel_after_the_end_or_during_it_does_nothing() {
+        let from = reader(&format!("{}/end", serve(sample(), 0, true))).from;
+        for i in 0..2000 {
+            let n = hand_out(Reader {
+                from: from.clone(),
+                pos: AtomicU64::new(0),
+                run: AtomicU64::new(0),
+                stop: AtomicBool::new(false),
+            });
+            if i % 2 == 0 {
+                // At the same moment, from two threads, as the engine may do.
+                let (there, here) = (n as usize, Arc::new(std::sync::Barrier::new(2)));
+                let at_once = here.clone();
+                let other = std::thread::spawn(move || {
+                    at_once.wait();
+                    unsafe { on_cancel(there as *mut c_void) };
+                });
+                here.wait();
+                unsafe { on_close(n) };
+                other.join().unwrap();
+            } else {
+                unsafe { on_close(n) };
+            }
+            // Whatever takes the place of the closed file in memory must stay as it is.
+            let next: Vec<_> = (0..8)
+                .map(|_| Box::new([0x55u8; size_of::<Reader>()]))
+                .collect();
+            unsafe { on_cancel(n) };
+            assert!(next.iter().all(|b| b.iter().all(|x| *x == 0x55)));
+            assert!(opened(n).is_none());
+        }
     }
 
     #[test]
