@@ -263,3 +263,37 @@ fn icon() -> egui::IconData {
         height: n as u32,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// A tag can be moved to other code by whoever owns it, an exact commit can't.
+    #[test]
+    fn releases_are_built_with_exact_versions_and_few_rights() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/.github/workflows");
+        let mut seen = 0;
+        for f in std::fs::read_dir(dir).unwrap() {
+            let f = f.unwrap().path();
+            let text = std::fs::read_to_string(&f).unwrap();
+            for line in text.lines() {
+                let line = line.trim().trim_start_matches("- ");
+                if let Some(what) = line.strip_prefix("uses: ") {
+                    let (_, version) = what.split_once('@').unwrap();
+                    let (commit, name) = version.split_once(" # ").unwrap_or((version, ""));
+                    let exact = commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit());
+                    assert!(exact && name.starts_with('v'), "{f:?}: {what}");
+                    seen += 1;
+                }
+            }
+            // Only the job that publishes may write, and it runs only for a version's tag.
+            let (before, publish) = text.split_once("\n  publish:").unwrap_or((&text, ""));
+            assert!(!before.contains(": write"), "{f:?}");
+            assert_eq!(
+                publish.matches(": write").count(),
+                usize::from(!publish.is_empty())
+            );
+            assert!(publish.is_empty() || publish.contains("if: github.ref_type == 'tag'"));
+            assert!(text.contains("\npermissions:"), "{f:?}");
+        }
+        assert!(seen > 0);
+    }
+}
