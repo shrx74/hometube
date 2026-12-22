@@ -871,11 +871,39 @@ pub struct BatchSummary {
     pub skipped: usize,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct SavedQueue {
     jobs: Vec<Job>,
     #[serde(default)]
     batches: Vec<Batch>,
+}
+
+impl SavedQueue {
+    /// Reads a saved list. An entry that makes no sense doesn't take the others with it; the
+    /// answer's second half says whether all of it could be read.
+    fn read(bytes: &[u8]) -> (Self, bool) {
+        fn each<T: serde::de::DeserializeOwned>(list: &Value, whole: &mut bool) -> Vec<T> {
+            let Some(list) = list.as_array() else {
+                *whole = false;
+                return Vec::new();
+            };
+            let read = list.iter().filter_map(|x| T::deserialize(x).ok());
+            let read: Vec<T> = read.collect();
+            *whole &= read.len() == list.len();
+            read
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
+            return (Self::default(), false);
+        };
+        let mut whole = true;
+        // The first versions wrote only the downloads, without playlists.
+        let jobs = each(if v.is_array() { &v } else { &v["jobs"] }, &mut whole);
+        let batches = match &v["batches"] {
+            Value::Null => Vec::new(),
+            b => each(b, &mut whole),
+        };
+        (Self { jobs, batches }, whole)
+    }
 }
 
 pub enum News {
@@ -901,6 +929,8 @@ pub struct Downloads {
     tools: Tools,
     /// Where the unfinished queue is remembered; nowhere during a check.
     memory: Option<PathBuf>,
+    /// Held while the queue is written, so that two at once can't mix.
+    saving: Arc<Mutex<()>>,
     ctx: Context,
     pub library: Library,
     /// Off in a check that wasn't given a folder of its own.
@@ -927,20 +957,13 @@ impl Downloads {
             next: 1,
             ..Default::default()
         };
-        let saved = memory
-            .as_ref()
-            .and_then(|m| fs::read(m).ok())
-            .and_then(|b| {
-                serde_json::from_slice::<SavedQueue>(&b).ok().or_else(|| {
-                    serde_json::from_slice::<Vec<Job>>(&b)
-                        .ok()
-                        .map(|jobs| SavedQueue {
-                            jobs,
-                            batches: Vec::new(),
-                        })
-                })
-            });
-        if let Some(saved) = saved {
+        if let Some(m) = memory.as_ref().filter(|m| m.exists()) {
+            let (saved, whole) = SavedQueue::read(&fs::read(m).unwrap_or_default());
+            if !whole {
+                // The next save replaces the list, so what couldn't be read is kept beside it.
+                let copy = m.with_extension("json.damaged");
+                let _ = fs::copy(m, &copy).or_else(|_| fs::rename(m, &copy).map(|_| 0));
+            }
             q.jobs = saved.jobs;
             q.batches = saved.batches;
             for b in &q.batches {
@@ -962,6 +985,7 @@ impl Downloads {
                 busy: Arc::default(),
             },
             memory,
+            saving: Arc::default(),
             ctx: ctx.clone(),
             library: Library::new(ctx),
             allowed,
@@ -1448,10 +1472,14 @@ impl Downloads {
         for p in self.q.lock().unwrap().pids.values() {
             stop(*p, true);
         }
+        // Waits for a save that is still going on, and has what changed in the meantime.
+        self.remember();
     }
 
     fn remember(&self) {
         let Some(m) = &self.memory else { return };
+        // Before looking at the queue, so the last one to write has the newest list.
+        let _one = self.saving.lock().unwrap();
         let saved = {
             let q = self.q.lock().unwrap();
             SavedQueue {
@@ -1463,10 +1491,7 @@ impl Downloads {
             if let Some(d) = m.parent() {
                 let _ = fs::create_dir_all(d);
             }
-            let part = m.with_extension("json.new");
-            if crate::util::write_private_file(&part, b).is_ok() {
-                let _ = fs::rename(&part, m);
-            }
+            let _ = crate::vault::write_whole(m, &b);
         }
     }
 
@@ -3745,6 +3770,108 @@ mod tests {
         assert!(delete(&root, &root.join("../link.mp4")).is_err());
         assert!(fs::symlink_metadata(base.join("link.mp4")).is_ok());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// The queue as the app has it, but nothing in it starts.
+    fn resting(data: &Path) -> Downloads {
+        let d = Downloads::new(&Context::default(), data, Rules::default(), false, true);
+        d.closing.store(true, Ordering::SeqCst);
+        d
+    }
+
+    fn some_videos(n: usize) -> Vec<Video> {
+        (0..n)
+            .map(|i| Video {
+                id: format!("a{i:010}"),
+                title: format!("Video {i}"),
+                desc: "x".repeat(500),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_list_survives_many_saves_at_once() {
+        let data = empty("saves");
+        for round in 0..20 {
+            let d = resting(&data);
+            d.add_batch(
+                some_videos(100),
+                DlOptions::default(),
+                data.join("dl"),
+                "List",
+                false,
+            )
+            .unwrap();
+            let ids: Vec<u64> = d.jobs().iter().map(|j| j.id).collect();
+            // As when the app closes: several end in the same moment, and each one saves.
+            std::thread::scope(|s| {
+                for id in &ids[..5] {
+                    let d = &d;
+                    s.spawn(move || d.cancel(*id));
+                }
+            });
+            let kept = resting(&data);
+            assert_eq!(kept.jobs().len(), 95, "round {round}");
+            assert_eq!(kept.batches().len(), 1);
+            kept.cancel_batch(kept.batches()[0].id);
+        }
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn one_bad_entry_keeps_the_rest_of_the_list() {
+        let data = empty("bad-entry");
+        let file = data.join("downloads.json");
+        let d = resting(&data);
+        d.add_batch(
+            some_videos(5),
+            DlOptions::default(),
+            data.join("dl"),
+            "List",
+            false,
+        )
+        .unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["jobs"][2]["state"] = "Sleeping".into();
+        let bad = v.to_string();
+        fs::write(&file, &bad).unwrap();
+        let d = resting(&data);
+        let titles: Vec<String> = d.jobs().into_iter().map(|j| j.video.title).collect();
+        assert_eq!(titles, ["Video 0", "Video 1", "Video 3", "Video 4"]);
+        assert_eq!(d.batches().len(), 1);
+        d.remember();
+        let copy = fs::read_to_string(data.join("downloads.json.damaged")).unwrap();
+        assert_eq!(copy, bad, "what couldn't be read is still there");
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_damaged_list_is_kept_as_a_copy() {
+        let data = empty("bad-list");
+        let copy = data.join("downloads.json.damaged");
+        // A list that is whole, or not there yet, leaves no copy.
+        let d = resting(&data);
+        d.add_batch(
+            some_videos(3),
+            DlOptions::default(),
+            data.join("dl"),
+            "List",
+            false,
+        )
+        .unwrap();
+        assert_eq!(resting(&data).jobs().len(), 3);
+        assert!(!copy.exists());
+        let whole = fs::read(data.join("downloads.json")).unwrap();
+        for bad in [&whole[..whole.len() / 2], b"", b"null", b"{\"jobs\":7}"] {
+            fs::write(data.join("downloads.json"), bad).unwrap();
+            let d = resting(&data);
+            assert!(d.jobs().is_empty());
+            d.remember();
+            assert!(fs::read(&copy).is_ok_and(|c| c == bad));
+        }
+        let _ = fs::remove_dir_all(&data);
     }
 
     /// Really downloads a 19-second video, so it needs the internet:
