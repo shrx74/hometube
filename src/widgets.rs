@@ -4,6 +4,7 @@ use crate::api::{thumb_url, Api, Channel, Feed, Item, Playlist, Video};
 use crate::dearrow::DeArrowCache;
 use crate::images::Images;
 use crate::store::{Store, Sub};
+use crate::motion;
 use crate::theme::*;
 use crate::util::*;
 use eframe::egui::{
@@ -32,11 +33,14 @@ pub enum Route {
     Settings,
     Server,
     Downloads,
+    Stats,
 }
 
 /// What the person asked for; carried out after the frame is drawn.
 #[derive(Clone, Debug)]
 pub enum Act {
+    /// Shrink to (or come back from) the small always-on-top player.
+    PopOut,
     Go(Route),
     Play {
         video: Video,
@@ -49,6 +53,8 @@ pub enum Act {
     Like(Video),
     Later(Video),
     SaveTo(Video),
+    /// Write a note on a video, which saves it to Watch later.
+    Note(Video),
     Copy(String),
     Browser(String),
     Resolve(String),
@@ -57,7 +63,7 @@ pub enum Act {
     NewList,
     RenameList(String, String),
     DeleteList(String),
-    MoveInList(String, String, isize),
+    ReorderInList(String, usize, usize),
     SaveRemotePlaylist(String, Vec<Video>),
     SaveQueueAsPlaylist(String, Vec<Video>),
     MarkWatched(Video, bool),
@@ -72,6 +78,9 @@ pub enum Act {
     SwitchAccount(String),
     OpenSettingsTab(usize),
     ScreenshotVideo,
+    SaveSubtitles,
+    /// Show or hide the transcript beside the video.
+    Transcript,
     Reload,
     Seek(f64),
     /// Ask how to save these; the name is the playlist's.
@@ -95,6 +104,7 @@ pub struct Cx<'a> {
     pub api: &'a Api,
     pub img: &'a mut Images,
     pub dearrow: &'a mut DeArrowCache,
+    pub preview: &'a mut crate::preview::HoverPreview,
     pub store: &'a mut Store,
     pub acts: &'a mut Vec<Act>,
     pub dl: &'a crate::downloads::Downloads,
@@ -126,13 +136,18 @@ impl Cx<'_> {
     pub fn display_thumb(&mut self, ui: &Ui, v: &Video) -> String {
         let st = &self.store.data.settings;
         if st.dearrow && st.dearrow_thumbs && !v.id.is_empty() {
-            let server = st.dearrow_server.clone();
-            if let Some(b) = self.dearrow.get(ui.ctx(), self.api, &server, &v.id) {
-                let urls = b.thumbnail_urls(&v.id);
-                if !urls.is_empty() {
-                    return format!("{}|{}", urls.join("|"), thumb_url(&self.base, &v.id));
+            let custom = !st.dearrow_server.trim().is_empty()
+                && st.dearrow_server.trim().trim_end_matches('/')
+                    != crate::sponsor::SERVER.trim_end_matches('/');
+            if !custom {
+                let server = st.dearrow_server.clone();
+                if let Some(b) = self.dearrow.get(ui.ctx(), self.api, &server, &v.id) {
+                    let urls = b.thumbnail_urls(&v.id);
+                    if !urls.is_empty() {
+                        return format!("{}|{}", urls.join("|"), thumb_url(&self.base, &v.id));
+                    }
+                    return thumb_url(&self.base, &v.id);
                 }
-                return thumb_url(&self.base, &v.id);
             }
             // Even before branding arrives, fall back gracefully to YouTube thumbnail.
         }
@@ -161,10 +176,13 @@ pub fn hit(ui: &Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug) ->
 pub fn icon_button(ui: &Ui, center: Pos2, ic: MaterialIcon, pal: &Pal, tip: &str) -> Response {
     let rect = Rect::from_center_size(center, Vec2::splat(40.0));
     let r = hit(ui, rect, ("icon", tip, center.x as i32, center.y as i32));
-    if r.hovered() || r.is_pointer_button_down_on() {
-        ui.painter().circle_filled(center, 20.0, pal.fill_hover);
+    let t = motion::hover(ui, r.id, r.hovered() || r.is_pointer_button_down_on());
+    if t > 0.0 {
+        ui.painter()
+            .circle_filled(center, 17.0 + 3.0 * t, pal.fill_hover.gamma_multiply(t));
     }
-    icon(ui.painter(), center, ic, 24.0, pal.text);
+    let press = motion::hover(ui, r.id.with("press"), r.is_pointer_button_down_on());
+    icon(ui.painter(), center, ic, 24.0 - 2.0 * press, pal.text);
     if tip.is_empty() {
         r
     } else {
@@ -177,6 +195,8 @@ pub enum Tone {
     Soft,
     Strong,
     Plain,
+    /// For things that delete.
+    Danger,
 }
 
 /// A pill button: icon, label or both. `pos` is its top left corner; the height is 36.
@@ -222,16 +242,23 @@ pub fn pill_shaped(
     let width = pill_width(ui, ic.is_some(), label);
     let rect = Rect::from_min_size(pos, vec2(width, 36.0));
     let r = hit(ui, rect, ("pill", label, pos.x as i32, pos.y as i32));
-    let over = r.hovered();
+    let t = motion::hover(ui, r.id, r.hovered());
     let (fill, ink) = match tone {
-        Tone::Soft if over => (pal.fill_hover, pal.text),
-        Tone::Soft => (pal.fill, pal.text),
-        Tone::Strong if over => (mix(pal.strong, pal.on_strong, 0.15), pal.on_strong),
-        Tone::Strong => (pal.strong, pal.on_strong),
-        Tone::Plain if over => (pal.fill_hover, pal.text),
-        Tone::Plain => (Color32::TRANSPARENT, pal.text),
+        Tone::Soft => (mix(pal.fill, pal.fill_hover, t), pal.text),
+        Tone::Strong => (mix(pal.strong, pal.on_strong, t * 0.15), pal.on_strong),
+        Tone::Plain => (pal.fill_hover.gamma_multiply(t), pal.text),
+        Tone::Danger => {
+            let red = if pal.dark {
+                Color32::from_rgb(255, 120, 117)
+            } else {
+                Color32::from_rgb(196, 30, 32)
+            };
+            (red.gamma_multiply(0.13 + 0.10 * t), red)
+        }
     };
-    ui.painter().rect_filled(rect, corners, fill);
+    // Gives a little under the finger.
+    let press = motion::hover(ui, r.id.with("press"), r.is_pointer_button_down_on());
+    ui.painter().rect_filled(rect.shrink(1.5 * press), corners, fill);
     let mut x = rect.left() + if label.is_empty() { 6.0 } else { 12.0 };
     if let Some(ic) = ic {
         icon(ui.painter(), pos2(x + 12.0, rect.center().y), ic, 22.0, ink);
@@ -261,14 +288,12 @@ pub fn chip_width(ui: &Ui, label: &str) -> f32 {
 pub fn chip(ui: &Ui, pos: Pos2, label: &str, on: bool, pal: &Pal) -> Response {
     let rect = Rect::from_min_size(pos, vec2(chip_width(ui, label), 32.0));
     let r = hit(ui, rect, ("chip", label));
-    let (fill, ink) = if on {
-        (pal.strong, pal.on_strong)
-    } else if r.hovered() {
-        (pal.fill_hover, pal.text)
-    } else {
-        (pal.fill, pal.text)
-    };
-    ui.painter().rect_filled(rect, round(8.0), fill);
+    let t = motion::hover(ui, r.id, r.hovered());
+    let sel = motion::hover(ui, r.id.with("on"), on);
+    let fill = mix(mix(pal.fill, pal.fill_hover, t), pal.strong, sel);
+    let ink = mix(pal.text, pal.on_strong, sel);
+    let press = motion::hover(ui, r.id.with("press"), r.is_pointer_button_down_on());
+    ui.painter().rect_filled(rect.shrink(1.5 * press), round(8.0), fill);
     text(
         ui.painter(),
         pos2(rect.left() + 12.0, rect.center().y - 10.0),
@@ -320,9 +345,9 @@ pub fn menu_item(ui: &mut Ui, ic: Option<MaterialIcon>, label: &str, pal: &Pal) 
     let width = ui.available_width().max(200.0);
     let (rect, r) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
-    if r.hovered() {
-        ui.painter().rect_filled(rect, 0, pal.fill_hover);
-    }
+    let t = motion::hover(ui, r.id, r.hovered());
+    ui.painter()
+        .rect_filled(rect.shrink2(vec2(6.0, 0.0)), round(8.0), pal.fill_hover.gamma_multiply(t));
     let mut x = rect.left() + 16.0;
     if let Some(ic) = ic {
         icon(
@@ -350,9 +375,250 @@ pub fn dropdown(button: &Response, width: f32, pal: &Pal, content: impl FnOnce(&
         .width(width)
         .gap(4.0)
         .show(|ui| {
+            let t = motion::appear(ui.ctx(), button.id.with("menu"), 0.14);
+            ui.set_opacity(t);
             ui.set_width(width);
-            content(ui)
+            content(ui);
+            t
+        })
+        .inspect(|m| {
+            motion::grow_in(&button.ctx, &m.response, button.rect.center_bottom(), m.inner);
         });
+}
+
+/// Reusable "Save to…" popover anchored to `button`, with Watch later, custom playlists,
+/// and inline playlist creation.
+pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
+    let pal = cx.pal;
+    let own = crate::downloads::online(v);
+    let v = &own;
+    let later_on = cx.store.is_later(&v.id);
+    let lists: Vec<(String, String, usize, bool)> = cx
+        .store
+        .data
+        .lists
+        .iter()
+        .map(|l| {
+            (
+                l.id.clone(),
+                l.name.clone(),
+                l.videos.len(),
+                l.videos.iter().any(|x| x.id == v.id),
+            )
+        })
+        .collect();
+    let pass_id = button.id.with("save-pass");
+    let inline_id = button.id.with("inline-pl");
+    let scroll_id = button.id.with("save-lists");
+    egui::Popup::menu(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(menu_frame(&pal))
+        .width(270.0)
+        .gap(4.0)
+        .show(|ui| {
+            let ctx = ui.ctx().clone();
+            // Read first: asking egui for anything inside `data_mut` waits for itself forever.
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(pass_id, pass));
+            ui.set_width(270.0);
+
+            let (hdr, _) = ui.allocate_exact_size(vec2(270.0, 28.0), Sense::hover());
+            text(
+                ui.painter(),
+                pos2(hdr.left() + 16.0, hdr.center().y - 9.0),
+                "Save to…",
+                spec(medium(13.0), pal.sub, hdr.width() - 32.0, 1, 18.0),
+            );
+
+            let check_row = |ui: &mut Ui, label: &str, count: Option<usize>, on: bool| -> bool {
+                let width = ui.available_width().max(200.0);
+                let (rect, r) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+                let r = r.on_hover_cursor(CursorIcon::PointingHand);
+                let t = motion::hover(ui, r.id, r.hovered());
+                ui.painter().rect_filled(
+                    rect.shrink2(vec2(6.0, 0.0)),
+                    round(8.0),
+                    pal.fill_hover.gamma_multiply(t),
+                );
+                let ic = if on {
+                    ICON_CHECK_BOX
+                } else {
+                    ICON_CHECK_BOX_OUTLINE_BLANK
+                };
+                let ic_col = if on { pal.link } else { pal.sub };
+                icon(
+                    ui.painter(),
+                    pos2(rect.left() + 28.0, rect.center().y),
+                    ic,
+                    22.0,
+                    ic_col,
+                );
+                let count_w = if let Some(n) = count {
+                    let s = n.to_string();
+                    let g = galley(
+                        ui.painter(),
+                        &s,
+                        &spec(regular(12.0), pal.sub, 60.0, 1, 18.0),
+                    );
+                    let w = g.size().x;
+                    ui.painter().galley(
+                        pos2(rect.right() - 16.0 - w, rect.center().y - 9.0),
+                        g,
+                        pal.sub,
+                    );
+                    w + 12.0
+                } else {
+                    0.0
+                };
+                let tx = rect.left() + 52.0;
+                text(
+                    ui.painter(),
+                    pos2(tx, rect.center().y - 10.0),
+                    label,
+                    spec(
+                        regular(14.0),
+                        pal.text,
+                        (rect.right() - tx - 16.0 - count_w).max(20.0),
+                        1,
+                        20.0,
+                    ),
+                );
+                r.clicked()
+            };
+
+            let notes = cx.store.data.notes.iter().filter(|n| n.video == v.id).count();
+            if check_row(ui, "Watch later", None, later_on) {
+                cx.store.toggle_later(v);
+            }
+
+            if !lists.is_empty() {
+                egui::ScrollArea::vertical()
+                    .id_salt(scroll_id)
+                    .max_height(210.0)
+                    .show(ui, |ui| {
+                        for (id, name, count, on) in lists {
+                            if check_row(ui, &name, Some(count), on) {
+                                cx.store.toggle_in_list(&id, v);
+                            }
+                        }
+                    });
+            }
+
+            let (div, _) = ui.allocate_exact_size(vec2(270.0, 9.0), Sense::hover());
+            ui.painter().hline(
+                (div.left() + 12.0)..=(div.right() - 12.0),
+                div.center().y,
+                Stroke::new(1.0, pal.line),
+            );
+
+            let label = if notes == 0 {
+                "Add a note".to_string()
+            } else {
+                format!("Add a note ({notes} so far)")
+            };
+            if menu_item(ui, Some(ICON_STICKY_NOTE_2.outlined()), &label, &pal) {
+                cx.acts.push(Act::Note(v.clone()));
+                ui.close();
+            }
+            let (mut creating, mut draft, mut focus): (bool, String, bool) = ctx
+                .data(|d| d.get_temp(inline_id))
+                .unwrap_or((false, String::new(), false));
+            if !creating {
+                if menu_item(ui, Some(ICON_ADD), "New playlist", &pal) {
+                    creating = true;
+                    focus = true;
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add_space(12.0);
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut draft)
+                            .hint_text("Playlist name")
+                            .desired_width(172.0),
+                    );
+                    if focus {
+                        edit.request_focus();
+                        focus = false;
+                    }
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let trimmed = draft.trim().to_string();
+                    let can_create = !trimmed.is_empty();
+                    let btn = ui.add_enabled(
+                        can_create,
+                        egui::Button::new(
+                            egui::RichText::new("Create")
+                                .font(medium(13.0))
+                                .color(if can_create { pal.on_strong } else { pal.sub }),
+                        )
+                        .fill(if can_create { pal.strong } else { pal.fill })
+                        .corner_radius(round(14.0)),
+                    );
+                    if (enter || btn.clicked()) && can_create {
+                        cx.store.new_list(&trimmed, Some(v));
+                        draft.clear();
+                        creating = false;
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            ctx.data_mut(|d| d.insert_temp(inline_id, (creating, draft, focus)));
+        });
+}
+
+fn thumb_save_button(
+    ui: &Ui,
+    cx: &mut Cx,
+    card_rect: Rect,
+    pic: Rect,
+    v: &Video,
+    kind: &'static str,
+) -> Option<Response> {
+    if v.id.is_empty() {
+        return None;
+    }
+    let own = crate::downloads::online(v);
+    let save_id = ui.scope_id().with(("save-btn", kind, &own.id));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let popup_id = save_id.with("popup");
+    let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id)
+        || ui.ctx().data(|d| {
+            d.get_temp::<u64>(save_id.with("save-pass"))
+                .is_some_and(|p| p + 1 >= pass)
+        });
+    let visible = card_rect.intersect(ui.clip_rect());
+    let hovered = visible.is_positive() && ui.rect_contains_pointer(visible);
+    if !hovered && !was_open {
+        return None;
+    }
+    let saved = cx.store.is_saved_anywhere(&own.id);
+    let btn_rect = Rect::from_min_size(pic.min + vec2(6.0, 6.0), vec2(28.0, 28.0));
+    let save_btn = ui
+        .interact(btn_rect, save_id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let bg = if save_btn.hovered() || was_open {
+        Color32::from_black_alpha(230)
+    } else {
+        Color32::from_black_alpha(190)
+    };
+    ui.painter().rect_filled(btn_rect, round(6.0), bg);
+    let ic = if saved {
+        ICON_BOOKMARK
+    } else {
+        ICON_BOOKMARK.outlined()
+    };
+    icon(ui.painter(), btn_rect.center(), ic, 18.0, Color32::WHITE);
+    let save_btn = if was_open {
+        save_btn
+    } else {
+        save_btn.on_hover_text(if saved {
+            "Saved — edit playlists"
+        } else {
+            "Save to playlist"
+        })
+    };
+    save_to_menu(&save_btn, cx, v);
+    Some(save_btn)
 }
 
 fn letter_color(name: &str) -> Color32 {
@@ -433,6 +699,18 @@ pub fn picture_id(
     size: Vec2,
     corners: CornerRadius,
 ) {
+    picture_tinted(ui, rect, tex_id, size, corners, 1.0);
+}
+
+/// Like `picture_id`, `shown` of the way faded in.
+fn picture_tinted(
+    ui: &Ui,
+    rect: Rect,
+    tex_id: egui::TextureId,
+    size: Vec2,
+    corners: CornerRadius,
+    shown: f32,
+) {
     let (have, want) = (
         size.x / size.y.max(1.0),
         rect.width() / rect.height().max(1.0),
@@ -446,7 +724,8 @@ pub fn picture_id(
         uv = Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut));
     }
     ui.painter().add(Shape::Rect(
-        egui::epaint::RectShape::filled(rect, corners, Color32::WHITE).with_texture(tex_id, uv),
+        egui::epaint::RectShape::filled(rect, corners, Color32::WHITE.gamma_multiply(shown))
+            .with_texture(tex_id, uv),
     ));
 }
 
@@ -470,16 +749,66 @@ pub fn badge(ui: &Ui, rect: Rect, label: &str, live: bool) {
 
 /// A video's picture with its length and how much was watched.
 pub fn thumb(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32) {
-    ui.painter()
-        .rect_filled(rect, round(radius), cx.pal.skeleton);
+    thumb_ex(ui, cx, rect, v, radius, false);
+}
+
+/// A video's picture with inline muted hover preview support.
+pub fn thumb_preview(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32) {
+    thumb_ex(ui, cx, rect, v, radius, true);
+}
+
+fn thumb_ex(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32, allow_preview: bool) {
+    // The "Rounded corners" setting: square pictures when it is off.
+    let radius = if cx.store.data.settings.round_corners { radius } else { 0.0 };
+    let corners = round(radius);
+    ui.painter().rect_filled(rect, corners, cx.pal.skeleton);
+    if allow_preview {
+        let visible = rect.intersect(ui.clip_rect());
+        if visible.is_positive()
+            && ui.rect_contains_pointer(visible)
+            && !ui.ctx().egui_is_using_pointer()
+        {
+            cx.preview.note_hover(v);
+        }
+        if let Some((tex, pos, dur)) = cx.preview.active_frame(&v.id) {
+            picture(ui, rect, tex, corners);
+            if dur > 0.0 {
+                let frac = (pos / dur).clamp(0.0, 1.0) as f32;
+                let clip = ui.painter().with_clip_rect(
+                    Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max)
+                        .intersect(ui.clip_rect()),
+                );
+                clip.rect_filled(rect, corners, Color32::from_black_alpha(140));
+                let mut part = rect;
+                part.set_width(rect.width() * frac);
+                clip.with_clip_rect(part.intersect(clip.clip_rect()))
+                    .rect_filled(rect, corners, cx.pal.red);
+            }
+            let badge_rect =
+                Rect::from_min_size(pos2(rect.right() - 30.0, rect.top() + 8.0), Vec2::splat(22.0));
+            ui.painter()
+                .rect_filled(badge_rect, round(6.0), Color32::from_black_alpha(175));
+            icon(
+                ui.painter(),
+                badge_rect.center(),
+                ICON_VOLUME_OFF,
+                15.0,
+                Color32::WHITE,
+            );
+            return;
+        }
+    }
     let max_w = if ui.ctx().pixels_per_point() > 1.25 {
         1280
     } else {
         720
     };
     let url = cx.display_thumb(ui, v);
-    if let Some(t) = cx.img.get(&url, max_w) {
-        picture(ui, rect, &t, round(radius));
+    let tex = cx.img.get(&url, max_w);
+    // Pictures that were still loading fade in; ones already here are simply there.
+    let shown = motion::hover(ui, Id::unique(("thumb-in", &url)), tex.is_some());
+    if let Some(t) = tex {
+        picture_tinted(ui, rect, t.id(), t.resolution_vec2(), corners, motion::ease(shown));
     } else if let Some(path) = crate::downloads::local_path(&v.id) {
         // A song without a cover, or a file whose picture is still being made.
         let ic = if crate::downloads::is_audio(path) {
@@ -503,11 +832,11 @@ pub fn thumb(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32) {
                 .intersect(ui.clip_rect()),
         );
         // Drawn as the thumbnail's own shape so the bar follows its round corners.
-        clip.rect_filled(rect, round(radius), Color32::from_white_alpha(90));
+        clip.rect_filled(rect, corners, Color32::from_white_alpha(90));
         let mut part = rect;
         part.set_width(rect.width() * done);
         clip.with_clip_rect(part.intersect(clip.clip_rect()))
-            .rect_filled(rect, round(radius), cx.pal.red);
+            .rect_filled(rect, corners, cx.pal.red);
     }
 }
 
@@ -556,6 +885,10 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
         };
         if menu_item(ui, Some(ICON_SCHEDULE.outlined()), later, &pal) {
             cx.acts.push(Act::Later(v.clone()));
+        }
+        let noted = if cx.store.is_later(&v.id) { "Add a note" } else { "Save with a note" };
+        if menu_item(ui, Some(ICON_STICKY_NOTE_2.outlined()), noted, &pal) {
+            cx.acts.push(Act::Note(v.clone()));
         }
         if menu_item(
             ui,
@@ -669,10 +1002,21 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
         return;
     }
     // Files that didn't come from here have no channel to show.
-    let with_face = with_face && !(v.author.is_empty() && v.author_id.is_empty());
+    let show_channel = with_face && !(v.author.is_empty() && v.author_id.is_empty());
+    let with_face = show_channel && cx.store.data.settings.card_faces;
     let r = hit(ui, rect, ("card", &v.id));
     let pic = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0));
-    thumb(ui, cx, pic, v, 12.0);
+    // A soft panel behind the card that is pointed at.
+    let over = motion::hover(ui, r.id, ui.rect_contains_pointer(rect));
+    if over > 0.0 {
+        ui.painter().rect_filled(
+            rect.expand(7.0),
+            round(if cx.store.data.settings.round_corners { 16.0 } else { 0.0 }),
+            cx.pal.fill.gamma_multiply(over * 0.6),
+        );
+    }
+    thumb_preview(ui, cx, pic, v, 12.0);
+    let save_btn = thumb_save_button(ui, cx, rect, pic, v, "card");
     let top = pic.bottom() + 12.0;
     let mut x = rect.left();
     if with_face {
@@ -694,7 +1038,7 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
     )
     .y;
     let y = top + h.max(22.) + 2.;
-    let offset = if with_face {
+    let offset = if show_channel {
         channel_name(ui, cx, pos2(x, y), v, 14., width) + 10.
     } else {
         0.
@@ -719,7 +1063,10 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
     );
     let menu = pos2(rect.right() - 10., top + 12.);
     video_menu(ui, cx, menu, v, None);
-    if r.clicked() {
+    let save_hit = save_btn
+        .as_ref()
+        .is_some_and(|b| b.clicked() || b.hovered());
+    if r.clicked() && !save_hit {
         cx.acts.push(play(v));
     }
 }
@@ -789,13 +1136,24 @@ pub fn playlist_thumb(ui: &Ui, cx: &mut Cx, rect: Rect, pic: &str, count: i64) {
     badge(ui, rect, &label, false);
 }
 
+/// The grey of things still loading. Breathes slowly, in a wave across the page.
+pub fn waiting_tint(ui: &Ui, pal: &Pal, at: Pos2) -> Color32 {
+    if motion::still() {
+        return pal.skeleton;
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(33));
+    let wave = ui.input(|i| i.time) as f32 * 3.6 - (at.x + at.y) * 0.004;
+    mix(pal.skeleton, pal.fill, 0.5 + 0.5 * wave.sin())
+}
+
 /// Grey shapes that stand in for cards while they load.
 pub fn skeleton_card(ui: &Ui, pal: &Pal, rect: Rect) {
     if !ui.is_rect_visible(rect) {
         return;
     }
     let p = ui.painter();
-    let c = pal.skeleton;
+    let c = waiting_tint(ui, pal, rect.min);
     let h = rect.width() * 9.0 / 16.0;
     p.rect_filled(
         Rect::from_min_size(rect.min, vec2(rect.width(), h)),
@@ -818,6 +1176,16 @@ pub fn skeleton_card(ui: &Ui, pal: &Pal, rect: Rect) {
     );
 }
 
+/// Cards per row for a width, moved one step by the "Videos per row" setting.
+pub fn columns_for(width: f32, density: usize) -> usize {
+    let base = columns(width);
+    match density {
+        0 if base > 1 => base - 1,
+        2 if width >= 460.0 => (base + 1).min(8),
+        _ => base,
+    }
+}
+
 pub fn columns(width: f32) -> usize {
     if width < 620.0 {
         1
@@ -838,7 +1206,7 @@ pub fn columns(width: f32) -> usize {
 pub fn grid(ui: &mut Ui, cx: &mut Cx, items: &[Item], waiting: usize, with_face: bool) {
     let gap = 16.0;
     let width = ui.available_width();
-    let cols = columns(width);
+    let cols = columns_for(width, cx.store.data.settings.grid_density);
     let w = (width - gap * (cols - 1) as f32) / cols as f32;
     let h = card_height(w) + 24.0;
     let total = items.len() + waiting;
@@ -893,7 +1261,7 @@ pub fn feed_grid(ui: &mut Ui, cx: &mut Cx, feed: &mut Feed, with_face: bool, emp
         if feed.items.is_empty() {
             12
         } else {
-            columns(ui.available_width())
+            columns_for(ui.available_width(), cx.store.data.settings.grid_density)
         }
     } else {
         0
@@ -1024,7 +1392,8 @@ pub fn video_row(
         return r;
     }
     let pic = Rect::from_min_size(rect.min, vec2(pic_w, pic_h));
-    thumb(ui, cx, pic, v, if pic_w > 200.0 { 12.0 } else { 8.0 });
+    thumb_preview(ui, cx, pic, v, if pic_w > 200.0 { 12.0 } else { 8.0 });
+    let _save_btn = thumb_save_button(ui, cx, rect, pic, v, "row");
     let x = pic.right() + 16.0;
     let w = rect.right() - x - 44.0;
     let y = rect.top();
@@ -1094,7 +1463,8 @@ pub fn side_row(ui: &mut Ui, cx: &mut Cx, v: &Video) -> Response {
         return r;
     }
     let pic = Rect::from_min_size(rect.min, vec2(168.0, 94.0));
-    thumb(ui, cx, pic, v, 8.0);
+    thumb_preview(ui, cx, pic, v, 8.0);
+    let _save_btn = thumb_save_button(ui, cx, rect, pic, v, "side");
     let x = pic.right() + 8.0;
     let w = rect.right() - x - 28.0;
     let display_title = cx.display_title(ui, v);
@@ -1257,19 +1627,28 @@ pub fn link_act(url: &str) -> Act {
     }
 }
 
+/// Draws a switch; `over` is how much it is pointed at, 0 to 1.
+pub fn paint_switch(ui: &Ui, rect: Rect, on: bool, id: Id, over: f32, pal: &Pal) {
+    let t = motion::hover(ui, id.with("on"), on);
+    let track = mix(mix(pal.fill_hover, pal.text, over * 0.08), pal.strong, t);
+    ui.painter()
+        .rect_filled(rect, round(rect.height() / 2.0), track);
+    let rad = rect.height() / 2.0 - 3.0;
+    let x = egui::lerp((rect.left() + rad + 3.0)..=(rect.right() - rad - 3.0), t);
+    // The knob swells a little while pointed at.
+    ui.painter().circle_filled(
+        pos2(x, rect.center().y),
+        rad + over,
+        mix(pal.sub, pal.on_strong, t),
+    );
+}
+
 /// An on/off switch in HomeTube's sleek YouTube style.
 pub fn switch(ui: &Ui, rect: Rect, on: bool, id: Id, pal: &Pal) -> Response {
     let r = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let t = ui.ctx().animate_bool(id, on);
-    let track = mix(pal.fill_hover, pal.strong, t);
-    let knob = mix(pal.sub, pal.on_strong, t);
-    ui.painter()
-        .rect_filled(rect, round(rect.height() / 2.0), track);
-    let rad = rect.height() / 2.0 - 3.0;
-    let x = egui::lerp((rect.left() + rad + 3.0)..=(rect.right() - rad - 3.0), t);
-    ui.painter()
-        .circle_filled(pos2(x, rect.center().y), rad, knob);
+    let over = motion::hover(ui, id, r.hovered());
+    paint_switch(ui, rect, on, id, over, pal);
     r
 }

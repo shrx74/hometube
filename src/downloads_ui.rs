@@ -3,7 +3,7 @@
 use crate::api::*;
 use crate::app::{cx, note, text_field, App};
 use crate::downloads::{self, bytes_text, DlOptions, Job, News, Probe, Rules, State};
-use crate::settings_ui::{choice_row, panel_card, toggle_row};
+use crate::rows::*;
 use crate::store::Settings;
 use crate::theme::*;
 use crate::util::*;
@@ -21,13 +21,14 @@ pub struct Sheet {
     probe: Load<Probe>,
     more: bool,
     remember: bool,
+    pub skip_existing: bool,
     problem: String,
 }
 
 const USUAL: [i64; 8] = [2160, 1440, 1080, 720, 480, 360, 240, 144];
 const CONTAINERS: [(&str, &str); 3] = [("mp4", "MP4"), ("mkv", "MKV"), ("webm", "WebM")];
 const CODECS: [(&str, &str); 4] = [
-    ("", "Automatic"),
+    ("", "Auto"),
     ("h264", "H.264"),
     ("vp9", "VP9"),
     ("av01", "AV1"),
@@ -47,16 +48,6 @@ const RATES: [(u32, &str); 5] = [
     (192, "192 kbps"),
     (128, "128 kbps"),
 ];
-const BROWSERS: [(&str, &str); 8] = [
-    ("", "None"),
-    ("firefox", "Firefox"),
-    ("chrome", "Chrome"),
-    ("chromium", "Chromium"),
-    ("brave", "Brave"),
-    ("edge", "Edge"),
-    ("vivaldi", "Vivaldi"),
-    ("opera", "Opera"),
-];
 const LIMITS: [(u32, &str); 6] = [
     (0, "No limit"),
     (500, "500 KB/s"),
@@ -66,74 +57,21 @@ const LIMITS: [(u32, &str); 6] = [
     (10000, "10 MB/s"),
 ];
 
-/// A label on the left and chips on the right.
-fn line(ui: &mut Ui, pal: &Pal, label: &str, options: &[String], on: usize) -> Option<usize> {
-    let width = ui.available_width();
-    let left = 132.0;
-    let top = ui.cursor().min;
-    let (press, h) = ui
-        .push_id(label, |ui| {
-            chips(ui, top + vec2(left, 0.0), width - left, options, on, pal)
-        })
-        .inner;
-    text(
-        ui.painter(),
-        top + vec2(0.0, 6.0),
-        label,
-        spec(medium(14.0), pal.text, left - 12.0, 1, 20.0),
-    );
-    ui.allocate_exact_size(vec2(width, h + 14.0), Sense::hover());
-    press
-}
-
 fn pick<T: PartialEq + Clone>(
     ui: &mut Ui,
     pal: &Pal,
     label: &str,
+    about: &str,
     options: &[(T, &str)],
     value: &mut T,
 ) {
-    let names: Vec<String> = options.iter().map(|o| o.1.to_string()).collect();
+    let names: Vec<&str> = options.iter().map(|o| o.1).collect();
     let on = options
         .iter()
         .position(|o| o.0 == *value)
         .unwrap_or(usize::MAX);
-    if let Some(i) = line(ui, pal, label, &names, on) {
+    if let Some(i) = segmented_row(ui, label, label, about, &names, on, pal) {
         *value = options[i].0.clone();
-    }
-}
-
-fn pick_text(ui: &mut Ui, pal: &Pal, label: &str, options: &[(&str, &str)], value: &mut String) {
-    let names: Vec<String> = options.iter().map(|o| o.1.to_string()).collect();
-    let on = options
-        .iter()
-        .position(|o| o.0 == value)
-        .unwrap_or(usize::MAX);
-    if let Some(i) = line(ui, pal, label, &names, on) {
-        *value = options[i].0.into();
-    }
-}
-
-/// A label on the left and one or two fields on the right.
-fn fields(ui: &mut Ui, pal: &Pal, label: &str, list: &mut [(&str, &mut String)]) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
-    text(
-        ui.painter(),
-        r.min + vec2(0.0, 12.0),
-        label,
-        spec(medium(14.0), pal.text, 120.0, 1, 20.0),
-    );
-    let gap = 10.0;
-    let n = list.len() as f32;
-    let w = ((r.width() - 132.0 - gap * (n - 1.0)) / n).max(80.0);
-    for (i, (hint, value)) in list.iter_mut().enumerate() {
-        let at = pos2(r.left() + 132.0 + i as f32 * (w + gap), r.top());
-        let mut c = ui.new_child(
-            UiBuilder::new()
-                .max_rect(Rect::from_min_size(at, vec2(w, 44.0)))
-                .id_salt((label, i)),
-        );
-        text_field(&mut c, value, hint, w, pal);
     }
 }
 
@@ -147,12 +85,14 @@ fn options_form(
     more: bool,
 ) {
     let mut kind = o.audio_only as usize;
-    if let Some(i) = line(
+    if let Some(i) = segmented_row(
         ui,
-        pal,
+        "dl-kind",
         "Save as",
-        &["Video".to_string(), "Audio only".to_string()],
+        "",
+        &["Video", "Audio only"],
         kind,
+        pal,
     ) {
         kind = i;
         if o.audio_only != (i == 1) {
@@ -161,14 +101,30 @@ fn options_form(
     }
     o.audio_only = kind == 1;
     if o.audio_only {
-        pick_text(ui, pal, "Format", &AUDIO, &mut o.audio_format);
+        let fmt_labels: Vec<&str> = AUDIO.iter().map(|(_, l)| *l).collect();
+        let fmt_on = AUDIO
+            .iter()
+            .position(|(k, _)| *k == o.audio_format)
+            .unwrap_or(0);
+        if let Some(i) = dropdown_row(ui, "dl-audio-fmt", "Format", "", &fmt_labels, fmt_on, pal) {
+            o.audio_format = AUDIO[i].0.into();
+        }
         if matches!(o.audio_format.as_str(), "mp3" | "m4a" | "opus") {
-            pick(ui, pal, "Quality", &RATES, &mut o.audio_rate);
+            let rate_labels: Vec<&str> = RATES.iter().map(|(_, l)| *l).collect();
+            let rate_on = RATES
+                .iter()
+                .position(|(r, _)| *r == o.audio_rate)
+                .unwrap_or(0);
+            if let Some(i) =
+                dropdown_row(ui, "dl-audio-rate", "Quality", "", &rate_labels, rate_on, pal)
+            {
+                o.audio_rate = RATES[i].0;
+            }
         }
         if let Some(p) = probe.filter(|p| p.audio_size > 0) {
             let size = bytes_text(p.audio_size);
             note(ui, &format!("The original sound is {size}."), pal);
-            ui.add_space(8.0);
+            ui.add_space(6.0);
         }
     } else {
         let offered: Vec<(i64, u64)> = probe
@@ -183,6 +139,7 @@ fn options_form(
                 format!("{h}p")
             }
         }));
+        let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
         let on = if !o.exact.is_empty() {
             usize::MAX
         } else if o.height == 0 {
@@ -194,11 +151,18 @@ fn options_form(
                 .unwrap_or(offered.len() - 1)
                 + 1
         };
-        if let Some(i) = line(ui, pal, "Quality", &names, on) {
+        if let Some(i) = dropdown_row(ui, "dl-quality", "Quality", "", &name_refs, on, pal) {
             o.exact.clear();
             o.height = if i == 0 { 0 } else { offered[i - 1].0 };
         }
-        pick_text(ui, pal, "Format", &CONTAINERS, &mut o.container);
+        let c_labels: Vec<&str> = CONTAINERS.iter().map(|(_, l)| *l).collect();
+        let c_on = CONTAINERS
+            .iter()
+            .position(|(k, _)| *k == o.container)
+            .unwrap_or(0);
+        if let Some(i) = segmented_row(ui, "dl-container", "Format", "", &c_labels, c_on, pal) {
+            o.container = CONTAINERS[i].0.into();
+        }
     }
     if !more {
         return;
@@ -208,25 +172,31 @@ fn options_form(
     ui.painter()
         .hline(r.x_range(), r.top(), Stroke::new(1.0, pal.line));
     if !o.audio_only {
-        pick_text(ui, pal, "Video codec", &CODECS, &mut o.codec);
+        let names: Vec<&str> = CODECS.iter().map(|c| c.1).collect();
+        let on = CODECS.iter().position(|c| c.0 == o.codec).unwrap_or(0);
+        if let Some(i) = segmented_row(
+            ui,
+            "dl-codec",
+            "Video codec",
+            "H.264 plays everywhere, AV1 is the smallest",
+            &names,
+            on,
+            pal,
+        ) {
+            o.codec = CODECS[i].0.into();
+        }
         pick(
             ui,
             pal,
             "Frame rate",
-            &[(false, "As uploaded"), (true, "30 at most")],
+            "",
+            &[(false, "As uploaded"), (true, "Up to 30")],
             &mut o.cap_30,
         );
     }
     if one {
-        fields(
-            ui,
-            pal,
-            "Only a part",
-            &mut [
-                ("From, like 0:30", &mut o.from),
-                ("To, like 1:45", &mut o.to),
-            ],
-        );
+        field_row(ui, "Start at", "Empty saves from the beginning", "0:30", &mut o.from, pal);
+        field_row(ui, "Stop at", "Empty saves to the end", "1:45", &mut o.to, pal);
         if !o.from.trim().is_empty() || !o.to.trim().is_empty() {
             toggle_row(
                 ui,
@@ -237,27 +207,20 @@ fn options_form(
             );
         }
         if let Some(p) = probe.filter(|p| !p.streams.is_empty()) {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
-            text(
-                ui.painter(),
-                r.min + vec2(0.0, 8.0),
-                "Exact stream",
-                spec(medium(14.0), pal.text, 120.0, 1, 20.0),
-            );
             let shown = p
                 .streams
                 .iter()
                 .find(|s| !o.exact.is_empty() && s.pick == o.exact)
                 .map(|s| s.label.clone())
                 .unwrap_or("Automatic".into());
-            let b = pill(
+            let b = action_row(
                 ui,
-                r.min + vec2(132.0, 0.0),
-                Some(ICON_TUNE),
-                &shown,
-                Tone::Soft,
+                "Exact stream",
+                "Overrides quality and codec",
+                &[(Some(ICON_TUNE), &shown, Tone::Soft)],
                 pal,
-            );
+            )
+            .remove(0);
             dropdown(&b, 380.0, pal, |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(300.0)
@@ -277,11 +240,14 @@ fn options_form(
             });
         }
     }
-    fields(
+    language_row(
         ui,
-        pal,
+        "dl-audio-lang",
         "Spoken language",
-        &mut [("The video's own, or a code like es", &mut o.audio_lang)],
+        "For videos dubbed in several languages",
+        Some("Original"),
+        &mut o.audio_lang,
+        pal,
     );
     toggle_row(
         ui,
@@ -291,11 +257,13 @@ fn options_form(
         pal,
     );
     if o.subs {
-        fields(
+        field_row(
             ui,
+            "Subtitle languages",
+            "Codes with commas between them, or all",
+            "en, fr",
+            &mut o.sub_langs,
             pal,
-            "Languages",
-            &mut [("Codes like en, fr, or all", &mut o.sub_langs)],
         );
         if let Some(p) = probe.filter(|p| !p.langs.is_empty()) {
             let some: Vec<&str> = p.langs.iter().take(14).map(|s| s.as_str()).collect();
@@ -330,7 +298,8 @@ fn options_form(
         ui,
         pal,
         "Sponsor parts",
-        &[(0u8, "Keep"), (1, "Mark as chapters"), (2, "Cut out")],
+        "Marked ones become chapters you can jump past",
+        &[(0u8, "Keep"), (1, "Mark"), (2, "Cut out")],
         &mut o.sponsor,
     );
     toggle_row(
@@ -354,29 +323,16 @@ fn options_form(
         &mut o.chapters,
         pal,
     );
-    pick(
-        ui,
-        pal,
-        "File name",
-        &[
-            (0u8, "Title"),
-            (1, "Channel - Title"),
-            (2, "Date - Title"),
-        ],
-        &mut o.naming,
-    );
+    let names = ["Title", "Channel - Title", "Date - Title"];
+    if let Some(i) = dropdown_row(ui, "dl-naming", "File name", "", &names, o.naming as usize, pal) {
+        o.naming = i as u8;
+    }
     toggle_row(
         ui,
         "A folder for each channel",
         "Inside your download folder.",
         &mut o.channel_folder,
         pal,
-    );
-    fields(
-        ui,
-        pal,
-        "Extra options",
-        &mut [("More yt-dlp options, if you know them", &mut o.extra)],
     );
 }
 
@@ -424,7 +380,7 @@ impl App {
         }
         let opts = self.store.data.settings.dl.clone();
         if !self.store.data.settings.dl_ask {
-            self.start_downloads(videos, opts, &title);
+            self.start_downloads(videos, opts, &title, true);
             return;
         }
         let probe = if videos.len() == 1 && self.downloads.allowed {
@@ -440,30 +396,52 @@ impl App {
             probe,
             more: false,
             remember: false,
+            skip_existing: true,
             problem: String::new(),
         });
     }
 
-    fn start_downloads(&mut self, videos: Vec<Video>, opts: DlOptions, title: &str) {
+    fn start_downloads(
+        &mut self,
+        videos: Vec<Video>,
+        opts: DlOptions,
+        title: &str,
+        skip_existing: bool,
+    ) {
         if !self.downloads.allowed {
             self.toast("Downloads are off during a check");
             return;
         }
         let root = self.download_root();
-        let folder = if videos.len() > 1 && opts.playlist_folder {
-            title
-        } else {
-            ""
-        };
-        let n = videos.len();
-        for v in videos {
-            self.downloads.add(v, opts.clone(), root.clone(), folder);
+        if videos.len() > 1 {
+            match self
+                .downloads
+                .add_batch(videos, opts, root, title, skip_existing)
+            {
+                Ok(summary) => {
+                    if summary.queued == 0 {
+                        self.toast(&format!("Everything in \"{title}\" is already downloaded."));
+                    } else if summary.skipped > 0 {
+                        self.toast(&format!(
+                            "Queued {} ({} already saved)",
+                            count(summary.queued, "video"),
+                            summary.skipped
+                        ));
+                    } else {
+                        self.toast(&format!("Queued {}", count(summary.queued, "video")));
+                    }
+                }
+                Err(e) => self.toast(&e),
+            }
+            return;
         }
-        self.toast(&if n == 1 {
-            "Download started. See it in Downloads".to_string()
-        } else {
-            format!("{n} downloads added. See them in Downloads")
-        });
+        let Some(v) = videos.into_iter().next() else {
+            return;
+        };
+        match self.downloads.add(v, opts, root, "") {
+            Ok(()) => self.toast("Download started. See it in Downloads"),
+            Err(e) => self.toast(&e),
+        }
     }
 
     /// Once per frame: takes in what the background work has to say.
@@ -539,18 +517,19 @@ impl App {
         let width = 640.0f32.min(screen.width() - 80.0);
         let mut keep = true;
         let mut go = false;
+        let mut nothing_new = false;
         let shown = egui::Modal::new(Id::unique("download-sheet"))
             .frame(menu_frame(&pal).inner_margin(24))
             .show(ctx, |ui| {
                 ui.set_width(width);
                 self.sheet_head(ui, &s, width);
                 let room = (screen.height() - 390.0).max(140.0);
+                let one = s.videos.len() == 1;
                 egui::ScrollArea::vertical()
                     .id_salt("download-options")
                     .max_height(room)
                     .show(ui, |ui| {
                         ui.set_width(width - 14.0);
-                        let one = s.videos.len() == 1;
                         options_form(ui, &pal, &mut s.opts, s.probe.ready(), one, s.more);
                         if !one {
                             toggle_row(
@@ -560,6 +539,21 @@ impl App {
                                 &mut s.opts.playlist_folder,
                                 &pal,
                             );
+                            let folder = if s.opts.playlist_folder {
+                                crate::downloads::clean_name(&s.title)
+                            } else {
+                                String::new()
+                            };
+                            let already = self.downloads.library.saved_in_folder(&folder, &s.videos);
+                            if already > 0 {
+                                toggle_row(
+                                    ui,
+                                    "Skip already downloaded",
+                                    &format!("{already} already saved here"),
+                                    &mut s.skip_existing,
+                                    &pal,
+                                );
+                            }
                         }
                         let (r, _) =
                             ui.allocate_exact_size(vec2(width - 14.0, 40.0), Sense::hover());
@@ -630,10 +624,30 @@ impl App {
                     "Remember these choices",
                     spec(regular(14.0), pal.sub, 220.0, 1, 20.0),
                 );
-                let ok_label = if s.videos.len() == 1 {
-                    "Download".to_string()
+                let (already, to_get) = if one {
+                    (0, 1)
                 } else {
-                    format!("Download {}", s.videos.len())
+                    let folder = if s.opts.playlist_folder {
+                        crate::downloads::clean_name(&s.title)
+                    } else {
+                        String::new()
+                    };
+                    let already = self.downloads.library.saved_in_folder(&folder, &s.videos);
+                    let to_get = if s.skip_existing {
+                        s.videos.len().saturating_sub(already)
+                    } else {
+                        s.videos.len()
+                    };
+                    (already, to_get)
+                };
+                let ok_label = if one {
+                    "Download".to_string()
+                } else if to_get == 0 {
+                    "Everything downloaded".to_string()
+                } else if already > 0 && s.skip_existing {
+                    format!("Download {to_get} new")
+                } else {
+                    format!("Download {to_get}")
                 };
                 let ok = pill_width(ui, true, &ok_label);
                 let no = pill_width(ui, false, "Cancel");
@@ -652,19 +666,32 @@ impl App {
                 if pill(
                     ui,
                     pos2(r.right() - ok, r.top()),
-                    Some(ICON_DOWNLOAD),
+                    Some(if !one && to_get == 0 {
+                        ICON_CHECK
+                    } else {
+                        ICON_DOWNLOAD
+                    }),
                     &ok_label,
                     Tone::Strong,
                     &pal,
                 )
                 .clicked()
                 {
-                    match s.opts.clip() {
-                        Ok(_) => go = true,
-                        Err(e) => s.problem = e,
+                    if !one && to_get == 0 {
+                        nothing_new = true;
+                        keep = false;
+                    } else {
+                        match s.opts.clip() {
+                            Ok(_) => go = true,
+                            Err(e) => s.problem = e,
+                        }
                     }
                 }
             });
+        if nothing_new {
+            self.toast("Everything here is already downloaded.");
+            return;
+        }
         if go {
             if s.remember {
                 self.store.data.settings.dl = DlOptions {
@@ -682,7 +709,7 @@ impl App {
                     v.length = p.length;
                 }
             }
-            self.start_downloads(s.videos, s.opts, &s.title);
+            self.start_downloads(s.videos, s.opts, &s.title, s.skip_existing);
             return;
         }
         if keep && !shown.should_close() {
@@ -913,7 +940,15 @@ impl App {
             )
             .clicked()
             {
-                for j in jobs {
+                let batches = self.downloads.batches();
+                for b in &batches {
+                    if going {
+                        self.downloads.pause_batch(b.id);
+                    } else {
+                        self.downloads.resume_batch(b.id);
+                    }
+                }
+                for j in jobs.iter().filter(|j| j.batch_id.is_none()) {
                     if !going {
                         self.downloads.resume(j.id);
                     } else if matches!(j.state, State::Running | State::Waiting) {
@@ -922,7 +957,139 @@ impl App {
                 }
             }
         }
-        for j in jobs {
+        let batches = self.downloads.batches();
+        for b in &batches {
+            let batch_jobs: Vec<&Job> = jobs.iter().filter(|j| j.batch_id == Some(b.id)).collect();
+            if batch_jobs.is_empty() {
+                continue;
+            }
+            let (r, _) = ui.allocate_exact_size(vec2(width, 100.0), Sense::hover());
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            let r = Rect::from_min_size(r.min, vec2(width, 92.0));
+            ui.painter().rect_filled(r, round(12.0), pal.card);
+            let tile = Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(121.0, 68.0));
+            ui.painter().rect_filled(tile, round(8.0), pal.fill_hover);
+            icon(
+                ui.painter(),
+                tile.center(),
+                ICON_PLAYLIST_PLAY,
+                32.0,
+                pal.text,
+            );
+            let active_frac_sum: f32 = batch_jobs
+                .iter()
+                .filter(|j| j.state == State::Running)
+                .map(|j| {
+                    if j.total > 0 {
+                        (j.got as f64 / j.total as f64).clamp(0.0, 1.0) as f32
+                    } else {
+                        0.0
+                    }
+                })
+                .sum();
+            let running = batch_jobs.iter().find(|j| j.state == State::Running);
+            let failed = batch_jobs
+                .iter()
+                .filter(|j| j.state == State::Failed)
+                .count();
+            let paused = batch_jobs
+                .iter()
+                .filter(|j| j.state == State::Paused)
+                .count();
+            let going = batch_jobs
+                .iter()
+                .any(|j| matches!(j.state, State::Running | State::Waiting));
+            let overall =
+                (((b.skipped + b.done) as f32 + active_frac_sum) / (b.total.max(1) as f32))
+                    .clamp(0.0, 1.0);
+            let x = tile.right() + 16.0;
+            let w = (r.right() - x - 108.0).max(60.0);
+            let title = if b.title.trim().is_empty() {
+                "Playlist"
+            } else {
+                &b.title
+            };
+            text(
+                ui.painter(),
+                pos2(x, r.top() + 14.0),
+                title,
+                spec(medium(15.0), pal.text, w, 1, 20.0),
+            );
+            let mut parts = vec![format!("{} of {} videos", b.done + b.skipped, b.total)];
+            if b.skipped > 0 {
+                parts.push(format!("{} skipped", b.skipped));
+            }
+            if failed > 0 {
+                parts.push(format!("{failed} failed"));
+            }
+            if let Some(cur) = running {
+                if cur.speed > 0.0 {
+                    parts.push(format!("{}/s", bytes_text(cur.speed as u64)));
+                }
+                if cur.eta > 0 {
+                    parts.push(format!("{} left", clock(cur.eta as f64)));
+                }
+                if !cur.video.title.is_empty() {
+                    parts.push(cur.video.title.clone());
+                } else if !cur.stage.is_empty() {
+                    parts.push(cur.stage.clone());
+                }
+            } else if paused > 0 && !going {
+                parts.push("Paused".into());
+            }
+            let status_ink = if failed > 0 && running.is_none() && !going {
+                pal.red
+            } else {
+                pal.sub
+            };
+            text(
+                ui.painter(),
+                pos2(x, r.top() + 38.0),
+                &join_dots(&parts),
+                spec(regular(13.0), status_ink, w, 1, 18.0),
+            );
+            let bar = Rect::from_min_size(pos2(x, r.top() + 68.0), vec2(w, 4.0));
+            progress_bar(ui, bar, Some(overall), running.is_some(), &pal);
+            let y = r.center().y;
+            let (ic, tip) = if going {
+                (ICON_PAUSE, "Pause playlist")
+            } else if paused > 0 {
+                (ICON_PLAY_ARROW, "Resume playlist")
+            } else {
+                (ICON_REFRESH, "Retry failed")
+            };
+            if ui
+                .push_id(("batch-toggle", b.id), |ui| {
+                    icon_button(ui, pos2(r.right() - 72.0, y), ic, &pal, tip)
+                })
+                .inner
+                .clicked()
+            {
+                if going {
+                    self.downloads.pause_batch(b.id);
+                } else if paused > 0 {
+                    self.downloads.resume_batch(b.id);
+                } else {
+                    for j in &batch_jobs {
+                        if j.state == State::Failed {
+                            self.downloads.resume(j.id);
+                        }
+                    }
+                }
+            }
+            if ui
+                .push_id(("batch-cancel", b.id), |ui| {
+                    icon_button(ui, pos2(r.right() - 30.0, y), ICON_CLOSE, &pal, "Cancel playlist")
+                })
+                .inner
+                .clicked()
+            {
+                self.downloads.cancel_batch(b.id);
+            }
+        }
+        for j in jobs.iter().filter(|j| j.batch_id.is_none()) {
             let (r, _) = ui.allocate_exact_size(vec2(width, 100.0), Sense::hover());
             if !ui.is_rect_visible(r) {
                 continue;
@@ -1115,63 +1282,21 @@ impl App {
         let pal = self.pal;
         panel_card(ui, &pal, "Download folder", "tab-dl-folder", |ui| {
             let root = self.download_root();
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
-            let r = Rect::from_min_size(r.min, vec2(r.width(), 44.0));
-            ui.painter().rect(
-                r,
-                round(8.0),
-                pal.field,
-                Stroke::new(1.0, pal.field_line),
-                egui::StrokeKind::Inside,
-            );
-            icon(
-                ui.painter(),
-                r.left_center() + vec2(24.0, 0.0),
-                ICON_FOLDER.outlined(),
-                22.0,
-                pal.sub,
-            );
-            text(
-                ui.painter(),
-                pos2(r.left() + 46.0, r.center().y - 10.0),
-                &downloads::short_path(&root),
-                spec(regular(15.0), pal.text, r.width() - 60.0, 1, 20.0),
-            );
-            ui.add_space(8.0);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-            let b = pill(
-                ui,
-                r.min,
-                Some(ICON_FOLDER_OPEN.outlined()),
-                "Choose folder",
-                Tone::Strong,
-                &pal,
-            );
-            if b.clicked() {
+            let own = !s.download_dir.trim().is_empty();
+            let mut list: Vec<Doing> = Vec::new();
+            if own {
+                list.push((None, "Reset", Tone::Plain));
+            }
+            list.push((Some(ICON_OPEN_IN_NEW), "Open", Tone::Soft));
+            list.push((Some(ICON_FOLDER_OPEN.outlined()), "Change", Tone::Soft));
+            let mut b = action_row(ui, "Saved in", &downloads::short_path(&root), &list, &pal);
+            if b.pop().is_some_and(|r| r.clicked()) {
                 self.change_download_folder(ui.ctx());
             }
-            let b = pill(
-                ui,
-                pos2(b.rect.right() + 8.0, r.top()),
-                Some(ICON_OPEN_IN_NEW),
-                "Open",
-                Tone::Soft,
-                &pal,
-            );
-            if b.clicked() {
+            if b.pop().is_some_and(|r| r.clicked()) {
                 self.acts.push(Act::Reveal(root.clone()));
             }
-            if !s.download_dir.trim().is_empty()
-                && pill(
-                    ui,
-                    pos2(b.rect.right() + 8.0, r.top()),
-                    None,
-                    "Use the usual folder",
-                    Tone::Plain,
-                    &pal,
-                )
-                .clicked()
-            {
+            if b.pop().is_some_and(|r| r.on_hover_text("Back to the usual folder").clicked()) {
                 s.download_dir.clear();
             }
             note(
@@ -1185,11 +1310,11 @@ impl App {
             );
         });
         ui.add_space(16.0);
-        panel_card(ui, &pal, "Usual choices", "tab-dl-usual", |ui| {
+        panel_card(ui, &pal, "Defaults", "tab-dl-usual", |ui| {
             toggle_row(
                 ui,
                 "Ask before each download",
-                "Off starts at once, with the choices below.",
+                "Off starts at once with the defaults below",
                 &mut s.dl_ask,
                 &pal,
             );
@@ -1197,63 +1322,65 @@ impl App {
             options_form(ui, &pal, &mut s.dl, None, false, true);
         });
         ui.add_space(16.0);
-        panel_card(ui, &pal, "Speed and sign-in", "tab-dl-speed", |ui| {
-            let n: Vec<String> = (1..=5).map(|n| n.to_string()).collect();
-            if let Some(i) = choice_row(
+        panel_card(ui, &pal, "Speed", "tab-dl-speed", |ui| {
+            let mut at_once = s.dl_at_once.clamp(1, 5) as f32;
+            let at_once_label = format!("{}", s.dl_at_once.clamp(1, 5));
+            if slider_row(
                 ui,
+                "dl-at-once",
                 "Downloads at the same time",
-                "The others wait their turn.",
-                &n,
-                s.dl_at_once.clamp(1, 5) - 1,
+                "",
+                &mut at_once,
+                1.0,
+                5.0,
+                1.0,
+                &at_once_label,
                 &pal,
             ) {
-                s.dl_at_once = i + 1;
+                s.dl_at_once = (at_once.round() as usize).clamp(1, 5);
             }
-            let names: Vec<String> = LIMITS.iter().map(|l| l.1.to_string()).collect();
+            let names: Vec<&str> = LIMITS.iter().map(|l| l.1).collect();
             let on = LIMITS
                 .iter()
                 .position(|l| l.0 == s.dl_limit)
                 .unwrap_or(0);
-            if let Some(i) = choice_row(
+            if let Some(i) = dropdown_row(
                 ui,
+                "dl-limit",
                 "Speed limit for each download",
-                "Leaves some of your connection for everything else.",
+                "",
                 &names,
                 on,
                 &pal,
             ) {
                 s.dl_limit = LIMITS[i].0;
             }
-            let names: Vec<String> = BROWSERS.iter().map(|l| l.1.to_string()).collect();
-            let on = BROWSERS
-                .iter()
-                .position(|l| l.0 == s.dl_browser)
-                .unwrap_or(0);
-            if let Some(i) = choice_row(
-                ui,
-                "Use my sign-in from",
-                "Only for videos that need an account. YouTube then sees the download as yours.",
-                &names,
-                on,
-                &pal,
-            ) {
-                s.dl_browser = BROWSERS[i].0.into();
-            }
         });
         ui.add_space(16.0);
         panel_card(ui, &pal, "Downloader", "tab-dl-tool", |ui| {
             let version = self.downloads.version();
+            let about = match &version {
+                Some(v) if s.auto_update_tools => format!("Version {v}. Looks for updates weekly."),
+                Some(v) => format!("Version {v}. Automatic updates are off."),
+                None => "HomeTube fetches it with your first download.".into(),
+            };
+            let label = match (&self.dl_update, &version) {
+                (Some(_), _) => "Working…",
+                (_, Some(_)) => "Check for an update",
+                _ => "Get it now",
+            };
+            if action_row(ui, "yt-dlp", &about, &[(Some(ICON_REFRESH), label, Tone::Soft)], &pal)[0]
+                .clicked()
+                && self.dl_update.is_none()
+                && self.downloads.allowed
+            {
+                let d = self.downloads.clone();
+                self.dl_update = Some(Fetch::run(ui.ctx(), move || d.update_tool()));
+            }
+            ui.add_space(4.0);
             note(
                 ui,
-                &match &version {
-                    Some(v) => format!("yt-dlp {v}. HomeTube looks for a newer one every week."),
-                    None => "yt-dlp saves the videos. HomeTube fetches it with your first download.".into(),
-                },
-                &pal,
-            );
-            note(
-                ui,
-                "Downloads come straight from YouTube, not through your Invidious server. A proxy set in Proxy & Network is used here too.",
+                "Downloads come straight from YouTube, not through your server. A proxy set in Advanced is used here too.",
                 &pal,
             );
             if !downloads::has_ffmpeg() {
@@ -1262,20 +1389,6 @@ impl App {
                     "ffmpeg isn't installed. Without it, only simple files up to 360p can be saved.",
                     &pal,
                 );
-            }
-            ui.add_space(8.0);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-            let label = match (&self.dl_update, &version) {
-                (Some(_), _) => "Working…",
-                (_, Some(_)) => "Check for an update",
-                _ => "Get it now",
-            };
-            if pill(ui, r.min, Some(ICON_REFRESH), label, Tone::Soft, &pal).clicked()
-                && self.dl_update.is_none()
-                && self.downloads.allowed
-            {
-                let d = self.downloads.clone();
-                self.dl_update = Some(Fetch::run(ui.ctx(), move || d.update_tool()));
             }
         });
     }

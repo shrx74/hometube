@@ -224,9 +224,100 @@ pub fn parse_link(text: &str) -> Option<Link> {
     }
 }
 
+/// Best-effort Unix `0o600` permission hardening for files containing private user data or keys.
+pub fn restrict_private_file(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Writes `bytes` to `path` with Unix mode `0o600` (also tightening permissions if the file already existed).
+pub fn write_private_file(path: &std::path::Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(bytes.as_ref())?;
+        drop(f);
+        restrict_private_file(path);
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
+/// Leaves a started program to itself, but notices when it ends so the system can forget it.
+pub fn let_go(mut child: std::process::Child) {
+    std::thread::spawn(move || child.wait());
+}
+
+/// The same moment, moved so that counting days from it gives days on the person's own clock.
+pub fn local(t: i64) -> i64 {
+    #[cfg(unix)]
+    {
+        let at = t as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if !unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
+            return t + tm.tm_gmtoff as i64;
+        }
+    }
+    t
+}
+
+/// "1 video", "2 videos".
+pub fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn private_file_permissions_are_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "hometube-priv-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let fresh = dir.join("fresh.txt");
+        write_private_file(&fresh, b"secret").unwrap();
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let existing = dir.join("existing.txt");
+        std::fs::write(&existing, b"old").unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        write_private_file(&existing, b"new").unwrap();
+        assert_eq!(
+            std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), b"new");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn numbers_and_dates() {

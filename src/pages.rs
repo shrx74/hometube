@@ -263,6 +263,14 @@ fn home_page(
     }
 }
 
+/// Tells one set of channels from another, also when both are equally long.
+fn subs_mark(subs: &[Sub]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    subs.iter().for_each(|s| s.id.hash(&mut h));
+    h.finish()
+}
+
 fn page_no(c: &Cursor) -> u32 {
     match c {
         Cursor::Page(n) => *n,
@@ -300,8 +308,7 @@ impl App {
                     };
                     let seen: HashSet<String> = all
                         .iter()
-                        .filter_map(|h| crate::downloads::real_id(&h.video.id))
-                        .map(str::to_string)
+                        .filter_map(|h| self.downloads.library.yt_id_for(&h.video.id))
                         .collect();
                     let data = Data {
                         history: all.iter().take(follow).cloned().collect(),
@@ -356,12 +363,11 @@ impl App {
     /// `feed_cache` and refreshing incrementally in the background via RSS (or API fallback).
     pub fn want_sub_feed(&mut self, ctx: &egui::Context) {
         let subs = self.store.active_subs();
-        let n = subs.len();
         let prof = self.store.data.settings.active_profile.clone();
-        let fresh = self.sub_feed_for == n
+        let fresh = self.sub_feed_for == subs_mark(&subs)
             && self.sub_feed_profile == prof
             && !matches!(self.sub_feed, Load::Idle);
-        if fresh || n == 0 || matches!(self.sub_feed, Load::Busy(_)) || self.rss_refresh.is_some() {
+        if fresh || subs.is_empty() || matches!(self.sub_feed, Load::Busy(_)) || self.rss_refresh.is_some() {
             return;
         }
         self.refresh_sub_feed(ctx);
@@ -404,9 +410,9 @@ impl App {
         }
     }
 
-    fn refresh_sub_feed(&mut self, ctx: &egui::Context) {
+    pub fn refresh_sub_feed(&mut self, ctx: &egui::Context) {
         let subs = self.store.active_subs();
-        self.sub_feed_for = subs.len();
+        self.sub_feed_for = subs_mark(&subs);
         self.sub_feed_profile = self.store.data.settings.active_profile.clone();
         let ids: Vec<String> = subs.iter().map(|s| s.id.clone()).collect();
         let cached = self.store.load_feed_cache(&ids);
@@ -541,6 +547,7 @@ impl App {
             Route::Settings => self.settings_view(ui),
             Route::Server => self.server_page(ui),
             Route::Downloads => self.downloads_page(ui),
+            Route::Stats => self.stats_page(ui),
         }
     }
 
@@ -609,7 +616,7 @@ impl App {
             c.set_clip_rect(bar);
             let on = self.entry_mut().tab;
             let pal = self.pal;
-            egui::ScrollArea::horizontal()
+            let out = egui::ScrollArea::horizontal()
                 .id_salt("chip-scroll")
                 .auto_shrink(false)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -626,6 +633,7 @@ impl App {
                         x += chip_width(ui, l) + 12.0;
                     }
                 });
+            self.no_swipe_rects.push(out.inner_rect);
         }
         let mut c = ui.new_child(UiBuilder::new().max_rect(body).id_salt("home-body"));
         c.set_clip_rect(body);
@@ -717,7 +725,7 @@ impl App {
                 ui,
                 pos2(px + 4.0, pr.top() + 2.0),
                 Some(ICON_ADD),
-                "New profile",
+                "New group",
                 Tone::Plain,
                 &pal,
             )
@@ -730,7 +738,7 @@ impl App {
             // The row of channel faces for the active profile.
             ui.add_space(12.0);
             let subs = app.store.active_subs();
-            egui::ScrollArea::horizontal()
+            let out = egui::ScrollArea::horizontal()
                 .id_salt("faces")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
@@ -763,6 +771,7 @@ impl App {
                         }
                     });
                 });
+            app.no_swipe_rects.push(out.inner_rect);
             let (r, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
             let title = if app.rss_refresh.is_some() {
@@ -821,8 +830,8 @@ impl App {
                     ui,
                     &cx!(app),
                     ICON_GROUP.outlined(),
-                    "No channels in this profile yet",
-                    "Open any channel page or Settings to assign channels to this profile.",
+                    "No channels in this group yet",
+                    "Open a channel you follow and press Groups to add it here.",
                     None,
                 );
                 return;
@@ -832,6 +841,7 @@ impl App {
                     let q = app.sub_search.trim().to_lowercase();
                     let items: Vec<Item> = list
                         .iter()
+                        .filter(|v| !app.no_shorts() || !crate::api::is_short(v))
                         .filter(|v| !app.store.is_blocked_video(v))
                         .filter(|v| !app.sub_hide_watched || !app.store.is_watched(&v.id))
                         .filter(|v| !app.sub_hide_live || (!v.live && !v.upcoming))
@@ -962,11 +972,12 @@ impl App {
                                 Sense::hover(),
                             );
                             let p = ui.painter();
+                            let tint = waiting_tint(ui, &pal, r.min);
                             let h = pic_w * 9.0 / 16.0;
                             p.rect_filled(
                                 Rect::from_min_size(r.min, vec2(pic_w, h)),
                                 round(12.0),
-                                pal.skeleton,
+                                tint,
                             );
                             for (y, f) in [(0.0, 0.8), (32.0, 0.4), (64.0, 0.5)] {
                                 p.rect_filled(
@@ -975,7 +986,7 @@ impl App {
                                         vec2((width - pic_w - 16.0) * f, 20.0),
                                     ),
                                     round(4.0),
-                                    pal.skeleton,
+                                    tint,
                                 );
                             }
                         }
@@ -1058,7 +1069,8 @@ impl App {
                 }
             }
             let (r, _) = ui.allocate_exact_size(vec2(full, 184.0), Sense::hover());
-            let at = Rect::from_min_size(pos2(x, r.top() + 8.0), Vec2::splat(160.0));
+            let side = if width < 620.0 { 104.0 } else { 160.0 };
+            let at = Rect::from_min_size(pos2(x, r.top() + 8.0), Vec2::splat(side));
             face(ui, &mut cx!(app), at, &ch.avatar, &ch.name);
             let tx = at.right() + 24.0;
             let tw = x + width - tx;
@@ -1118,7 +1130,7 @@ impl App {
                     ui,
                     pos2(bx, btn_y),
                     Some(ICON_GROUP.outlined()),
-                    "Profiles",
+                    "Groups",
                     Tone::Soft,
                     &pal,
                 );
@@ -1160,21 +1172,18 @@ impl App {
             }
             if app.store.data.settings.sponsor_block {
                 let allowed = app.store.is_sponsor_allowed(&ch.id);
-                let sb_label = if allowed {
-                    "SponsorBlock paused"
+                let label = if allowed {
+                    "Sponsor parts kept"
                 } else {
-                    "Allowlist SponsorBlock"
+                    "Keep sponsor parts"
                 };
-                if pill(
-                    ui,
-                    pos2(bx, btn_y),
-                    Some(ICON_SHIELD.outlined()),
-                    sb_label,
-                    Tone::Soft,
-                    &pal,
-                )
-                .clicked()
-                {
+                let ic = ICON_SHIELD.outlined();
+                let pressed = if bx + pill_width(ui, true, label) <= x + width {
+                    pill(ui, pos2(bx, btn_y), Some(ic), label, Tone::Soft, &pal)
+                } else {
+                    icon_button(ui, pos2(bx + 18.0, btn_y + 18.0), ic, &pal, label)
+                };
+                if pressed.clicked() {
                     app.acts
                         .push(Act::ToggleSponsorAllow(ch.id.clone(), ch.name.clone()));
                 }
@@ -1208,11 +1217,20 @@ impl App {
                 );
                 let t = Rect::from_min_size(pos2(tx, r.top()), vec2(g.size().x, 48.0));
                 let resp = hit(ui, t, ("tab", i));
-                if i == on || resp.hovered() {
+                if i == on {
+                    let id = ui.scope_id().with(("tab-line", &ch.id));
+                    let a = crate::motion::glide(ui.ctx(), id.with("from"), t.left() - x);
+                    let b = crate::motion::glide(ui.ctx(), id.with("to"), t.right() - x);
+                    ui.painter().rect_filled(
+                        Rect::from_x_y_ranges(x + a..=x + b, t.bottom() - 2.0..=t.bottom()),
+                        0,
+                        pal.text,
+                    );
+                } else if resp.hovered() {
                     ui.painter().rect_filled(
                         Rect::from_min_max(pos2(t.left(), t.bottom() - 2.0), t.max),
                         0,
-                        if i == on { pal.text } else { pal.sub },
+                        pal.sub,
                     );
                 }
                 ui.painter().galley(pos2(tx, r.top() + 13.0), g, pal.text);
@@ -1306,7 +1324,7 @@ impl App {
             Load::Ready(p) => {
                 let p = p.clone();
                 let facts = join_dots(&[
-                    format!("{} videos", p.count),
+                    count(p.count.max(0) as usize, "video"),
                     if p.views > 0 {
                         format!("{} views", short(p.views))
                     } else {
@@ -1337,7 +1355,7 @@ impl App {
 
     fn saved_list(&mut self, ui: &mut Ui, title: &str, id: &str, videos: Vec<Video>) {
         let n = videos.len();
-        let facts = format!("{n} video{}", if n == 1 { "" } else { "s" });
+        let facts = count(n, "video");
         self.list_page(ui, title, "On this computer", &facts, "", Some(id), &videos);
     }
 
@@ -1459,16 +1477,17 @@ impl App {
                 y += 48.0;
             }
             if !videos.is_empty() {
-                if pill(
-                    ui,
-                    pos2(x, y),
-                    Some(ICON_DOWNLOAD),
-                    "Download all",
-                    Tone::Soft,
-                    &pal,
-                )
-                .clicked()
-                {
+                let folder = crate::downloads::clean_name(title);
+                let already = app.downloads.library.saved_in_folder(&folder, videos);
+                let missing = videos.len().saturating_sub(already);
+                let (ic, label) = if already == 0 {
+                    (ICON_DOWNLOAD, "Download all".to_string())
+                } else if missing > 0 {
+                    (ICON_DOWNLOAD, format!("Download new ({missing})"))
+                } else {
+                    (ICON_DOWNLOAD_DONE, "Downloaded".to_string())
+                };
+                if pill(ui, pos2(x, y), Some(ic), &label, Tone::Soft, &pal).clicked() {
                     app.acts
                         .push(Act::Download(videos.to_vec(), title.to_string()));
                 }
@@ -1502,18 +1521,55 @@ impl App {
                 }
                 y += 48.0;
             } else if mine.is_none() && !videos.is_empty() {
-                if pill(
-                    ui,
-                    pos2(x, y),
-                    Some(ICON_PLAYLIST_ADD.outlined()),
-                    "Save locally",
-                    Tone::Soft,
-                    &pal,
-                )
-                .clicked()
-                {
-                    app.acts
-                        .push(Act::SaveRemotePlaylist(title.into(), videos.to_vec()));
+                match app.store.find_list_by_name(title) {
+                    None => {
+                        if pill(
+                            ui,
+                            pos2(x, y),
+                            Some(ICON_PLAYLIST_ADD.outlined()),
+                            "Save to my playlists",
+                            Tone::Soft,
+                            &pal,
+                        )
+                        .clicked()
+                        {
+                            app.acts
+                                .push(Act::SaveRemotePlaylist(title.into(), videos.to_vec()));
+                        }
+                    }
+                    Some(existing) => {
+                        let missing = videos
+                            .iter()
+                            .filter(|v| !existing.videos.iter().any(|x| x.id == v.id))
+                            .count();
+                        if missing > 0 {
+                            let label = format!("Sync {missing} new");
+                            if pill(
+                                ui,
+                                pos2(x, y),
+                                Some(ICON_PLAYLIST_ADD.outlined()),
+                                &label,
+                                Tone::Soft,
+                                &pal,
+                            )
+                            .clicked()
+                            {
+                                app.acts
+                                    .push(Act::SaveRemotePlaylist(title.into(), videos.to_vec()));
+                            }
+                        } else if pill(
+                            ui,
+                            pos2(x, y),
+                            Some(ICON_PLAYLIST_ADD_CHECK),
+                            "Saved to playlists",
+                            Tone::Soft,
+                            &pal,
+                        )
+                        .clicked()
+                        {
+                            app.acts.push(Act::Go(Route::List(existing.id.clone())));
+                        }
+                    }
                 }
                 y += 48.0;
             }
@@ -1593,6 +1649,13 @@ impl App {
                     q.is_empty()
                         || v.title.to_lowercase().contains(&q)
                         || v.author.to_lowercase().contains(&q)
+                        || mine == Some("later")
+                            && app
+                                .store
+                                .data
+                                .notes
+                                .iter()
+                                .any(|n| n.video == v.id && n.text.to_lowercase().contains(&q))
                 })
                 .cloned()
                 .collect();
@@ -1606,68 +1669,90 @@ impl App {
             let can_reorder = mine.is_some_and(|m| m != "later" && m != "liked")
                 && app.playlist_sort == 0
                 && q.is_empty();
-            let total_shown = shown.len();
+            if let Some(lid) = mine {
+                if !can_reorder && app.playlist_drag.as_ref().is_some_and(|(d, _)| d == lid) {
+                    app.playlist_drag = None;
+                }
+            }
+            let dragging_here = can_reorder
+                && mine.is_some_and(|lid| {
+                    app.playlist_drag
+                        .as_ref()
+                        .is_some_and(|(dlid, _)| dlid == lid)
+                });
+            let mut row_rects: Vec<(usize, Rect)> = Vec::new();
+            let mut list_rect: Option<Rect> = None;
             for (i, v) in shown.iter().enumerate() {
-                let (r, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 106.0), Sense::hover());
+                // Notes stand under their video, so the row is as tall as they need.
+                let notes = if mine == Some("later") {
+                    app.store.notes_of(&v.id)
+                } else {
+                    Vec::new()
+                };
+                let notes_w = ui.available_width() - 40.0 - 176.0 - 8.0;
+                let notes_h = if notes.is_empty() {
+                    0.0
+                } else {
+                    crate::notes::height(ui, &notes, notes_w, 3, &pal) + 6.0
+                };
+                // Beside the picture there is room below two lines of text.
+                let extra = (notes_h - 30.0).max(0.0);
+                let (r, _) = ui
+                    .allocate_exact_size(vec2(ui.available_width(), 106.0 + extra), Sense::hover());
+                list_rect = Some(match list_rect {
+                    Some(prev) => prev.union(r),
+                    None => r,
+                });
+                if can_reorder {
+                    row_rects.push((i, r));
+                }
                 if !ui.is_rect_visible(r) {
                     continue;
                 }
                 let back = ui.interact(r, ui.scope_id().with(("li", i)), Sense::hover());
-                if back.contains_pointer() {
+                let is_dragged_row = dragging_here
+                    && app
+                        .playlist_drag
+                        .as_ref()
+                        .is_some_and(|(_, from)| *from == i);
+                if is_dragged_row || (!dragging_here && back.contains_pointer()) {
                     ui.painter().rect_filled(r, round(12.0), pal.fill);
                 }
-                if can_reorder {
-                    if i > 0
-                        && hit(
-                            ui,
-                            Rect::from_center_size(pos2(r.left() + 20.0, r.center().y - 16.0), Vec2::splat(24.0)),
-                            ("pl-up", i),
-                        )
-                        .on_hover_text("Move up")
-                        .clicked()
-                    {
-                        if let Some(lid) = mine {
-                            app.acts.push(Act::MoveInList(lid.into(), v.id.clone(), -1));
-                        }
+                if let (true, Some(lid)) = (can_reorder, mine) {
+                    let handle_rect = Rect::from_min_max(r.min, pos2(r.left() + 40.0, r.bottom()));
+                    let handle = ui.interact(
+                        handle_rect,
+                        ui.scope_id().with(("pl-drag", i)),
+                        Sense::drag(),
+                    );
+                    let active = is_dragged_row || handle.dragged();
+                    let handle = handle.on_hover_cursor(if active {
+                        egui::CursorIcon::Grabbing
+                    } else {
+                        egui::CursorIcon::Grab
+                    });
+                    if handle.drag_started() {
+                        app.playlist_drag = Some((lid.to_string(), i));
                     }
-                    if i > 0 {
-                        icon(
-                            ui.painter(),
-                            pos2(r.left() + 20.0, r.center().y - 16.0),
-                            ICON_KEYBOARD_ARROW_UP,
-                            18.0,
-                            pal.sub,
-                        );
-                    }
+                    let ic_color = if active || handle.hovered() {
+                        pal.text
+                    } else {
+                        pal.sub
+                    };
+                    icon(
+                        ui.painter(),
+                        pos2(r.left() + 12.0, r.center().y),
+                        ICON_DRAG_INDICATOR,
+                        18.0,
+                        ic_color,
+                    );
                     ui.painter().text(
-                        pos2(r.left() + 20.0, r.center().y),
+                        pos2(r.left() + 29.0, r.center().y),
                         egui::Align2::CENTER_CENTER,
                         i + 1,
                         regular(12.0),
                         pal.sub,
                     );
-                    if i + 1 < total_shown {
-                        if hit(
-                            ui,
-                            Rect::from_center_size(pos2(r.left() + 20.0, r.center().y + 16.0), Vec2::splat(24.0)),
-                            ("pl-dn", i),
-                        )
-                        .on_hover_text("Move down")
-                        .clicked()
-                        {
-                            if let Some(lid) = mine {
-                                app.acts.push(Act::MoveInList(lid.into(), v.id.clone(), 1));
-                            }
-                        }
-                        icon(
-                            ui.painter(),
-                            pos2(r.left() + 20.0, r.center().y + 16.0),
-                            ICON_KEYBOARD_ARROW_DOWN,
-                            18.0,
-                            pal.sub,
-                        );
-                    }
                 } else {
                     ui.painter().text(
                         pos2(r.left() + 20.0, r.center().y),
@@ -1683,13 +1768,82 @@ impl App {
                         .id_salt(("list-row", i)),
                 );
                 let pressed = video_row(&mut row, &mut cx!(app), v, 160.0, mine, false).clicked();
-                if pressed {
+                if !notes.is_empty() {
+                    let at = pos2(r.left() + 40.0 + 168.0, r.bottom() - 4.0 - notes_h + 6.0);
+                    if let Some(p) = crate::notes::rows(ui, &notes, at, notes_w, 3, &pal) {
+                        app.note_pressed(v, p);
+                        continue;
+                    }
+                }
+                if pressed && !dragging_here {
                     app.acts.push(Act::Play {
                         video: v.clone(),
                         queue: shown.clone(),
                         title: title.into(),
                         start: None,
                     });
+                }
+            }
+            if app.playlist_drag.is_some() {
+                app.no_swipe_rects.push(view);
+            }
+            if let (true, Some(lid)) = (can_reorder, mine) {
+                let release = if let Some((ref dlid, from)) = app.playlist_drag {
+                    if dlid == lid {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        let drop_slot = ui
+                            .ctx()
+                            .input(|inp| inp.pointer.interact_pos())
+                            .map(|p| {
+                                row_rects
+                                    .iter()
+                                    .find(|(_, rr)| p.y < rr.center().y)
+                                    .map(|(idx, _)| *idx)
+                                    .unwrap_or(shown.len())
+                            })
+                            .unwrap_or(from);
+                        if let Some(outer) = list_rect {
+                            let y = if drop_slot < shown.len() {
+                                row_rects
+                                    .iter()
+                                    .find(|(idx, _)| *idx == drop_slot)
+                                    .map(|(_, rr)| rr.top())
+                                    .unwrap_or(outer.top())
+                            } else {
+                                row_rects
+                                    .last()
+                                    .map(|(_, rr)| rr.bottom())
+                                    .unwrap_or(outer.bottom())
+                            };
+                            let stroke = Stroke::new(2.5, pal.link);
+                            let x0 = outer.left() + 4.0;
+                            let x1 = outer.right() - 4.0;
+                            ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], stroke);
+                            ui.painter().circle_filled(pos2(x0, y), 4.0, pal.link);
+                            ui.painter().circle_filled(pos2(x1, y), 4.0, pal.link);
+                        }
+                        if !ui.ctx().input(|inp| inp.pointer.any_down()) {
+                            let target = if drop_slot > from {
+                                drop_slot - 1
+                            } else {
+                                drop_slot
+                            };
+                            if target != from {
+                                app.acts
+                                    .push(Act::ReorderInList(lid.to_string(), from, target));
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if release {
+                    app.playlist_drag = None;
                 }
             }
         });
@@ -1771,13 +1925,14 @@ impl App {
                     None,
                 );
             }
-            let today = now() / 86_400;
+            let today = local(now()).div_euclid(86_400);
             let mut day = String::new();
             for h in &list {
-                let name = match today - h.at / 86_400 {
+                let at = local(h.at);
+                let name = match today - at.div_euclid(86_400) {
                     0 => "Today".to_string(),
                     1 => "Yesterday".into(),
-                    _ => date(h.at),
+                    _ => date(at),
                 };
                 if name != day {
                     let (r, _) = ui.allocate_exact_size(vec2(width, 56.0), Sense::hover());
@@ -1857,6 +2012,10 @@ impl App {
                 .map(|i| i.card())
                 .collect();
             app.strip(ui, "Downloads", Route::Downloads, &files);
+            if app.store.data.settings.stats {
+                app.strip_head(ui, "Stats", Route::Stats);
+                app.stats_glance(ui);
+            }
         });
     }
 
@@ -2211,7 +2370,9 @@ impl App {
                             let trimmed = raw.trim();
                             if !trimmed.is_empty() {
                                 let clean = clean_address(trimmed);
-                                if !app
+                                if clean.is_empty() {
+                                    app.toast("That doesn't look like a server address");
+                                } else if !app
                                     .store
                                     .data
                                     .settings

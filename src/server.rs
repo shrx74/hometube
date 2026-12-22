@@ -223,6 +223,18 @@ volumes:
 /// 16 letters and digits, different on every computer.
 fn secret() -> String {
     const SET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 16];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut buf).is_ok() {
+                return buf
+                    .into_iter()
+                    .map(|b| SET[(b as usize) % SET.len()] as char)
+                    .collect();
+            }
+        }
+    }
     (0..16)
         .map(|_| {
             // Each RandomState is seeded by the operating system.
@@ -512,15 +524,16 @@ impl Helper {
         let file = self.dir.join("docker-compose.yml");
         // Keep an existing file: its keys belong to the server that is already set up.
         if !file.exists() {
-            return std::fs::write(file, compose_text());
+            return crate::util::write_private_file(&file, compose_text());
         }
         let text = std::fs::read_to_string(&file)?;
         if text.contains(OLD_PORTS) {
             // Written beside it first, so that the keys can't get lost halfway.
             let new = self.dir.join("docker-compose.yml.new");
-            std::fs::write(&new, text.replace(OLD_PORTS, PORTS))?;
-            std::fs::rename(new, file)?;
+            crate::util::write_private_file(&new, text.replace(OLD_PORTS, PORTS))?;
+            std::fs::rename(new, &file)?;
         }
+        crate::util::restrict_private_file(&file);
         Ok(())
     }
 

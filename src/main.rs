@@ -5,25 +5,41 @@ mod app;
 mod chat;
 mod db;
 mod dearrow;
+mod discord;
 mod downloads;
 mod downloads_ui;
 mod images;
 mod import;
+mod keys;
+mod lock;
+mod motion;
 mod mpv;
+mod notes;
 mod pages;
+mod preview;
 mod profile;
+mod rows;
 mod rss;
 mod scroll;
 mod server;
 mod settings_ui;
 mod sponsor;
 mod store;
+mod subtitles;
 mod theme;
+mod stats;
+mod stats_ui;
 mod util;
+mod vault;
 mod watch;
+mod media;
+mod substyle;
+mod updates;
 mod widgets;
+mod window;
 
-use app::{App, Options, NAME};
+use app::{Options, NAME};
+use lock::Root;
 use eframe::{egui, Renderer};
 
 const HELP: &str = "HomeTube, a video front end for your own Invidious server
@@ -43,6 +59,7 @@ const HELP: &str = "HomeTube, a video front end for your own Invidious server
   --theme ID          use a theme preset for this run (e.g. catppuccin-mocha, nord)
   --renderer NAME     draw with gl or wgpu instead of choosing by itself
   --timings           with --screenshot: also say how evenly the frames came
+  --visible           with --screenshot: keep the window visible (e.g. for scroll smoothness)
   --controls          keep the player's buttons visible
   --server-files      write the server's Docker setup file, say which folder it is in, and exit";
 
@@ -52,6 +69,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let mut size = [1440.0, 900.0];
+    let mut size_given = false;
     let mut renderer: Option<String> = None;
     let mut server_files = false;
     let mut args = std::env::args().skip(1);
@@ -88,6 +106,9 @@ fn main() -> eframe::Result {
             }
             "--renderer" => renderer = args.next(),
             "--timings" => opts.timings = true,
+            "--visible" => opts.visible = true,
+            // For checks: with a --data-dir of their own they may write to it.
+            "--writes" => opts.writes = true,
             // For install.sh, which starts the server before the app is first opened.
             "--server-files" => server_files = true,
             // For checks: shows the server page as it looks at that step.
@@ -101,6 +122,7 @@ fn main() -> eframe::Result {
                     Some((w.parse().ok()?, h.parse().ok()?))
                 }) {
                     size = [w, h];
+                    size_given = true;
                 }
             }
             other if !other.starts_with("--") => opts.open = Some(other.into()),
@@ -124,13 +146,23 @@ fn main() -> eframe::Result {
     let checking = opts.screenshot.is_some();
     opts.silent = checking;
 
+    // Open at the size it had last time, unless told otherwise.
+    let mut maximized = false;
+    if !size_given && !checking {
+        let dir = opts.data_dir.clone().unwrap_or_else(crate::store::default_dir);
+        if let Some(g) = window::load(&dir) {
+            size = [g.w, g.h];
+            maximized = g.maximized;
+        }
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(NAME)
         .with_app_id("hometube")
         .with_inner_size(size)
-        .with_min_inner_size([560.0, 420.0])
+        .with_min_inner_size([560f32.min(size[0]), 420f32.min(size[1])])
+        .with_maximized(maximized)
         .with_icon(icon());
-    if checking {
+    if checking && !opts.visible {
         viewport = viewport.with_active(false);
         if cfg!(windows) {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
@@ -154,7 +186,7 @@ fn main() -> eframe::Result {
         eframe::run_native(
             NAME,
             native,
-            Box::new(move |cc| Ok(Box::new(App::new(cc, opts)))),
+            Box::new(move |cc| Ok(Box::new(Root::new(cc, opts)))),
         )
     };
     // On Linux, OpenGL runs on the graphics chip the desktop itself uses and never waits for a

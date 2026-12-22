@@ -1,0 +1,755 @@
+//! Asking for the password: the page before HomeTube opens, and the settings for it.
+
+use crate::app::{App, Dialog, Options};
+use crate::motion;
+use crate::mpv::GlInit;
+use crate::rows::*;
+use crate::theme::{self, *};
+use crate::vault::{self, Alone, Key, Refused, LEAST};
+use crate::widgets::*;
+use eframe::egui::{
+    self, pos2, vec2, Align2, Id, Key as Button, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
+};
+use egui_material_icons::icons::*;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+use zeroize::Zeroize;
+
+/// A line for a password: dots instead of letters, and nothing of it stays behind.
+fn secret_field(ui: &mut Ui, id: &str, value: &mut String, hint: &str, r: Rect, pal: &Pal) -> egui::Response {
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let inner = r.shrink2(vec2(16.0, 8.0));
+    let mut c = ui.new_child(UiBuilder::new().max_rect(inner).id_salt(id));
+    let edge = field_edge(&c, r);
+    let resp = c.put(
+        inner,
+        egui::TextEdit::singleline(value)
+            .password(true)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .font(regular(15.0))
+            .hint_text(egui::RichText::new(hint).color(pal.sub))
+            .desired_width(inner.width())
+            .align(Align2::LEFT_CENTER),
+    );
+    if edge {
+        resp.request_focus();
+    }
+    // The field would otherwise remember what was typed, for Ctrl+Z.
+    if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+        s.clear_undoer();
+        s.store(ui.ctx(), resp.id);
+    }
+    let t = motion::hover(ui, resp.id, resp.has_focus());
+    ui.painter().set(
+        slot,
+        egui::Shape::Rect(egui::epaint::RectShape::new(
+            r,
+            round(r.height().min(24.0) / 2.0),
+            pal.field,
+            Stroke::new(1.0 + 0.5 * t, mix(pal.field_line, pal.text, t)),
+            egui::StrokeKind::Inside,
+        )),
+    );
+    resp
+}
+
+// ---------------------------------------------------------------- the page before the app
+
+struct Gate {
+    dir: PathBuf,
+    pal: Pal,
+    password: String,
+    job: Option<Receiver<Result<Key, Refused>>>,
+    /// Wrong tries so far, when the last was, and when the next is allowed.
+    tries: u32,
+    wrong: Option<Instant>,
+    wait: Option<Instant>,
+    message: String,
+    frame: u64,
+    drawn: Instant,
+    steps_done: usize,
+    shot: crate::app::Shot,
+}
+
+/// Each wrong password after the fourth costs more time.
+fn pause_after(tries: u32) -> Duration {
+    match tries {
+        0..=4 => Duration::ZERO,
+        n => Duration::from_secs(1 << (n - 4).min(6)),
+    }
+}
+
+impl Gate {
+    fn new(ctx: &egui::Context, dir: PathBuf, opts: &Options) -> Self {
+        let look = vault::look(&dir);
+        let theme_id = match (&opts.theme, opts.light) {
+            (Some(t), _) => t.clone(),
+            (_, true) => "youtube-light".into(),
+            _ if look.theme.is_empty() => "youtube-dark".into(),
+            _ => look.theme,
+        };
+        let pal = Pal::for_theme(&theme_id, look.accent);
+        theme::apply(ctx, &pal);
+        let zoom = opts.zoom.unwrap_or(if look.zoom > 0.0 { look.zoom } else { 1.0 });
+        ctx.set_zoom_factor(zoom.clamp(0.3, 4.0));
+        Self {
+            dir,
+            pal,
+            password: String::new(),
+            job: None,
+            tries: 0,
+            wrong: None,
+            wait: None,
+            message: String::new(),
+            frame: 0,
+            drawn: Instant::now(),
+            steps_done: 0,
+            shot: Default::default(),
+        }
+    }
+
+    fn try_it(&mut self, ctx: &egui::Context) {
+        if self.job.is_some() || self.password.is_empty() || self.wait.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let (ctx, dir) = (ctx.clone(), self.dir.clone());
+        let mut password = std::mem::take(&mut self.password);
+        std::thread::spawn(move || {
+            let r = vault::unlock(&dir, &password);
+            password.zeroize();
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+        self.message.clear();
+        self.job = Some(rx);
+    }
+
+    /// Returns the key once the right password was entered.
+    fn show(&mut self, ui: &mut Ui, opts: &Options) -> Option<Key> {
+        let ctx = ui.ctx().clone();
+        let pal = self.pal;
+        let all = ui.max_rect();
+        ui.painter().rect_filled(all, 0, pal.bg);
+        // As in the app: a hidden window is drawn seldom, and each time stands for longer.
+        let gap = std::mem::replace(&mut self.drawn, Instant::now()).elapsed().as_secs_f64();
+        self.frame += if gap > 0.15 { (gap * 60.0) as u64 } else { 1 };
+
+        let mut key = None;
+        match self.job.as_ref().map(|j| j.try_recv()) {
+            Some(Ok(Ok(k))) => key = Some(k),
+            Some(Ok(Err(r))) => {
+                self.job = None;
+                match r {
+                    Refused::Wrong => {
+                        self.tries += 1;
+                        self.wrong = Some(Instant::now());
+                        self.message = "That's not the password".into();
+                        let pause = pause_after(self.tries);
+                        self.wait = (!pause.is_zero()).then(|| Instant::now() + pause);
+                    }
+                    Refused::Broken(why) => self.message = why,
+                }
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.job = None;
+                self.message = "That didn't work. Is there enough free memory?".into();
+            }
+            _ => {}
+        }
+        let left = self
+            .wait
+            .map(|t| t.saturating_duration_since(Instant::now()))
+            .filter(|d| !d.is_zero());
+        if left.is_none() {
+            self.wait = None;
+        }
+
+        let t = motion::appear(&ctx, Id::unique("gate-in"), 0.35);
+        ui.set_opacity(t);
+        let mid = all.center() + vec2(0.0, -16.0 + 10.0 * (1.0 - t));
+        crate::app::house(ui.painter(), mid - vec2(0.0, 62.0), 1.7, pal.red);
+
+        // A short shake of the head.
+        let shake = match self.wrong.map(|w| w.elapsed().as_secs_f32()) {
+            Some(s) if s < 0.4 && !motion::still() => {
+                ctx.request_repaint();
+                (s * 40.0).sin() * 8.0 * (1.0 - s / 0.4)
+            }
+            _ => 0.0,
+        };
+        let w = 300f32.min(all.width() - 48.0);
+        let field = Rect::from_center_size(mid + vec2(shake, 12.0), vec2(w, 48.0));
+        let busy = self.job.is_some() || key.is_some();
+        let mut text_r = field;
+        text_r.max.x -= 40.0;
+        // The frame goes around the button too, so it is painted here and not by the field.
+        ui.painter().rect(
+            field,
+            round(24.0),
+            pal.field,
+            Stroke::new(1.0, pal.field_line),
+            egui::StrokeKind::Inside,
+        );
+        let resp = ui
+            .add_enabled_ui(!busy && left.is_none(), |ui| {
+                plain_secret(ui, &mut self.password, "Password", text_r, &pal)
+            })
+            .inner;
+        let focus = motion::hover(ui, resp.id, resp.has_focus());
+        ui.painter().rect_stroke(
+            field,
+            round(24.0),
+            Stroke::new(1.5, pal.text.gamma_multiply(0.55 * focus)),
+            egui::StrokeKind::Inside,
+        );
+        if !resp.has_focus() && !busy && left.is_none() {
+            resp.request_focus();
+        }
+        let enter = ui.input(|i| i.key_pressed(Button::Enter));
+        let c = pos2(field.right() - 25.0, field.center().y);
+        let ready = motion::hover(ui, Id::unique("gate-ready"), !self.password.is_empty() || busy);
+        let go = ui
+            .interact(
+                Rect::from_center_size(c, Vec2::splat(36.0)),
+                Id::unique("gate-go"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        go.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Unlock"));
+        ui.painter()
+            .circle_filled(c, 17.0, mix(pal.fill, pal.strong, ready));
+        if busy {
+            egui::Spinner::new()
+                .size(18.0)
+                .color(pal.on_strong)
+                .paint_at(ui, Rect::from_center_size(c, Vec2::splat(18.0)));
+        } else {
+            icon(ui.painter(), c, ICON_ARROW_FORWARD, 20.0, mix(pal.sub, pal.on_strong, ready));
+        }
+        if enter || go.clicked() {
+            self.try_it(&ctx);
+        }
+
+        let line = match left {
+            Some(d) => {
+                ctx.request_repaint_after(Duration::from_millis(250));
+                format!("Try again in {} s", d.as_secs() + 1)
+            }
+            None => self.message.clone(),
+        };
+        if !line.is_empty() {
+            let g = galley(ui.painter(), &line, &spec(regular(13.5), pal.sub, w, 3, 19.0));
+            ui.painter()
+                .galley(pos2(mid.x - g.size().x / 2.0, field.bottom() + 14.0), g, pal.sub);
+        }
+        self.shot.take(&ctx, opts, self.frame);
+        key
+    }
+}
+
+/// The text of the page's field, without a frame of its own.
+fn plain_secret(ui: &mut Ui, value: &mut String, hint: &str, r: Rect, pal: &Pal) -> egui::Response {
+    let inner = r.shrink2(vec2(20.0, 10.0));
+    let resp = ui.put(
+        inner,
+        egui::TextEdit::singleline(value)
+            .id(Id::unique("gate-password"))
+            .password(true)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .font(regular(16.0))
+            .hint_text(egui::RichText::new(hint).color(pal.sub))
+            .desired_width(inner.width())
+            .align(Align2::LEFT_CENTER),
+    );
+    if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+        s.clear_undoer();
+        s.store(ui.ctx(), resp.id);
+    }
+    resp
+}
+
+enum State {
+    Open(Box<App>),
+    Locked(Box<Gate>),
+}
+
+/// The whole program: HomeTube itself, or the page that asks for the password.
+pub struct Root {
+    opts: Options,
+    gl: Option<GlInit>,
+    dir: PathBuf,
+    state: State,
+}
+
+impl Root {
+    pub fn new(cc: &eframe::CreationContext<'_>, opts: Options) -> Self {
+        let ctx = &cc.egui_ctx;
+        install_fonts(ctx);
+        let gl = cc
+            .gl
+            .clone()
+            .zip(cc.get_proc_address.clone())
+            .map(|(gl, get_proc_address)| GlInit { gl, get_proc_address });
+        let dir = opts.data_dir.clone().unwrap_or_else(crate::store::default_dir);
+        let state = if vault::is_locked(&dir) {
+            State::Locked(Box::new(Gate::new(ctx, dir.clone(), &opts)))
+        } else {
+            let alone = (!opts.read_only()).then(|| Alone::share(&dir)).flatten();
+            State::Open(Box::new(App::new(ctx, gl.clone(), opts.clone(), None, alone)))
+        };
+        Self { opts, gl, dir, state }
+    }
+
+    fn lock(&mut self, ctx: &egui::Context) {
+        if let State::Open(app) = &mut self.state {
+            app.close(ctx);
+            self.opts = app.opts.after(app.frame);
+        }
+        // Nothing the app kept in memory for drawing stays: positions, typed text, pictures.
+        ctx.memory_mut(|m| m.data = Default::default());
+        self.opts.open = None;
+        self.state = State::Locked(Box::new(Gate::new(ctx, self.dir.clone(), &self.opts)));
+        ctx.request_repaint();
+    }
+
+    fn unlock(&mut self, ctx: &egui::Context, key: Key, frame: u64) {
+        let alone = if self.opts.read_only() {
+            None
+        } else {
+            match Alone::take(&self.dir) {
+                Some(a) => Some(a),
+                None => {
+                    if let State::Locked(g) = &mut self.state {
+                        g.job = None;
+                        g.message = "HomeTube is already open in another window".into();
+                    }
+                    return;
+                }
+            }
+        };
+        ctx.memory_mut(|m| m.data = Default::default());
+        let opts = self.opts.after(frame);
+        self.state = State::Open(Box::new(App::new(ctx, self.gl.clone(), opts, Some(key), alone)));
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for Root {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        match &mut self.state {
+            State::Open(app) => app.raw_input_hook(ctx, raw),
+            State::Locked(g) => {
+                if self.opts.screenshot.is_some() {
+                    raw.events.clear();
+                    raw.focused = true;
+                    if let Some((at, step)) = self.opts.steps.get(g.steps_done) {
+                        if *at <= g.frame {
+                            raw.events.extend(crate::app::rehearse(step));
+                            g.steps_done += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        match &mut self.state {
+            State::Open(app) => app.logic(ctx, frame),
+            State::Locked(_) if self.opts.screenshot.is_some() => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+                ctx.request_repaint();
+            }
+            _ => {}
+        }
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        match &self.state {
+            State::Open(app) => app.clear_color(visuals),
+            State::Locked(g) => g.pal.bg.to_normalized_gamma_f32(),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        // Before anything is drawn, so not even one more picture of the library shows.
+        if matches!(&self.state, State::Open(a) if a.lock_now && a.store.has_password()) {
+            let ctx = ui.ctx().clone();
+            self.lock(&ctx);
+        }
+        let opened = match &mut self.state {
+            State::Open(app) => {
+                app.ui(ui, frame);
+                None
+            }
+            State::Locked(g) => g.show(ui, &self.opts).map(|k| (k, g.frame)),
+        };
+        if let Some((key, at)) = opened {
+            let ctx = ui.ctx().clone();
+            self.unlock(&ctx, key, at);
+        }
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let State::Open(app) = &mut self.state {
+            app.on_exit(gl);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- in the app
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PassDo {
+    Set,
+    Change,
+    Remove,
+}
+
+enum Done {
+    Created(Result<Key, String>),
+    Changed(Result<(), Refused>),
+    /// The password was right, so it can be taken away.
+    MayRemove(Result<(), Refused>),
+}
+
+/// What is typed in the window about the password, and the work going on for it.
+#[derive(Default)]
+pub struct PassForm {
+    old: String,
+    new: String,
+    again: String,
+    error: String,
+    job: Option<Receiver<Done>>,
+}
+
+impl PassForm {
+    fn wipe(&mut self) {
+        self.old.zeroize();
+        self.new.zeroize();
+        self.again.zeroize();
+        self.error.clear();
+    }
+}
+
+impl Drop for PassForm {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+/// Makes the folder for what is only needed while an encrypted library is open.
+pub fn make_private(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    }
+    #[cfg(not(unix))]
+    let _ = std::fs::create_dir_all(dir);
+    clear_leftovers(dir);
+}
+
+/// If HomeTube was cut off, its folder is still there; the number in the name says whose it was.
+fn clear_leftovers(mine: &Path) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let Some(entries) = mine.parent().and_then(|p| std::fs::read_dir(p).ok()) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let owner = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("hometube-"))
+            .and_then(|n| n.parse::<u32>().ok());
+        if owner.is_some_and(|n| !Path::new(&format!("/proc/{n}")).exists()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+impl App {
+    /// Settings › Privacy.
+    pub fn password_card(&mut self, ui: &mut Ui, s: &mut crate::store::Settings) {
+        let pal = self.pal;
+        panel_card(ui, &pal, "Password", "tab-password", |ui| {
+            let mut ask = None;
+            if !self.store.has_password() {
+                if action_row(
+                    ui,
+                    "Ask for a password",
+                    "Before HomeTube opens. Your library is then kept encrypted.",
+                    &[(Some(ICON_LOCK.outlined()), "Set password", Tone::Strong)],
+                    &pal,
+                )[0]
+                    .clicked()
+                {
+                    ask = Some(PassDo::Set);
+                }
+            } else {
+                let b = action_row(
+                    ui,
+                    "Password",
+                    "On. Your library is encrypted.",
+                    &[(None, "Change", Tone::Soft), (None, "Remove", Tone::Danger)],
+                    &pal,
+                );
+                if b[0].clicked() {
+                    ask = Some(PassDo::Change);
+                }
+                if b[1].clicked() {
+                    ask = Some(PassDo::Remove);
+                }
+                const AFTER: [u32; 7] = [0, 1, 5, 10, 15, 30, 60];
+                let names = ["Never", "After 1 min", "After 5 min", "After 10 min", "After 15 min", "After 30 min", "After 1 h"];
+                let on = AFTER.iter().position(|m| *m == s.lock_after).unwrap_or(0);
+                if let Some(i) = dropdown_row(
+                    ui,
+                    "lock-after",
+                    "Lock by itself",
+                    "When nothing plays and nobody touches it",
+                    &names,
+                    on,
+                    &pal,
+                ) {
+                    s.lock_after = AFTER[i];
+                }
+                if action_row(
+                    ui,
+                    "Lock now",
+                    "Closes everything until the password is entered",
+                    &[(Some(ICON_LOCK.outlined()), "Lock", Tone::Soft)],
+                    &pal,
+                )[0]
+                    .clicked()
+                {
+                    self.lock_now = true;
+                }
+            }
+            if let Some(what) = ask {
+                self.pass.wipe();
+                self.dialog = Some(Dialog::Password(what));
+            }
+        });
+    }
+
+    /// The window to set, change or remove the password. False closes it.
+    pub fn password_dialog(&mut self, ui: &mut Ui, what: PassDo) -> bool {
+        let pal = self.pal;
+        let title = match what {
+            PassDo::Set => "Set a password",
+            PassDo::Change => "Change password",
+            PassDo::Remove => "Remove password?",
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
+        text(ui.painter(), r.min, title, spec(medium(18.0), pal.text, 320.0, 1, 26.0));
+        crate::app::note(
+            ui,
+            match what {
+                PassDo::Set => "HomeTube asks for it when it opens. Write it down somewhere safe: if it's lost, your library can't be opened again by anyone.",
+                PassDo::Change => "The new one counts from now on.",
+                PassDo::Remove => "HomeTube then opens without asking, and your library is no longer encrypted.",
+            },
+            &pal,
+        );
+        ui.add_space(14.0);
+        let busy = self.pass.job.is_some();
+        let f = &mut self.pass;
+        let mut fields: Vec<(&str, &str, &mut String)> = Vec::new();
+        if what != PassDo::Set {
+            fields.push(("pass-old", "Current password", &mut f.old));
+        }
+        if what != PassDo::Remove {
+            fields.push(("pass-new", "New password", &mut f.new));
+            fields.push(("pass-again", "New password again", &mut f.again));
+        }
+        let mut any = false;
+        let mut first = None;
+        ui.add_enabled_ui(!busy, |ui| {
+            for (id, hint, value) in fields {
+                let (r, _) = ui.allocate_exact_size(vec2(320.0, 44.0), Sense::hover());
+                let resp = secret_field(ui, id, value, hint, r, &pal);
+                any |= resp.has_focus();
+                first.get_or_insert(resp);
+                ui.add_space(4.0);
+            }
+        });
+        // The first field has the cursor from the start.
+        if let Some(r) = first.filter(|_| !any && !busy) {
+            if !ui.input(|i| i.pointer.any_down()) {
+                r.request_focus();
+            }
+        }
+        let short = what != PassDo::Remove && f.new.chars().count() < LEAST;
+        let differ = what != PassDo::Remove && f.new != f.again;
+        let hint = if busy {
+            "Working…".to_string()
+        } else if !f.error.is_empty() {
+            f.error.clone()
+        } else if short && !f.new.is_empty() {
+            format!("At least {LEAST} characters")
+        } else if differ && !f.again.is_empty() {
+            "The two don't match yet".to_string()
+        } else {
+            String::new()
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(320.0, 20.0), Sense::hover());
+        text(ui.painter(), r.min, &hint, spec(regular(13.0), pal.sub, 320.0, 1, 18.0));
+        let ready = !busy && !short && !differ && (what == PassDo::Set || !f.old.is_empty());
+
+        ui.add_space(8.0);
+        let ok = match what {
+            PassDo::Set => "Set password",
+            PassDo::Change => "Change",
+            PassDo::Remove => "Remove",
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
+        let w = pill_width(ui, false, ok);
+        let c = pill_width(ui, false, "Cancel");
+        let at = pos2(r.right() - w - 8.0 - c, r.top());
+        if pill(ui, at, None, "Cancel", Tone::Plain, &pal).clicked() && !busy {
+            self.pass.wipe();
+            return false;
+        }
+        let tone = match (ready, what) {
+            (false, _) => Tone::Soft,
+            (_, PassDo::Remove) => Tone::Danger,
+            _ => Tone::Strong,
+        };
+        let press = pill(ui, pos2(r.right() - w, r.top()), None, ok, tone, &pal).clicked();
+        if ready && (press || ui.input(|i| i.key_pressed(Button::Enter))) {
+            self.start_password(ui.ctx(), what);
+        }
+        true
+    }
+
+    fn start_password(&mut self, ctx: &egui::Context, what: PassDo) {
+        self.pass.error.clear();
+        if what == PassDo::Set {
+            // Another window would go on writing the library without a password.
+            drop(self.alone.take());
+            self.alone = vault::Alone::take(&self.data_dir);
+            if self.alone.is_none() {
+                self.alone = vault::Alone::share(&self.data_dir);
+                self.pass.error = "Close the other HomeTube window first".into();
+                return;
+            }
+        }
+        let (tx, rx) = channel();
+        let dir = self.data_dir.clone();
+        let look = self.look();
+        let mut old = std::mem::take(&mut self.pass.old);
+        let mut new = std::mem::take(&mut self.pass.new);
+        self.pass.again.zeroize();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let done = match what {
+                PassDo::Set => Done::Created(vault::create(&dir, &new, &look)),
+                PassDo::Change => Done::Changed(vault::change(&dir, &old, &new)),
+                PassDo::Remove => Done::MayRemove(vault::unlock(&dir, &old).map(|_| ())),
+            };
+            old.zeroize();
+            new.zeroize();
+            let _ = tx.send(done);
+            ctx.request_repaint();
+        });
+        self.pass.job = Some(rx);
+    }
+
+    /// How the password page should look: like the app does now.
+    pub fn look(&self) -> vault::Look {
+        let s = &self.store.data.settings;
+        vault::Look {
+            theme: s.resolved_theme_id().to_string(),
+            accent: s.accent,
+            zoom: s.zoom_clamped(),
+        }
+    }
+
+    pub fn poll_password(&mut self, ctx: &egui::Context) {
+        self.lock_when_idle(ctx);
+        let Some(job) = &self.pass.job else { return };
+        let done = match job.try_recv() {
+            Ok(d) => d,
+            Err(TryRecvError::Empty) => return,
+            Err(_) => Done::Changed(Err(Refused::Broken("That didn't work.".into()))),
+        };
+        self.pass.job = None;
+        let refused = |r: Refused| match r {
+            Refused::Wrong => "The current password isn't right".to_string(),
+            Refused::Broken(why) => why,
+        };
+        let result = match done {
+            Done::Created(Err(e)) => Err(e),
+            Done::Created(Ok(key)) => self.store.set_key(Some(key)).map(|_| {
+                // Pictures and subtitles say what was watched too.
+                self.img.keep_off_disk(true);
+                crate::subtitles::clear_cache(&crate::subtitles::cache_dir(
+                    &self.data_dir,
+                    self.custom_dir,
+                ));
+                make_private(&vault::private_cache());
+                "HomeTube asks for your password from now on"
+            }),
+            Done::Changed(r) => r.map(|_| "Password changed").map_err(refused),
+            Done::MayRemove(Err(r)) => Err(refused(r)),
+            Done::MayRemove(Ok(())) => self.store.set_key(None).map(|_| {
+                self.img.keep_off_disk(false);
+                let _ = std::fs::remove_dir_all(vault::private_cache());
+                drop(self.alone.take());
+                self.alone = vault::Alone::share(&self.data_dir);
+                "Password removed"
+            }),
+        };
+        match result {
+            Ok(msg) => {
+                self.pass.wipe();
+                if matches!(self.dialog, Some(Dialog::Password(_))) {
+                    self.dialog = None;
+                }
+                self.toast(msg);
+            }
+            Err(e) => self.pass.error = e,
+        }
+    }
+
+    fn lock_when_idle(&mut self, ctx: &egui::Context) {
+        let after = self.store.data.settings.lock_after;
+        if after == 0 || !self.store.has_password() {
+            return;
+        }
+        let touched = ctx.input(|i| !i.events.is_empty() || i.pointer.any_down());
+        let s = self.status();
+        let playing = self.watch.is_some() && s.loaded && !s.paused && !s.ended;
+        if touched || playing || self.downloads.busy() {
+            self.touched = Instant::now();
+        }
+        let limit = Duration::from_secs(after as u64 * 60);
+        let idle = self.touched.elapsed();
+        if idle >= limit {
+            self.lock_now = true;
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(limit - idle + Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guessing_gets_slower() {
+        assert!(pause_after(4).is_zero());
+        assert_eq!(pause_after(5).as_secs(), 2);
+        assert_eq!(pause_after(8).as_secs(), 16);
+        assert_eq!(pause_after(500).as_secs(), 64);
+    }
+}

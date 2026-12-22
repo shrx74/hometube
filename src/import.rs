@@ -239,12 +239,15 @@ fn sub_from_object(map: &serde_json::Map<String, Value>) -> Option<Sub> {
         .filter(|s| !s.is_empty())
         .unwrap_or(&id)
         .to_string();
-    let avatar = map
+    let mut avatar = map
         .get("avatar")
         .or_else(|| map.get("thumbnail"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    if !avatar.is_empty() && !crate::api::is_http_url(&avatar) {
+        avatar.clear();
+    }
     Some(Sub { id, name, avatar })
 }
 
@@ -328,6 +331,97 @@ pub fn parse_backup_json(content: &str) -> Result<Data, String> {
         .map_err(|e| format!("That backup file couldn't be read: {e}"))
 }
 
+/// Sanitizes an imported backup before applying it: strips invalid video IDs and non-HTTP
+/// avatars, and overwrites sensitive settings with `current`'s values. Returns labels for
+/// each sensitive category that differed from `current`.
+pub fn sanitize_backup(
+    incoming: &mut crate::store::Data,
+    current: &crate::store::Settings,
+) -> Vec<&'static str> {
+    incoming
+        .history
+        .retain(|h| crate::util::is_id(&h.video.id));
+    incoming.liked.retain(|v| crate::util::is_id(&v.id));
+    incoming.later.retain(|v| crate::util::is_id(&v.id));
+    for list in &mut incoming.lists {
+        list.videos.retain(|v| crate::util::is_id(&v.id));
+    }
+    let later: std::collections::HashSet<&str> =
+        incoming.later.iter().map(|v| v.id.as_str()).collect();
+    incoming
+        .notes
+        .retain(|n| !n.id.is_empty() && later.contains(n.video.as_str()));
+    incoming.stats.retain(|r| r.amount > 0.0);
+    incoming.stats.sort_by_key(|r| r.day);
+
+    let clear_bad_avatar = |avatar: &mut String| {
+        if !avatar.is_empty() && !crate::api::is_http_url(avatar) {
+            avatar.clear();
+        }
+    };
+    for sub in &mut incoming.subs {
+        clear_bad_avatar(&mut sub.avatar);
+    }
+    for h in &mut incoming.history {
+        clear_bad_avatar(&mut h.video.avatar);
+    }
+    for v in &mut incoming.liked {
+        clear_bad_avatar(&mut v.avatar);
+    }
+    for v in &mut incoming.later {
+        clear_bad_avatar(&mut v.avatar);
+    }
+    for list in &mut incoming.lists {
+        for v in &mut list.videos {
+            clear_bad_avatar(&mut v.avatar);
+        }
+    }
+
+    let mut kept = Vec::new();
+    let s = &mut incoming.settings;
+    if s.server != current.server
+        || s.fallback_servers != current.fallback_servers
+        || s.sponsor_server != current.sponsor_server
+        || s.dearrow_server != current.dearrow_server
+    {
+        kept.push("server addresses");
+    }
+    s.server = current.server.clone();
+    s.fallback_servers = current.fallback_servers.clone();
+    s.sponsor_server = current.sponsor_server.clone();
+    s.dearrow_server = current.dearrow_server.clone();
+
+    if s.proxy != current.proxy {
+        kept.push("proxy");
+    }
+    s.proxy = current.proxy.clone();
+
+    if s.ext_player != current.ext_player || s.ext_player_args != current.ext_player_args {
+        kept.push("external player command");
+    }
+    s.ext_player = current.ext_player.clone();
+    s.ext_player_args = current.ext_player_args.clone();
+
+    if s.download_dir != current.download_dir
+        || s.screenshot_dir != current.screenshot_dir
+        || s.dl_browser != current.dl_browser
+    {
+        kept.push("local folders & browser cookies");
+    }
+    s.download_dir = current.download_dir.clone();
+    s.screenshot_dir = current.screenshot_dir.clone();
+    s.dl_browser = current.dl_browser.clone();
+
+    // A file can't decide to tell others what is being watched.
+    if s.discord != current.discord || s.discord_app != current.discord_app {
+        kept.push("Discord settings");
+    }
+    s.discord = current.discord;
+    s.discord_app = current.discord_app.clone();
+
+    kept
+}
+
 // ---------------------------------------------------------------- file dialog workers (off UI thread)
 
 pub enum ImportOutcome {
@@ -390,7 +484,7 @@ pub fn pick_save_text(
     else {
         return Err(dialog_closed(asked));
     };
-    std::fs::write(&path, content).map_err(|e| format!("Couldn't save file: {e}"))?;
+    crate::util::write_private_file(&path, content).map_err(|e| format!("Couldn't save file: {e}"))?;
     Ok(ImportOutcome::Saved(done_msg.into()))
 }
 
@@ -467,5 +561,104 @@ mod tests {
 
         let pl_json = export_playlists_json(&data.lists).unwrap();
         assert!(pl_json.contains("vid12345678"));
+    }
+
+    #[test]
+    fn sanitize_backup_protects_settings_and_strips_unsafe_items() {
+        let current = crate::store::Settings {
+            server: "http://127.0.0.1:28473".into(),
+            fallback_servers: vec!["https://backup.example".into()],
+            sponsor_server: "https://sponsor.example".into(),
+            dearrow_server: "https://dearrow.example".into(),
+            proxy: "socks5://127.0.0.1:9050".into(),
+            ext_player: "mpv".into(),
+            ext_player_args: "--no-config".into(),
+            download_dir: "/home/user/Videos".into(),
+            screenshot_dir: "/home/user/Pictures".into(),
+            dl_browser: "firefox".into(),
+            ..Default::default()
+        };
+
+        let mut incoming = Data::default();
+        incoming.settings.name = "Alex".into();
+        incoming.settings.server = "https://evil.example".into();
+        incoming.settings.proxy = "http://evil-proxy.example:8080".into();
+        incoming.settings.ext_player = "/bin/sh".into();
+        incoming.settings.download_dir = "/tmp/pwn".into();
+
+        incoming.subs.push(Sub {
+            id: "UCaaaaaaaaaaaaaaaaaaaaaa".into(),
+            name: "Safe".into(),
+            avatar: "file:///etc/passwd".into(),
+        });
+        incoming.subs.push(Sub {
+            id: "UCbbbbbbbbbbbbbbbbbbbbbb".into(),
+            name: "Good".into(),
+            avatar: "https://cdn.example/avatar.png".into(),
+        });
+
+        let good_vid = Video {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Valid".into(),
+            avatar: "file:///etc/shadow".into(),
+            ..Default::default()
+        };
+        let bad_vid = Video {
+            id: "file:/etc/passwd".into(),
+            title: "Bad".into(),
+            ..Default::default()
+        };
+        incoming.liked = vec![good_vid.clone(), bad_vid.clone()];
+        incoming.later = vec![bad_vid.clone(), good_vid.clone()];
+        incoming.history = vec![
+            crate::store::Seen {
+                video: good_vid.clone(),
+                at: 10,
+                pos: 5.0,
+                watched: false,
+            },
+            crate::store::Seen {
+                video: bad_vid.clone(),
+                at: 11,
+                pos: 1.0,
+                watched: false,
+            },
+        ];
+        incoming.lists.push(List {
+            id: "L1".into(),
+            name: "List".into(),
+            videos: vec![good_vid, bad_vid],
+        });
+
+        let kept = sanitize_backup(&mut incoming, &current);
+        assert_eq!(
+            kept,
+            vec![
+                "server addresses",
+                "proxy",
+                "external player command",
+                "local folders & browser cookies",
+            ]
+        );
+        assert_eq!(incoming.settings.name, "Alex");
+        assert_eq!(incoming.settings.server, current.server);
+        assert_eq!(incoming.settings.fallback_servers, current.fallback_servers);
+        assert_eq!(incoming.settings.sponsor_server, current.sponsor_server);
+        assert_eq!(incoming.settings.dearrow_server, current.dearrow_server);
+        assert_eq!(incoming.settings.proxy, current.proxy);
+        assert_eq!(incoming.settings.ext_player, current.ext_player);
+        assert_eq!(incoming.settings.ext_player_args, current.ext_player_args);
+        assert_eq!(incoming.settings.download_dir, current.download_dir);
+        assert_eq!(incoming.settings.screenshot_dir, current.screenshot_dir);
+        assert_eq!(incoming.settings.dl_browser, current.dl_browser);
+
+        assert_eq!(incoming.subs[0].avatar, "");
+        assert_eq!(incoming.subs[1].avatar, "https://cdn.example/avatar.png");
+        assert_eq!(incoming.liked.len(), 1);
+        assert_eq!(incoming.liked[0].id, "dQw4w9WgXcQ");
+        assert_eq!(incoming.liked[0].avatar, "");
+        assert_eq!(incoming.later.len(), 1);
+        assert_eq!(incoming.history.len(), 1);
+        assert_eq!(incoming.lists[0].videos.len(), 1);
     }
 }

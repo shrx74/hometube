@@ -31,6 +31,8 @@ pub struct Video {
     pub published_text: String,
     pub live: bool,
     pub upcoming: bool,
+    #[serde(default)]
+    pub is_short: bool,
     pub desc: String,
 }
 
@@ -282,7 +284,10 @@ impl<T: Send + 'static> Fetch<T> {
         let cancel = CancelToken::new();
         let (out, ctx, tok) = (slot.clone(), ctx.clone(), cancel.clone());
         std::thread::spawn(move || {
-            let result = work(tok.clone());
+            // Without an answer the page would wait forever.
+            let work = std::panic::AssertUnwindSafe(|| work(tok.clone()));
+            let result = std::panic::catch_unwind(work)
+                .unwrap_or_else(|_| Err("Something went wrong while loading this.".into()));
             if !tok.is_cancelled() {
                 *out.lock().unwrap() = Some(result);
                 ctx.request_repaint();
@@ -487,6 +492,7 @@ pub trait Backend: Send + Sync {
 #[derive(Clone)]
 pub struct Api {
     agent: Arc<RwLock<ureq::Agent>>,
+    direct_agent: ureq::Agent,
     proxy_url: Arc<RwLock<String>>,
     servers: Arc<RwLock<Vec<String>>>,
     active_idx: Arc<AtomicUsize>,
@@ -494,23 +500,78 @@ pub struct Api {
     pub no_shorts: Arc<AtomicBool>,
 }
 
+pub fn is_http_url(url: &str) -> bool {
+    if url.is_empty() || url != url.trim() || url.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    let bytes = url.as_bytes();
+    let rest = if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
+        &url[7..]
+    } else if bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://") {
+        &url[8..]
+    } else {
+        return false;
+    };
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..host_end];
+    !host.is_empty() && !host.starts_with('/')
+}
+
 pub fn clean_address(raw: &str) -> String {
     let raw = raw.trim().trim_end_matches('/');
     if raw.is_empty() {
         DEFAULT_SERVER.into()
     } else if raw.contains("://") {
-        raw.into()
+        if is_http_url(raw) {
+            raw.into()
+        } else {
+            String::new()
+        }
     } else {
         format!("http://{raw}")
     }
 }
 
-pub fn validate_proxy(raw: &str) -> Result<Option<ureq::Proxy>, String> {
+pub fn is_loopback_url(url: &str) -> bool {
+    let Some((raw_host, _)) = split_url(url) else {
+        return false;
+    };
+    let authority = raw_host.split(['?', '#']).next().unwrap_or(raw_host);
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !after.is_empty() && !after.starts_with(':') {
+            return false;
+        }
+        ipv6
+    } else {
+        authority.split_once(':').map_or(authority, |(h, _)| h)
+    };
+    let lower = host.to_ascii_lowercase();
+    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+        || lower
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+pub fn normalize_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 9 && bytes[..9].eq_ignore_ascii_case(b"socks5://") {
+        format!("socks5h://{}", &trimmed[9..])
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn validate_proxy(raw: &str) -> Result<Option<ureq::Proxy>, String> {
+    let normalized = normalize_proxy_url(raw);
+    if normalized.is_empty() {
         return Ok(None);
     }
-    ureq::Proxy::new(trimmed)
+    ureq::Proxy::new(&normalized)
         .map(Some)
         .map_err(|e| format!("Invalid proxy address: {e}"))
 }
@@ -520,8 +581,9 @@ fn build_agent(proxy: &str) -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_global(Some(Duration::from_secs(45)))
         .http_status_as_error(false);
-    if let Ok(Some(p)) = validate_proxy(proxy) {
-        cfg = cfg.proxy(Some(p));
+    match validate_proxy(proxy) {
+        Ok(Some(p)) => cfg = cfg.proxy(Some(p)),
+        _ => cfg = cfg.proxy(None),
     }
     cfg.build().into()
 }
@@ -544,7 +606,8 @@ impl Api {
         let cleaned = normalize_servers(servers);
         Self {
             agent: Arc::new(RwLock::new(build_agent(proxy))),
-            proxy_url: Arc::new(RwLock::new(proxy.trim().into())),
+            direct_agent: build_agent(""),
+            proxy_url: Arc::new(RwLock::new(normalize_proxy_url(proxy))),
             servers: Arc::new(RwLock::new(cleaned)),
             active_idx: Arc::new(AtomicUsize::new(0)),
             no_shorts: Arc::default(),
@@ -581,12 +644,16 @@ impl Api {
         let _ = validate_proxy(proxy)?;
         let agent = build_agent(proxy);
         *self.agent.write().unwrap() = agent;
-        *self.proxy_url.write().unwrap() = proxy.trim().into();
+        *self.proxy_url.write().unwrap() = normalize_proxy_url(proxy);
         Ok(())
     }
 
-    fn agent(&self) -> ureq::Agent {
-        self.agent.read().unwrap().clone()
+    fn agent_for(&self, url: &str) -> ureq::Agent {
+        if is_loopback_url(url) {
+            self.direct_agent.clone()
+        } else {
+            self.agent.read().unwrap().clone()
+        }
     }
 
     fn sift(&self, mut items: Vec<Item>) -> Vec<Item> {
@@ -598,7 +665,7 @@ impl Api {
 
     /// Text from an address outside the person's own server (SponsorBlock, DeArrow, etc.).
     pub fn outside(&self, url: &str) -> Result<String, String> {
-        let agent = self.agent();
+        let agent = self.agent_for(url);
         let mut resp = agent
             .get(url)
             .header("User-Agent", "HomeTube/0.1")
@@ -627,7 +694,7 @@ impl Api {
         last_modified: &str,
         seconds: u64,
     ) -> Result<ConditionalResponse, String> {
-        let agent = self.agent();
+        let agent = self.agent_for(url);
         let mut req = agent
             .get(url)
             .config()
@@ -679,9 +746,10 @@ impl Api {
     }
 
     pub fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
-        let agent = self.agent();
+        let target = moved_url(&self.base(), url);
+        let agent = self.agent_for(&target);
         let mut resp = agent
-            .get(moved_url(&self.base(), url))
+            .get(&target)
             .header("User-Agent", "HomeTube/0.1")
             .call()
             .map_err(|_| "The server didn't answer.".to_string())?;
@@ -738,7 +806,7 @@ impl Api {
 
     fn call_server(&self, base: &str, path: &str, seconds: u64) -> Result<Value, (String, bool)> {
         let url = format!("{base}/api/v1/{path}");
-        let agent = self.agent();
+        let agent = self.agent_for(&url);
         let mut resp = agent
             .get(&url)
             .config()
@@ -821,6 +889,9 @@ impl Api {
     }
 
     pub fn details(&self, id: &str, through_server: bool) -> Result<Details, String> {
+        if !crate::util::is_id(id) {
+            return Err("Invalid video ID.".into());
+        }
         let (v, base) = self.get_with_base(
             &format!(
                 "videos/{id}{}",
@@ -829,6 +900,9 @@ impl Api {
             45,
         )?;
         let mut d = details(&v, &base);
+        if !crate::util::is_id(&d.video.id) {
+            d.video.id = id.to_string();
+        }
         if self.no_shorts.load(Ordering::Relaxed) {
             d.related.retain(|v| !is_short(v));
         }
@@ -1050,7 +1124,7 @@ fn normalize_servers(servers: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     for s in servers {
         let clean = clean_address(&s);
-        if !out.contains(&clean) {
+        if !clean.is_empty() && !out.contains(&clean) {
             out.push(clean);
         }
     }
@@ -1126,18 +1200,21 @@ pub fn fix_url(base: &str, url: &str) -> String {
     if url.is_empty() {
         return String::new();
     }
+    let base_ok = is_http_url(base);
     if url.starts_with('/') && !url.starts_with("//") {
-        return format!("{base}{url}");
+        if !base_ok {
+            return String::new();
+        }
+        let out = format!("{base}{url}");
+        return if is_http_url(&out) {
+            out
+        } else {
+            String::new()
+        };
     }
     let Some((host, path)) = split_url(url) else {
-        return url.into();
+        return String::new();
     };
-    if host.ends_with("ggpht.com") || host.ends_with("googleusercontent.com") {
-        return format!("{base}/ggpht{path}");
-    }
-    if host.ends_with("ytimg.com") {
-        return format!("{base}{path}");
-    }
     let ours = [
         "/videoplayback",
         "/api/",
@@ -1149,13 +1226,23 @@ pub fn fix_url(base: &str, url: &str) -> String {
         "/s_p/",
         "/pl_c/",
     ];
-    if !host.ends_with("googlevideo.com") && ours.iter().any(|p| path.starts_with(p)) {
-        return format!("{base}{path}");
-    }
-    if url.starts_with("//") {
+    let out = if base_ok && (host.ends_with("ggpht.com") || host.ends_with("googleusercontent.com"))
+    {
+        format!("{base}/ggpht{path}")
+    } else if base_ok
+        && (host.ends_with("ytimg.com")
+            || (!host.ends_with("googlevideo.com") && ours.iter().any(|p| path.starts_with(p))))
+    {
+        format!("{base}{path}")
+    } else if url.starts_with("//") {
         format!("https:{url}")
     } else {
         url.into()
+    };
+    if is_http_url(&out) {
+        out
+    } else {
+        String::new()
     }
 }
 
@@ -1185,6 +1272,7 @@ fn video(v: &Value, base: &str) -> Video {
         published_text: st(v, "publishedText"),
         live: flag(v, "liveNow"),
         upcoming: flag(v, "isUpcoming"),
+        is_short: st(v, "type").eq_ignore_ascii_case("shortVideo") || flag(v, "isShort"),
         desc: st(v, "description"),
     }
 }
@@ -1192,6 +1280,9 @@ fn video(v: &Value, base: &str) -> Video {
 /// The server doesn't mark shorts, so this goes by what gives them away: they last up to a
 /// minute, or their title carries the tag.
 pub fn is_short(v: &Video) -> bool {
+    if v.is_short {
+        return true;
+    }
     const TAGS: [&str; 7] = [
         "short",
         "shorts",
@@ -1228,7 +1319,7 @@ fn playlist(v: &Value, base: &str) -> Playlist {
     let videos: Vec<Video> = list(&v["videos"])
         .iter()
         .map(|x| video(x, base))
-        .filter(|x| !x.id.is_empty())
+        .filter(|x| crate::util::is_id(&x.id))
         .collect();
     let mut thumb = fix_url(base, &st(v, "playlistThumbnail"));
     if thumb.is_empty() {
@@ -1259,7 +1350,7 @@ pub fn items(v: &Value, base: &str) -> Vec<Item> {
             "hashtag" | "parse-error" => {}
             _ => {
                 let v = video(x, base);
-                if !v.id.is_empty() {
+                if crate::util::is_id(&v.id) {
                     out.push(Item::Video(v));
                 }
             }
@@ -1475,7 +1566,7 @@ fn details(v: &Value, base: &str) -> Details {
         related: list(&v["recommendedVideos"])
             .iter()
             .map(|r| video(r, base))
-            .filter(|r| !r.id.is_empty())
+            .filter(|r| crate::util::is_id(&r.id))
             .collect(),
         storyboard,
         problem: some(st(v, "error")),
@@ -1599,7 +1690,7 @@ mod tests {
     #[test]
     fn streams_and_multi_track_audio_are_chosen_sensibly() {
         let v: Value = serde_json::json!({
-            "videoId": "a", "title": "t", "lengthSeconds": 60, "viewCount": 5,
+            "videoId": "aaaaaaaaaaa", "title": "t", "lengthSeconds": 60, "viewCount": 5,
             "adaptiveFormats": [
                 {"type": "video/mp4; codecs=\"avc1\"", "url": "/videoplayback?1", "qualityLabel": "1080p60", "fps": 60},
                 {"type": "video/webm; codecs=\"vp9\"", "url": "/videoplayback?2", "qualityLabel": "1080p60", "fps": 60},
@@ -1643,6 +1734,42 @@ mod tests {
     }
 
     #[test]
+    fn is_loopback_url_checks_hosts_strictly() {
+        assert!(is_loopback_url("http://127.0.0.1:28473/api/v1/trending"));
+        assert!(is_loopback_url("http://localhost:3000/"));
+        assert!(is_loopback_url("http://[::1]:28473/"));
+        assert!(is_loopback_url("http://127.0.0.2/"));
+        assert!(!is_loopback_url("https://sponsor.ajay.app/"));
+        assert!(!is_loopback_url("https://127.0.0.1.evil.com/"));
+        assert!(!is_loopback_url("https://localhost.example/"));
+    }
+
+    #[test]
+    fn normalize_proxy_url_upgrades_socks5_only() {
+        assert_eq!(
+            normalize_proxy_url("socks5://127.0.0.1:9050"),
+            "socks5h://127.0.0.1:9050"
+        );
+        assert_eq!(
+            normalize_proxy_url("  SOCKS5://127.0.0.1:9050  "),
+            "socks5h://127.0.0.1:9050"
+        );
+        assert_eq!(
+            normalize_proxy_url("http://127.0.0.1:8080"),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            normalize_proxy_url("https://127.0.0.1:8443"),
+            "https://127.0.0.1:8443"
+        );
+        assert_eq!(
+            normalize_proxy_url("socks5h://127.0.0.1:9050"),
+            "socks5h://127.0.0.1:9050"
+        );
+        assert_eq!(normalize_proxy_url(""), "");
+    }
+
+    #[test]
     fn chapters_and_previews() {
         let c = chapters("Hi\n0:00 Intro\n1:30 - Middle\n(2:05) End\nsee 9:99", 200);
         assert_eq!(
@@ -1661,5 +1788,65 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].rect, [160.0, 0.0, 160.0, 90.0]);
         assert_eq!(p[0].to, 5.0);
+    }
+
+    #[test]
+    fn is_http_url_checks_edge_cases() {
+        assert!(is_http_url("http://127.0.0.1:28473/api/v1/stats"));
+        assert!(is_http_url("https://example.com/path?x=1#y"));
+        assert!(is_http_url("HTTP://EXAMPLE.COM/a"));
+        assert!(is_http_url("HTTPS://example.com"));
+        assert!(!is_http_url(""));
+        assert!(!is_http_url(" https://example.com"));
+        assert!(!is_http_url("https://example.com "));
+        assert!(!is_http_url("https://example.com/a\nb"));
+        assert!(!is_http_url("https://example.com/a\rb"));
+        assert!(!is_http_url("https://example.com/a\0b"));
+        assert!(!is_http_url("https:///foo"));
+        assert!(!is_http_url("https://?q=1"));
+        assert!(!is_http_url("https://"));
+        assert!(!is_http_url("file:///etc/passwd"));
+        assert!(!is_http_url("av://lavfi:testsrc"));
+    }
+
+    #[test]
+    fn fix_url_rejects_non_http_and_accepts_safe_urls() {
+        assert_eq!(fix_url(B, "file:///etc/passwd"), "");
+        assert_eq!(fix_url(B, "av://lavfi:testsrc"), "");
+        assert_eq!(fix_url(B, "edl://foo"), "");
+        assert_eq!(fix_url("not-http", "/etc/passwd"), "");
+        assert_eq!(
+            fix_url(B, "http://example.com/stream"),
+            "http://example.com/stream"
+        );
+        assert_eq!(
+            fix_url(B, "https://example.com/stream"),
+            "https://example.com/stream"
+        );
+        assert_eq!(
+            fix_url(B, "//cdn.example/x"),
+            "https://cdn.example/x"
+        );
+        assert_eq!(
+            fix_url(B, "/videoplayback?id=1"),
+            format!("{B}/videoplayback?id=1")
+        );
+    }
+
+    #[test]
+    fn items_validates_video_ids() {
+        let data = serde_json::json!([
+            {"type": "video", "videoId": "file:/etc/passwd", "title": "bad1"},
+            {"type": "video", "videoId": "../secret", "title": "bad2"},
+            {"type": "video", "videoId": "-exec", "title": "bad3"},
+            {"type": "video", "videoId": "", "title": "bad4"},
+            {"type": "video", "videoId": "dQw4w9WgXcQ", "title": "good"},
+        ]);
+        let parsed = items(&data, B);
+        assert_eq!(parsed.len(), 1);
+        match &parsed[0] {
+            Item::Video(v) => assert_eq!(v.id, "dQw4w9WgXcQ"),
+            other => panic!("expected video, got {other:?}"),
+        }
     }
 }

@@ -32,7 +32,9 @@ pub struct LiveChat {
     pub collapsed: bool,
     pub paused_hover: bool,
     pub supported: bool,
+    pub confirmed: bool,
     pub messages: Vec<ChatMessage>,
+    failures: u8,
     seen: HashSet<String>,
     next: Option<String>,
     busy: Option<Fetch<ChatBatch>>,
@@ -47,13 +49,19 @@ impl LiveChat {
             collapsed: false,
             paused_hover: false,
             supported: true,
+            confirmed: false,
             messages: Vec::new(),
+            failures: 0,
             seen: HashSet::new(),
             next: None,
             busy: None,
             last_poll: None,
             error: None,
         }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.supported && self.confirmed
     }
 
     pub fn poll(&mut self, ctx: &egui::Context, api: &Api) {
@@ -64,20 +72,28 @@ impl LiveChat {
                 Ok(batch) => {
                     self.supported = batch.supported;
                     self.error = None;
-                    if let Some(tok) = batch.next {
-                        self.next = Some(tok);
-                    }
-                    for m in batch.messages {
-                        if self.seen.insert(m.id.clone()) {
-                            self.messages.push(m);
+                    if batch.supported {
+                        self.confirmed = true;
+                        self.failures = 0;
+                        if let Some(tok) = batch.next {
+                            self.next = Some(tok);
                         }
-                    }
-                    if self.messages.len() > 300 {
-                        let drop_n = self.messages.len() - 300;
-                        self.messages.drain(..drop_n);
+                        for m in batch.messages {
+                            if self.seen.insert(m.id.clone()) {
+                                self.messages.push(m);
+                            }
+                        }
+                        if self.messages.len() > 300 {
+                            let drop_n = self.messages.len() - 300;
+                            self.messages.drain(..drop_n);
+                        }
                     }
                 }
                 Err(e) => {
+                    self.failures = self.failures.saturating_add(1);
+                    if !self.confirmed && self.failures >= 2 {
+                        self.supported = false;
+                    }
                     self.error = Some(e);
                 }
             }
@@ -240,6 +256,22 @@ impl LiveChat {
     }
 }
 
+fn is_unsupported_error(e: &str) -> bool {
+    let lower = e.to_lowercase();
+    [
+        "404",
+        "400",
+        "501",
+        "not found",
+        "route",
+        "unsupported",
+        "expected value",
+        "empty",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn fetch_chat(api: &Api, video_id: &str, token: Option<&str>) -> Result<ChatBatch, String> {
     let mut path = format!("livechat/{video_id}");
     if let Some(t) = token {
@@ -247,13 +279,11 @@ fn fetch_chat(api: &Api, video_id: &str, token: Option<&str>) -> Result<ChatBatc
     }
     match api.get_json(&path, 12) {
         Ok((v, base)) => Ok(parse_chat(&v, &base)),
-        Err(e) if e.contains("404") || e.contains("400") || e.contains("not found") => {
-            Ok(ChatBatch {
-                messages: Vec::new(),
-                next: None,
-                supported: false,
-            })
-        }
+        Err(e) if is_unsupported_error(&e) => Ok(ChatBatch {
+            messages: Vec::new(),
+            next: None,
+            supported: false,
+        }),
         Err(e) => Err(e),
     }
 }
@@ -328,5 +358,17 @@ mod tests {
         assert_eq!(b.messages.len(), 2);
         assert!(b.messages[0].owner);
         assert!(b.messages[1].moderator);
+    }
+
+    #[test]
+    fn visibility_starts_false_until_confirmed() {
+        let chat = LiveChat::new("jNQXAC9IVRw");
+        assert!(chat.supported);
+        assert!(!chat.confirmed);
+        assert!(!chat.is_visible());
+        assert!(is_unsupported_error("HTTP 501 Not Implemented"));
+        assert!(is_unsupported_error("Route not found"));
+        assert!(is_unsupported_error("EOF while parsing: empty"));
+        assert!(is_unsupported_error("expected value at line 1 column 1"));
     }
 }

@@ -1,13 +1,17 @@
-//! FreeTube-inspired Settings UI with left category rail, elevated cards, 2-column toggles,
-//! 16 popular color themes, full isolated Profile Manager, and DeArrow live diagnostics.
+//! Settings UI with left category rail, elevated cards, native-feeling controls,
+//! 16 color themes, isolated Profile Manager, keyboard shortcuts page, and DeArrow diagnostics.
 
 use crate::api::Fetch;
-use crate::app::{note, text_field, App, Dialog};
+use crate::app::{note, App, Dialog};
+use crate::motion;
+use crate::rows::*;
 use crate::sponsor::KINDS as MARKS;
 use crate::store::Settings;
 use crate::theme::{self, *};
 use crate::widgets::*;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, Key, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
+};
 use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
 
@@ -25,12 +29,12 @@ const TABS: [TabDef; 10] = [
     },
     TabDef {
         id: 1,
-        label: "Theme",
+        label: "Appearance",
         icon: ICON_PALETTE,
     },
     TabDef {
         id: 2,
-        label: "Player",
+        label: "Playback",
         icon: ICON_PLAY_CIRCLE,
     },
     TabDef {
@@ -39,57 +43,146 @@ const TABS: [TabDef; 10] = [
         icon: ICON_DOWNLOAD,
     },
     TabDef {
-        id: 3,
-        label: "External Player",
-        icon: ICON_OPEN_IN_NEW,
-    },
-    TabDef {
         id: 4,
         label: "Profiles",
-        icon: ICON_GROUP,
+        icon: ICON_PERSON,
     },
     TabDef {
         id: 5,
-        label: "Distraction Free",
+        label: "Focus",
         icon: ICON_VISIBILITY_OFF,
     },
     TabDef {
         id: 6,
-        label: "Privacy & Data",
-        icon: ICON_STORAGE,
-    },
-    TabDef {
-        id: 7,
-        label: "Proxy & Network",
-        icon: ICON_HUB,
+        label: "Privacy",
+        icon: ICON_LOCK,
     },
     TabDef {
         id: 8,
         label: "SponsorBlock & DeArrow",
         icon: ICON_SHIELD,
     },
+    TabDef {
+        id: 10,
+        label: "Shortcuts",
+        icon: ICON_KEYBOARD,
+    },
+    TabDef {
+        id: 3,
+        label: "Advanced",
+        icon: ICON_SETTINGS,
+    },
 ];
+
+const BROWSERS: [(&str, &str); 8] = [
+    ("", "None"),
+    ("firefox", "Firefox"),
+    ("chrome", "Chrome"),
+    ("chromium", "Chromium"),
+    ("brave", "Brave"),
+    ("edge", "Edge"),
+    ("vivaldi", "Vivaldi"),
+    ("opera", "Opera"),
+];
+
+/// A file to save: dialog title, file name, kind, ending, content and what to say after.
+type Save = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Result<String, String>,
+    &'static str,
+);
+
+/// The search in the settings.
+#[derive(Default)]
+pub struct Find {
+    pub text: String,
+    /// Every row there is, learned when something is typed.
+    rows: Vec<Found>,
+}
+
+/// Other words people use for the same thing.
+const ALSO: [(&str, &str); 22] = [
+    ("Mode", "dark light night theme colour color"),
+    ("Interface size", "zoom scale bigger smaller text dpi"),
+    ("Accent color", "colour theme"),
+    ("Less motion", "animations reduce effects"),
+    ("Language", "captions cc subtitles"),
+    ("Turn on by default", "captions cc subtitles"),
+    ("Lines", "captions two lines subtitles"),
+    ("Text size", "captions font bigger"),
+    ("Default quality", "resolution 4k hd 1080p"),
+    ("Ask for a password", "lock pin protect encrypt security"),
+    ("Password", "lock pin protect encrypt security"),
+    ("Lock by itself", "auto idle timeout password"),
+    ("Show what I watch on Discord", "rpc rich presence vesktop vencord status"),
+    ("Watching per day", "limit timer screen time wellbeing"),
+    ("Shorts per day", "limit timer screen time wellbeing"),
+    ("Break reminder", "rest pause wellbeing timer"),
+    ("Count what I watch", "statistics tracking usage"),
+    ("Proxy", "tor vpn socks"),
+    ("Small jump", "seek skip seconds arrow"),
+    ("Big jump", "seek skip seconds"),
+    ("Volume steps", "sound louder"),
+    ("Explore", "sidebar side menu topics hide"),
+];
+
+/// How well a row fits what is typed; nothing if it doesn't.
+fn fits(row: &Found, tab: &str, words: &[String]) -> Option<u8> {
+    let label = row.label.to_lowercase();
+    let also = ALSO
+        .iter()
+        .find(|(l, _)| *l == row.label)
+        .map_or("", |(_, w)| *w);
+    let rest = format!("{} {} {tab} {also}", row.about, row.card).to_lowercase();
+    let mut worst = 0;
+    for w in words {
+        let here = if label.starts_with(w.as_str()) {
+            0
+        } else if label.split_whitespace().any(|l| l.starts_with(w.as_str())) {
+            1
+        } else if label.contains(w.as_str()) {
+            2
+        } else if rest.split_whitespace().any(|l| l.starts_with(w.as_str())) {
+            3
+        } else {
+            return None;
+        };
+        worst = worst.max(here);
+    }
+    Some(worst)
+}
+
+fn is_socks5(url: &str) -> bool {
+    url.trim()
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("socks5"))
+}
 
 impl App {
     pub fn settings_view(&mut self, ui: &mut Ui) {
         let view = ui.max_rect();
         let pal = self.pal;
-        let wide = view.width() >= 760.0;
-
-        let mut order: Vec<usize> = (0..TABS.len()).collect();
-        if self.settings_sort_az {
-            order.sort_by_key(|&i| TABS[i].label);
-        }
+        // Right after a size click the layout stays as it was (if it still fits),
+        // so the buttons don't jump away from the pointer between clicks.
+        let now = ui.input(|i| i.time);
+        let wide = match self.settings_hold {
+            Some((held, until)) if now < until && (!held || view.width() >= 560.0) => held,
+            _ => view.width() >= 760.0,
+        };
+        self.settings_wide = wide;
 
         let body = if wide {
             let rail = Rect::from_min_size(view.min, vec2(236.0, view.height()));
-            self.settings_rail(ui, rail, &order);
+            self.settings_rail(ui, rail);
             ui.painter()
                 .vline(rail.right(), view.y_range(), Stroke::new(1.0, pal.line));
             Rect::from_min_max(pos2(rail.right() + 1.0, view.top()), view.max)
         } else {
             let bar = Rect::from_min_size(view.min, vec2(view.width(), 56.0));
-            self.settings_top_tabs(ui, bar, &order);
+            self.settings_top_tabs(ui, bar);
             ui.painter()
                 .hline(view.x_range(), bar.bottom(), Stroke::new(1.0, pal.line));
             Rect::from_min_max(pos2(view.left(), bar.bottom() + 1.0), view.max)
@@ -106,38 +199,38 @@ impl App {
         }
         area.show(&mut c, |ui| {
             self.nudge_page(ui, body.height());
+            if !self.find.text.trim().is_empty() {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(24, 24))
+                    .show(ui, |ui| {
+                        ui.set_width((body.width() - 48.0).clamp(260.0, 960.0));
+                        self.settings_results(ui);
+                    });
+                return;
+            }
             egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(24, 20))
+                .inner_margin(egui::Margin::symmetric(24, 24))
                 .show(ui, |ui| {
+                    let t = motion::appear(
+                        ui.ctx(),
+                        egui::Id::unique(("settings-page", self.settings_tab)),
+                        0.18,
+                    );
+                    ui.set_opacity(t);
                     let avail = (body.width() - 48.0).max(260.0);
                     let content_w = avail.min(960.0);
                     ui.set_width(content_w);
-
-                    // Top toolbar: "Show keyboard shortcuts" button + "Sort Settings Sections (A-Z)"
-                    self.settings_toolbar(ui, content_w);
-                    ui.add_space(16.0);
 
                     let before = self.store.data.settings.clone();
                     let mut s = before.clone();
                     let mut speed_pick = None;
 
-                    match self.settings_tab {
-                        0 => self.tab_general(ui, &mut s),
-                        1 => self.tab_theme(ui, &mut s),
-                        2 => self.tab_player(ui, &mut s, &mut speed_pick),
-                        3 => self.tab_external_player(ui, &mut s),
-                        4 => self.tab_profiles(ui),
-                        5 => self.tab_distraction_free(ui, &mut s),
-                        6 => self.tab_privacy_data(ui, &mut s),
-                        7 => self.tab_proxy_network(ui, &mut s),
-                        8 => self.tab_sponsor_dearrow(ui, &mut s),
-                        9 => self.tab_downloads(ui, &mut s),
-                        _ => self.tab_general(ui, &mut s),
-                    }
+                    self.settings_page(ui, self.settings_tab, &mut s, &mut speed_pick);
 
                     if s != before {
-                        let theme_changed =
-                            s.theme != before.theme || s.accent != before.accent || s.dark != before.dark;
+                        let theme_changed = s.theme != before.theme
+                            || s.accent != before.accent
+                            || s.dark != before.dark;
                         self.store.data.settings = s.clone();
                         self.store.touch();
                         if theme_changed {
@@ -153,7 +246,173 @@ impl App {
         });
     }
 
-    fn settings_rail(&mut self, ui: &mut Ui, rail: Rect, order: &[usize]) {
+    fn settings_page(&mut self, ui: &mut Ui, tab: usize, s: &mut Settings, speed: &mut Option<f32>) {
+        match tab {
+            1 => self.tab_appearance(ui, s),
+            2 => self.tab_playback(ui, s, speed),
+            3 | 7 => self.tab_advanced(ui, s),
+            4 => self.tab_profiles(ui),
+            5 => self.tab_focus(ui, s),
+            6 => self.tab_privacy(ui, s),
+            8 => self.tab_sponsor_dearrow(ui, s),
+            9 => self.tab_downloads(ui, s),
+            10 => self.tab_shortcuts(ui, s),
+            _ => self.tab_general(ui, s),
+        }
+    }
+
+    /// Draws every page once, unseen and untouchable, to learn what is on it.
+    fn learn_settings(&mut self, ui: &mut Ui) {
+        let mut s = self.store.data.settings.clone();
+        // Rows that only show once something is on can be found too.
+        (s.sponsor_block, s.dearrow, s.break_on, s.discord) = (true, true, true, true);
+        let mut all = Vec::new();
+        for tab in &TABS {
+            let room = Rect::from_min_size(ui.max_rect().min, vec2(700.0, 4000.0));
+            let mut c = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(room)
+                    .id_salt(("learn", tab.id))
+                    .invisible(),
+            );
+            let mut trial = s.clone();
+            all.extend(learn(tab.id, || self.settings_page(&mut c, tab.id, &mut trial, &mut None)));
+        }
+        self.find.rows = all;
+    }
+
+    fn settings_search(&mut self, ui: &mut Ui, r: Rect) {
+        let pal = self.pal;
+        let mut typed = std::mem::take(&mut self.find.text);
+        let was_empty = typed.trim().is_empty();
+        let mut field = r;
+        let resp = field_at(ui, field, "find-setting", "Search settings", &mut typed, &pal);
+        field.min.x = field.max.x - 34.0;
+        if typed.is_empty() {
+            icon(ui.painter(), field.center(), ICON_SEARCH, 18.0, pal.sub);
+        } else {
+            let b = hit(ui, field, "find-clear");
+            let t = motion::hover(ui, b.id, b.hovered());
+            icon(ui.painter(), field.center(), ICON_CLOSE, 18.0, mix(pal.sub, pal.text, t));
+            if b.clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))) {
+                typed.clear();
+            }
+        }
+        if was_empty && !typed.trim().is_empty() {
+            self.learn_settings(ui);
+        }
+        self.find.text = typed;
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some(f) = self.settings_found().into_iter().next() {
+                self.open_setting(ui, &f);
+            }
+        }
+    }
+
+    fn settings_found(&self) -> Vec<Found> {
+        let words: Vec<String> = self
+            .find
+            .text
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<(u8, &Found)> = self
+            .find
+            .rows
+            .iter()
+            .filter_map(|f| {
+                let tab = TABS.iter().find(|t| t.id == f.tab).map_or("", |t| t.label);
+                fits(f, tab, &words).map(|n| (n, f))
+            })
+            .collect();
+        out.sort_by_key(|(n, _)| *n);
+        let mut found: Vec<Found> = Vec::new();
+        for (_, f) in out {
+            if !found.iter().any(|x| x.tab == f.tab && x.label == f.label) {
+                found.push(f.clone());
+            }
+        }
+        found.truncate(30);
+        found
+    }
+
+    fn open_setting(&mut self, ui: &Ui, f: &Found) {
+        self.find.text.clear();
+        self.settings_tab = f.tab;
+        if f.tab == 4 {
+            self.refresh_account_counts();
+        }
+        show_row(&f.label);
+        ui.ctx().request_repaint();
+    }
+
+    fn settings_results(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        let found = self.settings_found();
+        let mut open = None;
+        let title = if found.is_empty() { "Nothing found" } else { "Results" };
+        panel_card(ui, &pal, title, "find-results", |ui| {
+            if found.is_empty() {
+                note(ui, "Try another word, such as \"subtitles\", \"password\" or \"theme\".", &pal);
+            }
+            for (i, f) in found.iter().enumerate() {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+                let resp = hit(ui, r, ("found", f.tab, &f.label));
+                let t = motion::hover(ui, resp.id, resp.hovered());
+                ui.painter().rect_filled(
+                    r.expand2(vec2(12.0, 0.0)),
+                    round(10.0),
+                    mix(pal.card, pal.fill_hover, 0.6 * t),
+                );
+                let tab = TABS.iter().find(|x| x.id == f.tab);
+                if let Some(tab) = tab {
+                    icon(
+                        ui.painter(),
+                        pos2(r.left() + 12.0, r.center().y),
+                        tab.icon.outlined(),
+                        20.0,
+                        pal.sub,
+                    );
+                }
+                let w = r.width() - 80.0;
+                text(
+                    ui.painter(),
+                    pos2(r.left() + 38.0, r.top() + 8.0),
+                    &f.label,
+                    spec(medium(14.5), pal.text, w, 1, 20.0),
+                );
+                let place = match tab.map_or("", |t| t.label) {
+                    t if t == f.card => t.to_string(),
+                    t => format!("{t} › {}", f.card),
+                };
+                text(
+                    ui.painter(),
+                    pos2(r.left() + 38.0, r.top() + 29.0),
+                    &place,
+                    spec(regular(12.5), pal.sub, w, 1, 17.0),
+                );
+                icon(
+                    ui.painter(),
+                    pos2(r.right() - 14.0 + 3.0 * t, r.center().y),
+                    ICON_CHEVRON_RIGHT,
+                    20.0,
+                    pal.sub.gamma_multiply(if i == 0 { 1.0 } else { t }),
+                );
+                if resp.clicked() {
+                    open = Some(f.clone());
+                }
+            }
+        });
+        if let Some(f) = open {
+            self.open_setting(ui, &f);
+        }
+    }
+
+    fn settings_rail(&mut self, ui: &mut Ui, rail: Rect) {
         let pal = self.pal;
         ui.painter().rect_filled(rail, 0, pal.bg);
         let mut c = ui.new_child(UiBuilder::new().max_rect(rail).id_salt("settings-rail"));
@@ -170,48 +429,60 @@ impl App {
                     "Settings",
                     spec(bold(22.0), pal.text, rail.width() - 32.0, 1, 26.0),
                 );
-                ui.add_space(8.0);
-                for &idx in order {
-                    let tab = &TABS[idx];
-                    let active = self.settings_tab == tab.id;
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(rail.width(), 42.0), Sense::hover());
+                let (sr, _) = ui.allocate_exact_size(vec2(rail.width(), 52.0), Sense::hover());
+                self.settings_search(
+                    ui,
+                    Rect::from_min_size(sr.min + vec2(12.0, 6.0), vec2(rail.width() - 24.0, 36.0)),
+                );
+                let at = TABS
+                    .iter()
+                    .position(|t| t.id == self.settings_tab || (self.settings_tab == 7 && t.id == 3))
+                    .unwrap_or(0);
+                let y = motion::glide(ui.ctx(), ui.scope_id().with("rail"), at as f32);
+                let top = ui.cursor().min;
+                let step = 42.0 + ui.spacing().item_spacing.y;
+                ui.painter().rect_filled(
+                    Rect::from_min_size(
+                        top + vec2(10.0, 1.0 + y * step),
+                        vec2(rail.width() - 20.0, 40.0),
+                    ),
+                    round(10.0),
+                    pal.fill,
+                );
+                for tab in &TABS {
+                    let on = self.settings_tab == tab.id || (self.settings_tab == 7 && tab.id == 3);
+                    let (r, _) = ui.allocate_exact_size(vec2(rail.width(), 42.0), Sense::hover());
                     let hit_r = Rect::from_min_size(
                         r.min + vec2(10.0, 1.0),
                         vec2(rail.width() - 20.0, 40.0),
                     );
                     let resp = hit(ui, hit_r, ("stab", tab.id));
-                    if resp.hovered() || active {
-                        ui.painter().rect_filled(
-                            hit_r,
-                            round(10.0),
-                            if resp.hovered() {
-                                pal.fill_hover
-                            } else {
-                                pal.fill
-                            },
-                        );
+                    let t = motion::hover(ui, resp.id, resp.hovered() && !on);
+                    if t > 0.0 {
+                        ui.painter()
+                            .rect_filled(hit_r, round(10.0), pal.fill_hover.gamma_multiply(t * 0.7));
                     }
                     icon(
                         ui.painter(),
                         pos2(hit_r.left() + 18.0, hit_r.center().y),
-                        if active { tab.icon } else { tab.icon.outlined() },
+                        if on { tab.icon } else { tab.icon.outlined() },
                         20.0,
-                        if active { pal.text } else { pal.sub },
+                        if on { pal.text } else { pal.sub },
                     );
                     text(
                         ui.painter(),
                         pos2(hit_r.left() + 40.0, hit_r.center().y - 10.0),
                         tab.label,
                         spec(
-                            if active { medium(14.0) } else { regular(14.0) },
-                            if active { pal.text } else { pal.sub },
+                            if on { medium(14.0) } else { regular(14.0) },
+                            if on { pal.text } else { pal.sub },
                             hit_r.width() - 46.0,
                             1,
                             20.0,
                         ),
                     );
                     if resp.clicked() {
+                        self.find.text.clear();
                         self.settings_tab = tab.id;
                         if tab.id == 4 {
                             self.refresh_account_counts();
@@ -222,69 +493,57 @@ impl App {
             });
     }
 
-    fn settings_top_tabs(&mut self, ui: &mut Ui, bar: Rect, order: &[usize]) {
+    fn settings_top_tabs(&mut self, ui: &mut Ui, bar: Rect) {
         let pal = self.pal;
+        let find = Rect::from_min_size(bar.min + vec2(16.0, 10.0), vec2(168.0, 36.0));
+        self.settings_search(ui, find);
+        let mut bar = bar;
+        bar.min.x = find.right();
         let mut c = ui.new_child(UiBuilder::new().max_rect(bar).id_salt("settings-top-tabs"));
         c.set_clip_rect(bar.intersect(ui.clip_rect()));
-        egui::ScrollArea::horizontal()
+        let out = egui::ScrollArea::horizontal()
             .id_salt("settings-top-scroll")
             .auto_shrink(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut c, |ui| {
-                let total: f32 = order
+                let total: f32 = TABS
                     .iter()
-                    .map(|&i| chip_width(ui, TABS[i].label) + 8.0)
+                    .map(|t| pill_width(ui, true, t.label) + 8.0)
                     .sum::<f32>()
-                    + 32.0;
+                    + 24.0;
                 let (r, _) = ui.allocate_exact_size(vec2(total, 56.0), Sense::hover());
                 let mut x = r.left() + 16.0;
-                for &idx in order {
-                    let tab = &TABS[idx];
-                    if chip(
+                for tab in &TABS {
+                    let on = self.settings_tab == tab.id || (self.settings_tab == 7 && tab.id == 3);
+                    let w = pill_width(ui, true, tab.label);
+                    // Bring the chosen one into view, once per change.
+                    let seen = ui.scope_id().with("tab-seen");
+                    if on && ui.data(|d| d.get_temp::<usize>(seen)) != Some(tab.id) {
+                        ui.data_mut(|d| d.insert_temp(seen, tab.id));
+                        let r = Rect::from_min_size(pos2(x, r.top()), vec2(w, 56.0));
+                        ui.scroll_to_rect(r, Some(egui::Align::Center));
+                    }
+                    if pill_shaped(
                         ui,
-                        pos2(x, r.top() + 12.0),
+                        pos2(x, r.top() + 10.0),
+                        Some(if on { tab.icon } else { tab.icon.outlined() }),
                         tab.label,
-                        self.settings_tab == tab.id,
+                        if on { Tone::Strong } else { Tone::Soft },
                         &pal,
+                        round(8.0),
                     )
                     .clicked()
                     {
+                        self.find.text.clear();
                         self.settings_tab = tab.id;
                         if tab.id == 4 {
                             self.refresh_account_counts();
                         }
                     }
-                    x += chip_width(ui, tab.label) + 8.0;
+                    x += w + 8.0;
                 }
             });
-    }
-
-    fn settings_toolbar(&mut self, ui: &mut Ui, width: f32) {
-        let pal = self.pal;
-        let (r, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
-        let btn = pill(
-            ui,
-            r.min,
-            Some(ICON_KEYBOARD.outlined()),
-            "Keyboard shortcuts",
-            Tone::Soft,
-            &pal,
-        );
-        if btn.clicked() {
-            self.dialog = Some(Dialog::KeyboardShortcuts);
-        }
-
-        let sort_label = "Sort sections A–Z";
-        let sx = btn.rect.right() + 20.0;
-        if sx + 180.0 <= r.right() {
-            inline_switch(
-                ui,
-                pos2(sx, r.top() + 7.0),
-                sort_label,
-                &mut self.settings_sort_az,
-                &pal,
-            );
-        }
+        self.no_swipe_rects.push(out.inner_rect);
     }
 
     // ------------------------------------------------------------ tab 0: General
@@ -292,61 +551,34 @@ impl App {
     fn tab_general(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
         panel_card(ui, &pal, "General", "tab-general", |ui| {
-            let zoom_labels: Vec<String> = crate::store::ZOOM_CHOICES
-                .iter()
-                .map(|z| format!("{:.0}%", z * 100.0))
-                .collect();
-            let cur_zoom = ui.ctx().zoom_factor();
-            let on_zoom = crate::store::ZOOM_CHOICES
-                .iter()
-                .position(|z| (z - cur_zoom).abs() < 0.02)
-                .unwrap_or(usize::MAX);
-            let native =
-                (ui.ctx().native_pixels_per_point().unwrap_or(1.0) * 100.0).round() as i32;
-            let zoom_about = if on_zoom == usize::MAX {
-                format!(
-                    "Now {:.0}% · screen scaling {native}% (Ctrl + / - / 0).",
-                    cur_zoom * 100.0
-                )
-            } else {
-                format!("Works with your screen's {native}% scaling (Ctrl + / - / 0).")
-            };
-            if let Some(i) = choice_row(
+            let speed_labels = ["Slow", "Normal", "Fast", "Fastest"];
+            let mut scroll_val = s.scroll_speed.min(3) as f32;
+            if slider_row(
                 ui,
-                "Interface size",
-                &zoom_about,
-                &zoom_labels,
-                on_zoom,
-                &pal,
-            ) {
-                s.zoom = crate::store::ZOOM_CHOICES[i];
-                self.set_zoom(ui.ctx(), s.zoom, self.opts.zoom.is_none());
-            }
-
-            let labels = ["Slow", "Normal", "Fast", "Fastest"].map(String::from);
-            if let Some(i) = choice_row(
-                ui,
+                "scroll-speed",
                 "Scrolling speed",
-                "For the mouse wheel and touchpad.",
-                &labels,
-                s.scroll_speed.min(3),
+                "",
+                &mut scroll_val,
+                0.0,
+                3.0,
+                1.0,
+                speed_labels[s.scroll_speed.min(3)],
                 &pal,
             ) {
-                s.scroll_speed = i;
+                s.scroll_speed = (scroll_val.round() as usize).min(3);
             }
 
-            let landing_labels: Vec<String> = crate::store::LANDINGS
-                .iter()
-                .map(|(_, l)| (*l).to_string())
-                .collect();
+            let landing_labels: Vec<&str> =
+                crate::store::LANDINGS.iter().map(|(_, l)| *l).collect();
             let landing_on = crate::store::LANDINGS
                 .iter()
                 .position(|(k, _)| *k == s.landing)
                 .unwrap_or(0);
-            if let Some(i) = choice_row(
+            if let Some(i) = dropdown_row(
                 ui,
-                "Default landing page",
-                "Which page opens when HomeTube starts.",
+                "landing",
+                "Start page",
+                "",
                 &landing_labels,
                 landing_on,
                 &pal,
@@ -359,477 +591,395 @@ impl App {
                 ui,
                 &pal,
                 &mut [
-                    (
-                        "Block Shorts",
-                        "Hides Shorts from Home, search, channels and menus.",
-                        &mut s.no_shorts,
-                    ),
-                    (
-                        "Suggest from watch history",
-                        "Home follows on from videos you opened. Off stays neutral.",
-                        &mut s.home_history,
-                    ),
-                    (
-                        "Fast RSS subscription feeds",
-                        "Fetches Atom feeds with ETag caching for instant loading.",
-                        &mut s.rss_feeds,
-                    ),
-                    (
-                        "Stream through my server",
-                        "Routes video streams through your Invidious instance.",
-                        &mut s.through_server,
-                    ),
+                    ("Block Shorts", "", &mut s.no_shorts),
+                    ("Suggest from watch history", "", &mut s.home_history),
+                    ("Alerts for new videos", "", &mut s.notify_new),
+                    ("Tell me about new versions", "", &mut s.update_check),
                 ],
             );
-
-            ui.add_space(12.0);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-            if pill(
-                ui,
-                r.min,
-                Some(ICON_DNS.outlined()),
-                "Open video server settings",
-                Tone::Soft,
-                &pal,
-            )
-            .clicked()
-            {
-                self.acts.push(Act::Go(Route::Server));
+        });
+        ui.add_space(16.0);
+        self.discord_card(ui, s);
+        // A newer HomeTube was found at start: say so where people look for it.
+        if let Some(v) = self.new_version.clone() {
+            ui.add_space(16.0);
+            let mut get = false;
+            panel_card(ui, &pal, "New version", "tab-new-version", |ui| {
+                get = action_row(
+                    ui,
+                    &format!("HomeTube {v} is out"),
+                    &format!("You have {}", env!("CARGO_PKG_VERSION")),
+                    &[(Some(ICON_OPEN_IN_NEW), "Get it", Tone::Strong)],
+                    &pal,
+                )[0]
+                    .clicked();
+            });
+            if get {
+                self.acts
+                    .push(Act::Browser(crate::updates::RELEASES.to_string()));
             }
+        }
+    }
+
+    fn discord_card(&mut self, ui: &mut Ui, s: &mut Settings) {
+        use crate::discord::{is_app_id, State, PORTAL};
+        let pal = self.pal;
+        panel_card(ui, &pal, "Discord", "tab-discord", |ui| {
+            toggle_row(
+                ui,
+                "Show what I watch on Discord",
+                "Works with Discord, Vesktop and Vencord on this computer",
+                &mut s.discord,
+                &pal,
+            );
+            if !s.discord {
+                return;
+            }
+            let mut typed = std::mem::take(&mut self.discord_input);
+            if saved_field_row(
+                ui,
+                "Application ID",
+                "Tells Discord what to call this app",
+                "18 or 19 digits",
+                &mut typed,
+                &s.discord_app,
+                &pal,
+            ) {
+                let id = typed.trim().to_string();
+                if id.is_empty() || is_app_id(&id) {
+                    s.discord_app = id;
+                } else {
+                    self.toast("An application ID is a long number, 18 or 19 digits");
+                }
+            }
+            self.discord_input = typed;
+            let status = if !is_app_id(&s.discord_app) {
+                "Make an application there, name it HomeTube, and copy its Application ID here. It's free.".to_string()
+            } else {
+                match self.discord.state() {
+                    State::Waiting => "Connects when a video plays".into(),
+                    State::NoDiscord => "Discord isn't running. HomeTube keeps looking.".into(),
+                    State::On(name) => format!("Connected as {name}"),
+                    State::Refused(why) => format!("Discord said: {why}"),
+                }
+            };
+            if action_row(
+                ui,
+                "Discord's developer page",
+                &status,
+                &[(Some(ICON_OPEN_IN_NEW), "Open", Tone::Soft)],
+                &pal,
+            )[0]
+                .clicked()
+            {
+                self.acts.push(Act::Browser(PORTAL.to_string()));
+            }
+            toggle_grid(
+                ui,
+                &pal,
+                &mut [
+                    ("Title and channel", "Otherwise only that you're watching", &mut s.discord_title),
+                    ("Button to the video", "A link to it on YouTube", &mut s.discord_link),
+                ],
+            );
         });
     }
 
-    // ------------------------------------------------------------ tab 1: Theme
+    // ------------------------------------------------------------ tab 1: Appearance
 
-    fn tab_theme(&mut self, ui: &mut Ui, s: &mut Settings) {
+    fn tab_appearance(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
         panel_card(ui, &pal, "Theme", "tab-theme", |ui| {
-            note(
-                ui,
-                "Pick any color theme below — including Catppuccin, Dracula, Nord, Tokyo Night, Gruvbox, Rosé Pine, and AMOLED Black.",
-                &pal,
-            );
-            ui.add_space(16.0);
-
+            // Light, dark, or whatever the computer uses.
+            let mode_on = if s.follow_system { 2 } else { usize::from(s.dark) };
+            if let Some(i) = segmented_row(ui, "color-mode", "Mode", "", &["Light", "Dark", "System"], mode_on, &pal) {
+                s.follow_system = i == 2;
+                let dark = match i {
+                    0 => false,
+                    1 => true,
+                    _ => ui.ctx().system_theme().map_or(s.dark, |t| t == egui::Theme::Dark),
+                };
+                let id = theme::counterpart(s.resolved_theme_id(), dark);
+                s.theme = id.into();
+                s.dark = dark;
+            }
             let cur_id = self
                 .opts
                 .theme
                 .as_deref()
                 .unwrap_or_else(|| s.resolved_theme_id())
                 .to_string();
-            let avail = ui.available_width();
-            let cols = if avail >= 640.0 {
-                3
-            } else if avail >= 380.0 {
-                2
-            } else {
-                1
-            };
-            let gap = 12.0;
-            let cw = (avail - gap * (cols - 1) as f32) / cols as f32;
-            let ch = 92.0;
-            let rows = theme::THEMES.len().div_ceil(cols);
-            let (area, _) =
-                ui.allocate_exact_size(vec2(avail, rows as f32 * (ch + gap)), Sense::hover());
-
-            for (i, preset) in theme::THEMES.iter().enumerate() {
-                let col = i % cols;
-                let row = i / cols;
-                let rect = Rect::from_min_size(
-                    area.min + vec2(col as f32 * (cw + gap), row as f32 * (ch + gap)),
-                    vec2(cw, ch),
-                );
-                let active = preset.id == cur_id;
-                let resp = hit(ui, rect, ("theme-card", preset.id));
-
-                // Theme card background uses the preset's own real background color!
-                let border = if active {
-                    Stroke::new(2.0, pal.text)
-                } else if resp.hovered() {
-                    Stroke::new(1.5, pal.sub)
-                } else {
-                    Stroke::new(1.0, pal.line)
-                };
-                ui.painter().rect(
-                    rect,
-                    round(12.0),
-                    preset.pal.bg,
-                    border,
-                    egui::StrokeKind::Inside,
-                );
-
-                // Theme name & Dark/Light tag rendered in the theme's own text colors!
-                text(
-                    ui.painter(),
-                    pos2(rect.left() + 14.0, rect.top() + 12.0),
-                    preset.name,
-                    spec(medium(14.0), preset.pal.text, cw - 44.0, 1, 20.0),
-                );
-                text(
-                    ui.painter(),
-                    pos2(rect.left() + 14.0, rect.top() + 34.0),
-                    if preset.dark { "Dark theme" } else { "Light theme" },
-                    spec(regular(12.0), preset.pal.sub, cw - 28.0, 1, 18.0),
-                );
-
-                // Mini swatch pill on bottom-left of the card.
-                let mini = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 32.0), vec2(66.0, 22.0));
-                ui.painter().rect_filled(mini, round(6.0), preset.pal.card);
-                for (di, col_dot) in [preset.pal.red, preset.pal.link, preset.pal.text, preset.pal.sub]
-                    .into_iter()
-                    .enumerate()
-                {
-                    ui.painter().circle_filled(
-                        pos2(mini.left() + 11.0 + di as f32 * 14.0, mini.center().y),
-                        4.2,
-                        col_dot,
-                    );
-                }
-
-                if active {
-                    icon(
-                        ui.painter(),
-                        pos2(rect.right() - 20.0, rect.top() + 21.0),
-                        ICON_CHECK_CIRCLE,
-                        18.0,
-                        preset.pal.text,
-                    );
-                }
-
-                if resp.clicked() {
-                    s.theme = preset.id.into();
-                    s.dark = preset.dark;
-                }
+            ui.add_space(8.0);
+            if let Some(i) = theme_tiles(ui, &cur_id, s.dark, s.accent, &pal) {
+                let preset = &theme::THEMES[i];
+                s.theme = preset.id.into();
+                s.dark = preset.dark;
             }
-
-            ui.add_space(16.0);
-            sub_heading(ui, "Accent color", &pal);
-            note(
-                ui,
-                "Highlight color for switches, active tabs, and links. Choose Theme to follow the preset.",
-                &pal,
-            );
-            ui.add_space(10.0);
-            let (ar, _) = ui.allocate_exact_size(vec2(avail, 40.0), Sense::hover());
-            let mut ax = ar.left();
-            for (i, (name, col)) in theme::ACCENTS.iter().enumerate() {
-                let on = s.accent == i;
-                let w = chip_width(ui, name) + if col.is_some() { 18.0 } else { 0.0 };
-                let r = Rect::from_min_size(pos2(ax, ar.top() + 4.0), vec2(w, 32.0));
-                let resp = hit(ui, r, ("accent-pick", i));
-                ui.painter().rect(
-                    r,
-                    round(8.0),
-                    if on {
-                        pal.strong
-                    } else if resp.hovered() {
-                        pal.fill_hover
-                    } else {
-                        pal.fill
-                    },
-                    Stroke::NONE,
-                    egui::StrokeKind::Inside,
-                );
-                let mut tx = r.left() + 12.0;
-                if let Some(c) = col {
-                    ui.painter()
-                        .circle_filled(pos2(tx + 5.0, r.center().y), 6.0, *c);
-                    tx += 18.0;
-                }
-                text(
-                    ui.painter(),
-                    pos2(tx, r.center().y - 10.0),
-                    name,
-                    spec(
-                        medium(13.0),
-                        if on { pal.on_strong } else { pal.text },
-                        w,
-                        1,
-                        20.0,
-                    ),
-                );
-                if resp.clicked() {
-                    s.accent = i;
-                }
-                ax += w + 8.0;
-                if ax + 80.0 > ar.right() {
-                    break;
-                }
+            let accents: Vec<(&str, Option<Color32>)> = theme::ACCENTS
+                .iter()
+                .map(|a| if a.1.is_none() { ("Match the theme", None) } else { *a })
+                .collect();
+            let own = theme::THEMES
+                .iter()
+                .find(|t| t.id == cur_id)
+                .map_or(pal.red, |t| t.pal.red);
+            let on = s.accent.min(accents.len() - 1);
+            if let Some(i) = swatch_row(ui, "accent-pick", "Accent color", &accents, own, on, &pal) {
+                s.accent = i;
             }
         });
-    }
 
-    // ------------------------------------------------------------ tab 2: Player
-
-    fn tab_player(&mut self, ui: &mut Ui, s: &mut Settings, speed_pick: &mut Option<f32>) {
-        let pal = self.pal;
-        panel_card(ui, &pal, "Player & Audio", "tab-player", |ui| {
-            let sizes = [2160, 1440, 1080, 720, 480, 360];
-            let qlabels: Vec<String> = sizes
-                .iter()
-                .map(|q| match q {
-                    2160 => "4K".into(),
-                    q => format!("{q}p"),
-                })
-                .collect();
-            let on = sizes.iter().position(|q| *q == s.quality).unwrap_or(2);
-            if let Some(i) = choice_row(
-                ui,
-                "Preferred quality",
-                "Videos start at this quality, or the best available below it.",
-                &qlabels,
-                on,
-                &pal,
-            ) {
-                s.quality = sizes[i];
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Layout", "tab-layout", |ui| {
+            // Buttons, not a slider: the size changes only on a click, so nothing
+            // moves under the pointer while it is being dragged.
+            let cur = ui.ctx().zoom_factor();
+            let about = if self.opts.zoom.is_some() {
+                "Set when the app was started; changes here last until you close it".to_string()
+            } else {
+                "Ctrl + and Ctrl − work anywhere".to_string()
+            };
+            if let Some(z) = stepper_row(ui, "zoom", "Interface size", &about, cur, &pal) {
+                if self.opts.zoom.is_none() {
+                    s.zoom = z;
+                }
+                self.set_zoom(ui.ctx(), z, false);
+                let now = ui.input(|i| i.time);
+                self.settings_hold = Some((self.settings_wide, now + 4.0));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f32(4.1));
             }
 
-            let slabels: Vec<String> = crate::watch::SPEEDS
-                .iter()
-                .map(|v| format!("{v}x"))
-                .collect();
-            let son = crate::watch::SPEEDS
-                .iter()
-                .position(|v| (v - s.speed).abs() < 0.01)
-                .unwrap_or(usize::MAX);
-            if let Some(i) = choice_row(
-                ui,
-                "Default speed",
-                "Up to 4x. Press [ or ] while watching for fine 0.05x steps.",
-                &slabels,
-                son,
-                &pal,
-            ) {
-                *speed_pick = Some(crate::watch::SPEEDS[i]);
+            let density = ["Bigger", "Normal", "Smaller"];
+            if let Some(i) = segmented_row(ui, "grid-density", "Video size", "How many videos fit in a row", &density, s.grid_density.min(2), &pal) {
+                s.grid_density = i;
             }
-
-            let alangs: [(&str, &str); 6] = [
-                ("", "Original"),
-                ("en", "English"),
-                ("es", "Spanish"),
-                ("fr", "French"),
-                ("de", "German"),
-                ("ja", "Japanese"),
-            ];
-            let alabels: Vec<String> = alangs.iter().map(|(_, l)| (*l).to_string()).collect();
-            let aon = alangs
-                .iter()
-                .position(|(c, _)| *c == s.audio_lang)
-                .unwrap_or(0);
-            if let Some(i) = choice_row(
-                ui,
-                "Preferred audio track",
-                "Prefers this language when multiple tracks exist (non-DRC by default).",
-                &alabels,
-                aon,
-                &pal,
-            ) {
-                s.audio_lang = alangs[i].0.into();
-            }
-
+            ui.add_space(6.0);
+            let mut show_logo = !s.hide_logo;
             toggle_grid(
                 ui,
                 &pal,
                 &mut [
-                    (
-                        "Audio-only mode",
-                        "Streams audio only and shows cover art.",
-                        &mut s.audio_only,
-                    ),
-                    (
-                        "Volume boost (up to 200%)",
-                        "Raises maximum volume for quiet videos.",
-                        &mut s.volume_boost,
-                    ),
-                    (
-                        "Normalize loudness",
-                        "Balances quiet and loud parts automatically.",
-                        &mut s.normalize_audio,
-                    ),
-                    (
-                        "Autoplay",
-                        "Plays the next video when the current one ends.",
-                        &mut s.autoplay,
-                    ),
-                    (
-                        "Keep playing in corner",
-                        "Continues in miniplayer when navigating away.",
-                        &mut s.corner,
-                    ),
-                    (
-                        "Captions on by default",
-                        "Turns on subtitles whenever available.",
-                        &mut s.captions,
-                    ),
+                    ("Logo in the top bar", "", &mut show_logo),
+                    ("Channel pictures on videos", "", &mut s.card_faces),
+                    ("Rounded corners", "", &mut s.round_corners),
+                    ("Previews when hovering", "", &mut s.hover_previews),
+                    ("Less motion", "Turns off fades and slides", &mut s.less_motion),
+                ],
+            );
+            s.hide_logo = !show_logo;
+        });
+
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Side menu", "tab-guide", |ui| {
+            let topics = crate::pages::TOPICS.iter().map(|t| (t.name, t.name));
+            let mut on: Vec<(&str, &str, bool)> = crate::app::GUIDE
+                .into_iter()
+                .chain(topics)
+                .filter(|(id, _)| *id != "shorts" || !s.no_shorts)
+                .map(|(id, label)| (id, label, !s.guide_hide.iter().any(|h| h == id)))
+                .collect();
+            let cut = on.len() - crate::pages::TOPICS.len();
+            let (pages, topics) = on.split_at_mut(cut);
+            let grid = |ui: &mut Ui, part: &mut [(&str, &str, bool)]| {
+                let mut items: Vec<(&str, &str, &mut bool)> =
+                    part.iter_mut().map(|(_, l, v)| (*l, "", v)).collect();
+                toggle_grid(ui, &pal, &mut items);
+            };
+            grid(ui, pages);
+            let mut explore = !s.hide_explore;
+            toggle_row(ui, "Explore", "Topics such as music and gaming", &mut explore, &pal);
+            s.hide_explore = !explore;
+            if explore {
+                grid(ui, topics);
+            }
+            let hide: Vec<String> = on
+                .iter()
+                .filter(|(_, _, v)| !v)
+                .map(|(id, _, _)| id.to_string())
+                .collect();
+            if hide != s.guide_hide {
+                s.guide_hide = hide;
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ tab 2: Playback
+
+    fn tab_playback(&mut self, ui: &mut Ui, s: &mut Settings, speed_pick: &mut Option<f32>) {
+        let pal = self.pal;
+        panel_card(ui, &pal, "Video & audio", "tab-player", |ui| {
+            let sizes = [2160, 1440, 1080, 720, 480, 360];
+            let qlabels = ["4K", "1440p", "1080p", "720p", "480p", "360p"];
+            let on = sizes.iter().position(|q| *q == s.quality).unwrap_or(2);
+            if let Some(i) = dropdown_row(ui, "quality", "Default quality", "", &qlabels, on, &pal)
+            {
+                s.quality = sizes[i];
+            }
+
+            let slabels_owned: Vec<String> = crate::watch::SPEEDS
+                .iter()
+                .map(|v| format!("{v}x"))
+                .collect();
+            let slabels: Vec<&str> = slabels_owned.iter().map(|s| s.as_str()).collect();
+            let son = crate::watch::SPEEDS
+                .iter()
+                .position(|v| (v - s.speed).abs() < 0.01)
+                .unwrap_or(usize::MAX);
+            if let Some(i) = dropdown_row(ui, "speed", "Default speed", "", &slabels, son, &pal) {
+                *speed_pick = Some(crate::watch::SPEEDS[i]);
+            }
+
+            language_row(
+                ui,
+                "audio-lang",
+                "Audio language",
+                "For videos dubbed in several languages",
+                Some("Original"),
+                &mut s.audio_lang,
+                &pal,
+            );
+
+            ui.add_space(6.0);
+            toggle_grid(
+                ui,
+                &pal,
+                &mut [
+                    ("Autoplay", "", &mut s.autoplay),
+                    ("Mini-player when browsing", "", &mut s.corner),
+                    ("Audio only", "", &mut s.audio_only),
+                    ("Volume boost", "Up to 200%", &mut s.volume_boost),
+                    ("Normalize loudness", "", &mut s.normalize_audio),
                 ],
             );
         });
 
         ui.add_space(16.0);
-        panel_card(ui, &pal, "Subtitles & Video Screenshots", "tab-subs-shot", |ui| {
-            let clangs: [(&str, &str); 6] = [
-                ("en", "English"),
-                ("es", "Spanish"),
-                ("fr", "French"),
-                ("de", "German"),
-                ("ja", "Japanese"),
-                ("pt", "Portuguese"),
-            ];
-            let clabels: Vec<String> = clangs.iter().map(|(_, l)| (*l).to_string()).collect();
-            let con = clangs
-                .iter()
-                .position(|(c, _)| *c == s.caption_lang)
-                .unwrap_or(0);
-            if let Some(i) = choice_row(
+        panel_card(ui, &pal, "Subtitles", "tab-subs", |ui| {
+            toggle_grid(
                 ui,
-                "Preferred caption language",
-                "Chosen automatically when captions are turned on.",
-                &clabels,
-                con,
+                &pal,
+                &mut [
+                    ("Turn on by default", "", &mut s.captions),
+                    (
+                        "Fetch automatically",
+                        "Download missing subtitles in the background",
+                        &mut s.auto_subtitles,
+                    ),
+                ],
+            );
+            ui.add_space(4.0);
+            language_row(ui, "cap-lang", "Language", "", None, &mut s.caption_lang, &pal);
+            if let Some(i) = segmented_row(
+                ui,
+                "cap-lines",
+                "Lines",
+                "One line at a time is calmer to read",
+                &["One", "As written"],
+                usize::from(s.sub_style.as_written),
                 &pal,
             ) {
-                s.caption_lang = clangs[i].0.into();
+                s.sub_style.as_written = i == 1;
             }
-            let csizes = [30u32, 36, 40, 48, 56];
-            let cslabels: Vec<String> = ["Small", "Medium", "Normal", "Large", "Huge"]
-                .map(String::from)
-                .to_vec();
-            let cson = csizes
-                .iter()
-                .position(|sz| *sz == s.caption_size)
-                .unwrap_or(2);
-            if let Some(i) = choice_row(ui, "Caption size", "", &cslabels, cson, &pal) {
-                s.caption_size = csizes[i];
-            }
-            let cbgs = [0u8, 40, 75, 100];
-            let cbglabels: Vec<String> = ["None", "Light", "Medium", "Solid"]
-                .map(String::from)
-                .to_vec();
-            let cbgon = cbgs.iter().position(|o| *o == s.caption_bg).unwrap_or(2);
-            if let Some(i) = choice_row(ui, "Caption background", "", &cbglabels, cbgon, &pal) {
-                s.caption_bg = cbgs[i];
-            }
+        });
 
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Subtitle style", "tab-sub-style", |ui| {
+            use crate::substyle::{COLORS, EDGES, FONTS, POSITIONS};
+            sub_preview(ui, s, &pal);
             ui.add_space(8.0);
-            note(
-                ui,
-                "Video screenshots folder (press S while watching; leave blank for Pictures/HomeTube):",
-                &pal,
-            );
-            ui.add_space(6.0);
-            let w = ui.available_width();
-            let mut sdir = std::mem::take(&mut self.screenshot_dir_input);
-            text_field(
-                ui,
-                &mut sdir,
-                &crate::store::default_screenshot_dir(self.store.dir()).to_string_lossy(),
-                w.min(480.0),
-                &pal,
-            );
-            if sdir != s.screenshot_dir {
-                s.screenshot_dir = sdir.clone();
+            let mut cap_size = (s.caption_size as f32).clamp(24.0, 64.0);
+            let pct = (s.caption_size as f32 / 40.0 * 100.0).round() as i32;
+            let cap_size_text = format!("{pct}%");
+            if slider_row(ui, "cap-size", "Text size", "", &mut cap_size, 24.0, 64.0, 2.0, &cap_size_text, &pal) {
+                s.caption_size = cap_size.round() as u32;
             }
-            self.screenshot_dir_input = sdir;
-            ui.add_space(6.0);
-            toggle_row(
-                ui,
-                "Copy saved screenshot path to clipboard",
-                "Makes it quick to paste or locate after pressing S.",
-                &mut s.screenshot_copy,
-                &pal,
-            );
-        });
-    }
-
-    // ------------------------------------------------------------ tab 3: External Player
-
-    fn tab_external_player(&mut self, ui: &mut Ui, s: &mut Settings) {
-        let pal = self.pal;
-        panel_card(ui, &pal, "External Player", "tab-ext-player", |ui| {
-            let ep_presets = ["mpv", "vlc"];
-            let ep_labels = ["mpv", "vlc", "Custom"].map(String::from);
-            let ep_on = ep_presets
+            let mut cap_bg = (s.caption_bg as f32).clamp(0.0, 100.0);
+            let cap_bg_text = if s.caption_bg == 0 {
+                "Off".to_string()
+            } else {
+                format!("{}%", s.caption_bg)
+            };
+            if slider_row(ui, "cap-bg", "Background opacity", "", &mut cap_bg, 0.0, 100.0, 5.0, &cap_bg_text, &pal) {
+                s.caption_bg = cap_bg.round() as u8;
+            }
+            let boxed = s.caption_bg > 0;
+            let st = &mut s.sub_style;
+            let fonts: Vec<&str> = FONTS.iter().map(|f| f.0).collect();
+            if let Some(i) = dropdown_row(ui, "sub-font", "Font", "", &fonts, st.font.min(FONTS.len() - 1), &pal) {
+                st.font = i;
+            }
+            let colors: Vec<(&str, Option<Color32>)> = COLORS
                 .iter()
-                .position(|p| *p == s.ext_player)
-                .unwrap_or(2);
-            if let Some(i) = choice_row(
-                ui,
-                "Player preset",
-                "Used when you pick \"Open in external player\" on any video.",
-                &ep_labels,
-                ep_on,
-                &pal,
-            ) {
-                if i < ep_presets.len() {
-                    s.ext_player = ep_presets[i].into();
-                    self.ext_player_input = s.ext_player.clone();
+                .map(|c| (c.0, Some(Color32::from_rgb(c.1[0], c.1[1], c.1[2]))))
+                .collect();
+            let last = COLORS.len() - 1;
+            if let Some(i) = swatch_row(ui, "sub-color", "Text color", &colors, pal.text, st.color.min(last), &pal) {
+                st.color = i;
+            }
+            let mut opacity = st.text_opacity.clamp(25, 100) as f32;
+            let shown = format!("{}%", opacity as u8);
+            if slider_row(ui, "sub-opacity", "Text opacity", "", &mut opacity, 25.0, 100.0, 5.0, &shown, &pal) {
+                st.text_opacity = opacity.round() as u8;
+            }
+            if boxed {
+                if let Some(i) = swatch_row(ui, "sub-bg-color", "Background color", &colors, pal.text, st.bg_color.min(last), &pal) {
+                    st.bg_color = i;
                 }
+            } else if let Some(i) = segmented_row(ui, "sub-edge", "Edges", "", &EDGES, st.edge.min(EDGES.len() - 1), &pal) {
+                st.edge = i;
             }
-            let w = ui.available_width();
-            note(ui, "Player executable or command:", &pal);
-            ui.add_space(4.0);
-            let mut ep_cmd = std::mem::take(&mut self.ext_player_input);
-            text_field(
-                ui,
-                &mut ep_cmd,
-                "Player command (e.g. mpv or vlc)",
-                w.min(420.0),
-                &pal,
-            );
-            if ep_cmd != s.ext_player {
-                s.ext_player = ep_cmd.clone();
+            let pos: Vec<&str> = POSITIONS.iter().map(|p| p.0).collect();
+            if let Some(i) = segmented_row(ui, "sub-pos", "Position", "", &pos, st.position.min(POSITIONS.len() - 1), &pal) {
+                st.position = i;
             }
-            self.ext_player_input = ep_cmd;
-            ui.add_space(10.0);
-            note(ui, "Optional extra command-line arguments:", &pal);
-            ui.add_space(4.0);
-            let mut ep_args = std::mem::take(&mut self.ext_args_input);
-            text_field(
-                ui,
-                &mut ep_args,
-                "Extra arguments (e.g. --fs)",
-                w.min(520.0),
-                &pal,
-            );
-            if ep_args != s.ext_player_args {
-                s.ext_player_args = ep_args.clone();
+            toggle_row(ui, "Bold", "", &mut st.bold, &pal);
+            let plain = crate::substyle::SubStyle {
+                as_written: st.as_written,
+                ..Default::default()
+            };
+            // Only offered when there is something to undo.
+            if (*st != plain || s.caption_size != 40 || s.caption_bg != 75)
+                && action_row(
+                    ui,
+                    "Usual style",
+                    "White on a dark box",
+                    &[(Some(ICON_RESTART_ALT), "Reset", Tone::Soft)],
+                    &pal,
+                )[0]
+                    .clicked()
+            {
+                s.sub_style = plain;
+                s.caption_size = 40;
+                s.caption_bg = 75;
             }
-            self.ext_args_input = ep_args;
         });
     }
 
-    // ------------------------------------------------------------ tab 4: Profile Manager
+    // ------------------------------------------------------------ tab 4: Profiles
 
     fn tab_profiles(&mut self, ui: &mut Ui) {
         let pal = self.pal;
         if self.account_counts_cache.is_empty() {
             self.refresh_account_counts();
         }
-        panel_card(ui, &pal, "Profile Manager", "tab-accounts", |ui| {
+        panel_card(ui, &pal, "Profiles", "tab-accounts", |ui| {
             let avail = ui.available_width();
-            note(
+            if action_row(
                 ui,
-                "Create separate profiles for different moods or people. Each profile keeps its own subscriptions, watch history, playlists, Watch later, Liked videos, and preferences.",
+                "Separate people or moods",
+                "Each profile has its own subscriptions, history, playlists and settings",
+                &[(Some(ICON_PERSON_ADD.outlined()), "New profile", Tone::Strong)],
                 &pal,
-            );
-            ui.add_space(12.0);
-            let (tr, _) = ui.allocate_exact_size(vec2(avail, 44.0), Sense::hover());
-            if pill(
-                ui,
-                tr.min,
-                Some(ICON_PERSON_ADD.outlined()),
-                "New profile",
-                Tone::Strong,
-                &pal,
-            )
-            .clicked()
+            )[0]
+                .clicked()
             {
                 self.dialog_text.clear();
                 self.dialog_bio.clear();
                 self.dialog_tint = self.store.accounts.len() % crate::profile::TINTS.len();
                 self.dialog = Some(Dialog::NewAccount);
             }
-            ui.add_space(12.0);
+            ui.add_space(8.0);
 
             let accounts = self.store.accounts.clone();
             let active_id = self.store.active_account_id.clone();
@@ -863,7 +1013,6 @@ impl App {
                     egui::StrokeKind::Inside,
                 );
 
-                // Profile avatar / letter circle
                 self.draw_account_face(
                     ui,
                     &acct.id,
@@ -882,7 +1031,10 @@ impl App {
                 )
                 .x;
                 if is_active {
-                    let badge = Rect::from_min_size(pos2(tx + name_w + 10.0, r.top() + 15.0), vec2(54.0, 20.0));
+                    let badge = Rect::from_min_size(
+                        pos2(tx + name_w + 10.0, r.top() + 15.0),
+                        vec2(54.0, 20.0),
+                    );
                     ui.painter().rect_filled(badge, round(10.0), pal.strong);
                     ui.painter().text(
                         badge.center(),
@@ -910,7 +1062,6 @@ impl App {
                     spec(regular(13.0), pal.sub, (avail - 104.0).max(140.0), 1, 18.0),
                 );
 
-                // Action pills along the bottom of the profile card
                 let by = r.top() + 66.0;
                 let mut bx = tx;
                 if !is_active {
@@ -931,7 +1082,7 @@ impl App {
                     ui,
                     pos2(bx, by),
                     Some(ICON_EDIT.outlined()),
-                    "Customize",
+                    "Edit",
                     Tone::Soft,
                     &pal,
                 );
@@ -1009,222 +1160,131 @@ impl App {
         });
 
         ui.add_space(16.0);
-        panel_card(
-            ui,
-            &pal,
-            "Channel Groups (inside active profile)",
-            "tab-sub-groups",
-            |ui| {
-                note(
+        panel_card(ui, &pal, "Channel groups", "tab-sub-groups", |ui| {
+            if action_row(
+                ui,
+                "Sort your subscriptions",
+                "Groups show as filters on the Subscriptions page",
+                &[(Some(ICON_ADD), "New group", Tone::Soft)],
+                &pal,
+            )[0]
+                .clicked()
+            {
+                self.dialog_text.clear();
+                self.dialog = Some(Dialog::NewProfile);
+            }
+            let profiles = self.store.data.profiles.clone();
+            for p in &profiles {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+                let [a, g, bl] = crate::profile::TINTS[p.color_idx % crate::profile::TINTS.len()];
+                let dot = pos2(r.left() + 12.0, r.center().y);
+                if hit(
                     ui,
-                    "Optional channel groups to filter the Subscriptions page within the current profile.",
-                    &pal,
-                );
-                ui.add_space(8.0);
-                let profiles = self.store.data.profiles.clone();
-                for p in &profiles {
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
-                    let [a, g, bl] =
-                        crate::profile::TINTS[p.color_idx % crate::profile::TINTS.len()];
-                    let dot = pos2(r.left() + 12.0, r.center().y);
-                    if hit(
-                        ui,
-                        Rect::from_center_size(dot, Vec2::splat(24.0)),
-                        ("pcol", &p.id),
-                    )
-                    .on_hover_text("Change color")
-                    .clicked()
-                    {
-                        self.store
-                            .recolor_profile(&p.id, (p.color_idx + 1) % crate::profile::TINTS.len());
-                    }
-                    ui.painter()
-                        .circle_filled(dot, 8.0, Color32::from_rgb(a, g, bl));
-                    text(
-                        ui.painter(),
-                        pos2(r.left() + 30.0, r.top() + 11.0),
-                        &format!("{} ({} channels)", p.name, p.channels.len()),
-                        spec(medium(14.0), pal.text, r.width() - 200.0, 1, 20.0),
-                    );
-                    let dw = pill_width(ui, false, "Delete");
-                    let rw = pill_width(ui, false, "Rename");
-                    if pill(
-                        ui,
-                        pos2(r.right() - dw - rw - 8.0, r.top() + 3.0),
-                        None,
-                        "Rename",
-                        Tone::Plain,
-                        &pal,
-                    )
-                    .clicked()
-                    {
-                        self.dialog_text = p.name.clone();
-                        self.dialog = Some(Dialog::RenameProfile(p.id.clone()));
-                    }
-                    if pill(
-                        ui,
-                        pos2(r.right() - dw, r.top() + 3.0),
-                        None,
-                        "Delete",
-                        Tone::Plain,
-                        &pal,
-                    )
-                    .clicked()
-                    {
-                        self.store.delete_profile(&p.id);
-                        self.sub_feed = crate::api::Load::Idle;
-                    }
+                    Rect::from_center_size(dot, Vec2::splat(24.0)),
+                    ("pcol", &p.id),
+                )
+                .on_hover_text("Change color")
+                .clicked()
+                {
+                    self.store
+                        .recolor_profile(&p.id, (p.color_idx + 1) % crate::profile::TINTS.len());
                 }
-                let (pr, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(dot, 8.0, Color32::from_rgb(a, g, bl));
+                text(
+                    ui.painter(),
+                    pos2(r.left() + 30.0, r.top() + 11.0),
+                    &format!("{} · {}", p.name, crate::util::count(p.channels.len(), "channel")),
+                    spec(medium(14.0), pal.text, r.width() - 200.0, 1, 20.0),
+                );
+                let dw = pill_width(ui, false, "Delete");
+                let rw = pill_width(ui, false, "Rename");
                 if pill(
                     ui,
-                    pr.min + vec2(0.0, 4.0),
-                    Some(ICON_ADD),
-                    "New channel group",
-                    Tone::Soft,
+                    pos2(r.right() - dw - rw - 8.0, r.top() + 3.0),
+                    None,
+                    "Rename",
+                    Tone::Plain,
                     &pal,
                 )
                 .clicked()
                 {
-                    self.dialog_text.clear();
-                    self.dialog = Some(Dialog::NewProfile);
+                    self.dialog_text = p.name.clone();
+                    self.dialog = Some(Dialog::RenameProfile(p.id.clone()));
                 }
-            },
-        );
+                if pill(
+                    ui,
+                    pos2(r.right() - dw, r.top() + 3.0),
+                    None,
+                    "Delete",
+                    Tone::Plain,
+                    &pal,
+                )
+                .clicked()
+                {
+                    self.dialog = Some(Dialog::DeleteGroup(p.id.clone()));
+                }
+            }
+        });
     }
 
-    // ------------------------------------------------------------ tab 5: Distraction Free
+    // ------------------------------------------------------------ tab 5: Focus
 
-    fn tab_distraction_free(&mut self, ui: &mut Ui, s: &mut Settings) {
+    fn tab_focus(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Distraction Free", "tab-df", |ui| {
+        panel_card(ui, &pal, "Hide", "tab-df", |ui| {
             toggle_grid(
                 ui,
                 &pal,
                 &mut [
-                    (
-                        "Hide related videos",
-                        "Hides recommended sidebar on the watch page.",
-                        &mut s.hide_related,
-                    ),
-                    (
-                        "Hide comments",
-                        "Removes the comments section under videos.",
-                        &mut s.hide_comments,
-                    ),
-                    (
-                        "Hide live chat",
-                        "Hides the live chat panel on live streams.",
-                        &mut s.hide_chat,
-                    ),
-                    (
-                        "Hide view counts",
-                        "Hides view numbers across cards and watch pages.",
-                        &mut s.hide_views,
-                    ),
-                    (
-                        "Hide like counts",
-                        "Keeps the Like button without showing the count.",
-                        &mut s.hide_likes,
-                    ),
-                    (
-                        "Hide subscriber counts",
-                        "Hides subscriber numbers under channel names.",
-                        &mut s.hide_subs,
-                    ),
-                    (
-                        "Hide Explore in sidebar",
-                        "Removes the Explore topics section from the guide.",
-                        &mut s.hide_explore,
-                    ),
+                    ("Related videos", "", &mut s.hide_related),
+                    ("Comments", "", &mut s.hide_comments),
+                    ("Live chat", "", &mut s.hide_chat),
+                    ("View counts", "", &mut s.hide_views),
+                    ("Like counts", "", &mut s.hide_likes),
+                    ("Subscriber counts", "", &mut s.hide_subs),
                 ],
             );
         });
 
         ui.add_space(16.0);
-        panel_card(ui, &pal, "Content Filters", "tab-filters", |ui| {
-            note(
+        self.limits_cards(ui, s);
+
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Filters", "tab-filters", |ui| {
+            let mut words = std::mem::take(&mut self.keyword_input);
+            let r = field_row(
                 ui,
-                "Hide videos from specific channels or matching words in the title across Home, Search, and Related.",
+                "Blocked words",
+                "Videos with these in the title are hidden. Enter adds one.",
+                "Add a word",
+                &mut words,
                 &pal,
             );
-            ui.add_space(10.0);
-            let fw = ui.available_width();
-            let aw = pill_width(ui, false, "Add");
-            let mut kw_in = std::mem::take(&mut self.keyword_input);
-            let kf = text_field(
-                ui,
-                &mut kw_in,
-                "Add a title keyword to block…",
-                (fw - aw - 16.0).max(160.0),
-                &pal,
-            );
-            let kat = kf.rect.right_center();
-            self.keyword_input = kw_in;
-            let kenter = kf.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if pill(
-                ui,
-                pos2(kat.x + 24.0, kat.y - 18.0),
-                None,
-                "Add",
-                Tone::Soft,
-                &pal,
-            )
-            .clicked()
-                || kenter
-            {
-                let kw = std::mem::take(&mut self.keyword_input);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if enter && !words.trim().is_empty() {
+                let kw = words.trim().to_string();
                 if self.store.add_blocked_keyword(&kw) {
-                    self.toast(&format!("Filtering titles containing \"{kw}\""));
+                    self.toast(&format!("Hiding titles with \"{kw}\""));
                 }
+                words.clear();
+                // Ready for the next word.
+                r.request_focus();
             }
+            self.keyword_input = words;
             let kws = self.store.data.blocked_keywords.clone();
             if !kws.is_empty() {
-                ui.add_space(10.0);
-                let labels: Vec<String> = kws.iter().map(|k| format!("{k}  ×")).collect();
-                let (press, h) = ui
-                    .push_id("blocked-kws", |ui| {
-                        chips(
-                            ui,
-                            ui.cursor().min,
-                            ui.available_width(),
-                            &labels,
-                            usize::MAX,
-                            &pal,
-                        )
-                    })
-                    .inner;
-                ui.add_space(h + 8.0);
-                if let Some(i) = press {
+                ui.add_space(6.0);
+                if let Some(i) = tags(ui, &kws, "Allow again", &pal) {
                     self.store.remove_blocked_keyword(&kws[i]);
                 }
             }
             let blocked_chs = self.store.data.blocked_channels.clone();
             if !blocked_chs.is_empty() {
                 ui.add_space(8.0);
-                note(ui, "Hidden channels:", &pal);
+                sub_heading(ui, "Hidden channels", &pal);
                 for ch in &blocked_chs {
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-                    text(
-                        ui.painter(),
-                        r.min + vec2(0.0, 9.0),
-                        &ch.name,
-                        spec(regular(14.0), pal.text, r.width() - 100.0, 1, 20.0),
-                    );
-                    let uw = pill_width(ui, false, "Unhide");
-                    if pill(
-                        ui,
-                        pos2(r.right() - uw, r.top() + 1.0),
-                        None,
-                        "Unhide",
-                        Tone::Plain,
-                        &pal,
-                    )
-                    .clicked()
-                    {
+                    if action_row(ui, &ch.name, "", &[(None, "Unhide", Tone::Soft)], &pal)[0].clicked() {
                         self.store.unblock_channel(&ch.id);
                     }
                 }
@@ -1232,231 +1292,152 @@ impl App {
         });
     }
 
-    // ------------------------------------------------------------ tab 6: Privacy & Data
+    // ------------------------------------------------------------ tab 6: Privacy
 
-    fn tab_privacy_data(&mut self, ui: &mut Ui, s: &mut Settings) {
+    fn tab_privacy(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Privacy & Data", "tab-data", |ui| {
-            note(
-                ui,
-                "All subscriptions, history, playlists, and preferences for the active profile are kept locally in SQLite on this computer.",
-                &pal,
-            );
-            ui.add_space(8.0);
+        panel_card(ui, &pal, "Privacy", "tab-privacy", |ui| {
             toggle_row(
                 ui,
-                "Keep watch history",
-                "Also remembers where you stopped in each video.",
+                "Stream through your server",
+                "Keep video streams off YouTube directly",
+                &mut s.through_server,
+                &pal,
+            );
+            toggle_row(
+                ui,
+                "Never contact YouTube directly",
+                "Turns off yt-dlp fallbacks for livestreams and subtitles",
+                &mut s.strict_server_only,
+                &pal,
+            );
+            toggle_row(
+                ui,
+                "Save watch and search history",
+                "",
                 &mut s.keep_history,
                 &pal,
             );
-            ui.add_space(8.0);
-            let busy_imp = self.import_job.is_some();
-            let (r1, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-            let mut ix = r1.left();
-            let b_imp = pill(
+            toggle_row(
                 ui,
-                pos2(ix, r1.top()),
-                Some(ICON_UPLOAD_FILE.outlined()),
-                if busy_imp {
-                    "Working…"
-                } else {
-                    "Import subscriptions"
-                },
-                Tone::Strong,
+                "Search suggestions",
+                "Show suggestions while typing",
+                &mut s.search_suggestions,
                 &pal,
             );
-            if b_imp.clicked() && !busy_imp {
+        });
+
+        ui.add_space(16.0);
+        self.password_card(ui, s);
+
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Your data", "tab-data", |ui| {
+            let busy = self.import_job.is_some();
+            let subs = self.store.data.subs.len();
+            let lists = self.store.data.lists.len();
+            let mut job: Option<Save> = None;
+
+            let b = action_row(
+                ui,
+                "Subscriptions",
+                &if busy {
+                    "Working…".to_string()
+                } else {
+                    crate::util::count(subs, "channel")
+                },
+                &[
+                    (Some(ICON_UPLOAD_FILE.outlined()), "Import", Tone::Soft),
+                    (Some(ICON_DOWNLOAD), "Export", Tone::Soft),
+                ],
+                &pal,
+            );
+            if b[0].clicked() && !busy {
                 self.import_job = Some(Fetch::run(ui.ctx(), crate::import::pick_import_subs));
             }
-            ix = b_imp.rect.right() + 8.0;
-            let b_opml = pill(
-                ui,
-                pos2(ix, r1.top()),
-                Some(ICON_DOWNLOAD),
-                "Export OPML",
-                Tone::Soft,
-                &pal,
-            );
-            if b_opml.clicked() && !busy_imp {
-                let xml = crate::import::export_opml(&self.store.data.subs);
-                self.import_job = Some(Fetch::run(ui.ctx(), move || {
-                    crate::import::pick_save_text(
+            dropdown(&b[1], 260.0, &pal, |ui| {
+                if menu_item(ui, None, "For other apps (OPML)", &pal) {
+                    job = Some((
                         "Export subscriptions (OPML)",
                         "hometube-subscriptions.opml",
                         "OPML",
                         "opml",
-                        xml,
+                        Ok(crate::import::export_opml(&self.store.data.subs)),
                         "Subscriptions exported as OPML",
-                    )
-                }));
-            }
-            ix = b_opml.rect.right() + 8.0;
-            if pill(
-                ui,
-                pos2(ix, r1.top()),
-                Some(ICON_DOWNLOAD),
-                "Export subs JSON",
-                Tone::Soft,
-                &pal,
-            )
-            .clicked()
-                && !busy_imp
-            {
-                if let Ok(json) = crate::import::export_subs_json(&self.store.data.subs) {
-                    self.import_job = Some(Fetch::run(ui.ctx(), move || {
-                        crate::import::pick_save_text(
-                            "Export subscriptions (JSON)",
-                            "hometube-subscriptions.json",
-                            "JSON",
-                            "json",
-                            json,
-                            "Subscriptions exported as JSON",
-                        )
-                    }));
+                    ));
                 }
-            }
-
-            let (r2, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
-            let mut bx = r2.left();
-            let b_pl = pill(
+                if menu_item(ui, None, "For HomeTube (JSON)", &pal) {
+                    job = Some((
+                        "Export subscriptions (JSON)",
+                        "hometube-subscriptions.json",
+                        "JSON",
+                        "json",
+                        crate::import::export_subs_json(&self.store.data.subs),
+                        "Subscriptions exported as JSON",
+                    ));
+                }
+            });
+            if action_row(
                 ui,
-                pos2(bx, r2.top() + 4.0),
-                Some(ICON_PLAYLIST_PLAY),
-                "Export playlists",
-                Tone::Soft,
+                "Playlists",
+                &crate::util::count(lists, "playlist"),
+                &[(Some(ICON_DOWNLOAD), "Export", Tone::Soft)],
+                &pal,
+            )[0]
+                .clicked()
+            {
+                job = Some((
+                    "Export playlists (JSON)",
+                    "hometube-playlists.json",
+                    "JSON",
+                    "json",
+                    crate::import::export_playlists_json(&self.store.data.lists),
+                    "Playlists exported",
+                ));
+            }
+            let b = action_row(
+                ui,
+                "Backup",
+                "Everything in this profile, in one file",
+                &[
+                    (Some(ICON_RESTORE), "Restore", Tone::Soft),
+                    (Some(ICON_SAVE.outlined()), "Back up", Tone::Soft),
+                ],
                 &pal,
             );
-            if b_pl.clicked() && !busy_imp {
-                if let Ok(json) = crate::import::export_playlists_json(&self.store.data.lists) {
-                    self.import_job = Some(Fetch::run(ui.ctx(), move || {
-                        crate::import::pick_save_text(
-                            "Export playlists (JSON)",
-                            "hometube-playlists.json",
-                            "JSON",
-                            "json",
-                            json,
-                            "Playlists exported",
-                        )
-                    }));
-                }
-            }
-            bx = b_pl.rect.right() + 8.0;
-            let b_bak = pill(
-                ui,
-                pos2(bx, r2.top() + 4.0),
-                Some(ICON_SAVE.outlined()),
-                "Backup profile",
-                Tone::Soft,
-                &pal,
-            );
-            if b_bak.clicked() && !busy_imp {
-                if let Ok(json) = crate::import::export_backup_json(&self.store.data) {
-                    self.import_job = Some(Fetch::run(ui.ctx(), move || {
-                        crate::import::pick_save_text(
-                            "Backup HomeTube profile",
-                            "hometube-backup.json",
-                            "JSON",
-                            "json",
-                            json,
-                            "Profile backup saved",
-                        )
-                    }));
-                }
-            }
-            bx = b_bak.rect.right() + 8.0;
-            if pill(
-                ui,
-                pos2(bx, r2.top() + 4.0),
-                Some(ICON_RESTORE),
-                "Restore backup",
-                Tone::Soft,
-                &pal,
-            )
-            .clicked()
-                && !busy_imp
-            {
+            if b[0].clicked() && !busy {
                 self.import_job = Some(Fetch::run(ui.ctx(), crate::import::pick_restore_backup));
             }
-
-            ui.add_space(8.0);
-            let (r3, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-            if pill(
+            if b[1].clicked() {
+                job = Some((
+                    "Backup HomeTube profile",
+                    "hometube-backup.json",
+                    "JSON",
+                    "json",
+                    crate::import::export_backup_json(&self.store.data),
+                    "Profile backup saved",
+                ));
+            }
+            if action_row(
                 ui,
-                r3.min,
-                Some(ICON_DELETE.outlined()),
-                "Clear watch history",
-                Tone::Soft,
+                "Watch and search history",
+                "Kept only on this computer",
+                &[(Some(ICON_DELETE.outlined()), "Clear", Tone::Danger)],
                 &pal,
-            )
-            .clicked()
+            )[0]
+                .clicked()
             {
                 self.dialog = Some(Dialog::ClearHistory);
             }
-        });
-    }
 
-    // ------------------------------------------------------------ tab 7: Proxy & Network
-
-    fn tab_proxy_network(&mut self, ui: &mut Ui, s: &mut Settings) {
-        let pal = self.pal;
-        panel_card(ui, &pal, "Proxy & Network", "tab-proxy", |ui| {
-            note(
-                ui,
-                "Optional HTTP, SOCKS5, or Tor proxy (for example: socks5h://127.0.0.1:9050). Applied to API requests and direct streams.",
-                &pal,
-            );
-            ui.add_space(10.0);
-            let w = ui.available_width();
-            let pw = pill_width(ui, false, "Apply");
-            let mut p_in = std::mem::take(&mut self.proxy_input);
-            let pf = text_field(
-                ui,
-                &mut p_in,
-                "No proxy (direct)",
-                (w - pw - 16.0).max(160.0),
-                &pal,
-            );
-            let pat = pf.rect.right_center();
-            self.proxy_input = p_in;
-            let penter = pf.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if pill(
-                ui,
-                pos2(pat.x + 24.0, pat.y - 18.0),
-                None,
-                "Apply",
-                Tone::Strong,
-                &pal,
-            )
-            .clicked()
-                || penter
-            {
-                let trimmed = self.proxy_input.trim().to_string();
-                match crate::api::validate_proxy(&trimmed) {
-                    Ok(_) => {
-                        s.proxy = trimmed;
-                        self.toast(if s.proxy.is_empty() {
-                            "Proxy cleared"
-                        } else {
-                            "Proxy saved"
-                        });
+            if let Some((title, file, kind, ext, content, done)) = job.filter(|_| !busy) {
+                match content {
+                    Ok(content) => {
+                        self.import_job = Some(Fetch::run(ui.ctx(), move || {
+                            crate::import::pick_save_text(title, file, kind, ext, content, done)
+                        }));
                     }
                     Err(e) => self.toast(&e),
                 }
-            }
-            ui.add_space(16.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-            if pill(
-                ui,
-                r.min,
-                Some(ICON_DNS.outlined()),
-                "Manage primary & backup Invidious servers",
-                Tone::Soft,
-                &pal,
-            )
-            .clicked()
-            {
-                self.acts.push(Act::Go(Route::Server));
             }
         });
     }
@@ -1465,12 +1446,11 @@ impl App {
 
     fn tab_sponsor_dearrow(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "DeArrow (Cleaner Titles & Thumbnails)", "tab-dearrow", |ui| {
-            let w = ui.available_width();
+        panel_card(ui, &pal, "DeArrow", "tab-dearrow", |ui| {
             toggle_row(
                 ui,
-                "Enable DeArrow",
-                "Replaces clickbait titles and thumbnails using private 4-character hash lookups.",
+                "Use DeArrow",
+                "Cleaner titles and thumbnails",
                 &mut s.dearrow,
                 &pal,
             );
@@ -1479,138 +1459,80 @@ impl App {
                     ui,
                     &pal,
                     &mut [
+                        ("Clean titles", "", &mut s.dearrow_titles),
+                        ("Title Case", "", &mut s.dearrow_title_case),
                         (
-                            "Replace video titles",
-                            "Shows crowdsourced non-clickbait titles with a toggle for the original.",
-                            &mut s.dearrow_titles,
-                        ),
-                        (
-                            "Format titles in Title Case",
-                            "Also cleans up ALL-CAPS clickbait titles automatically.",
-                            &mut s.dearrow_title_case,
-                        ),
-                        (
-                            "Replace thumbnails",
-                            "Uses community-chosen or unedited video frames instead of clickbait art.",
+                            "Clean thumbnails",
+                            "Sends video IDs to the thumbnail service",
                             &mut s.dearrow_thumbs,
                         ),
                     ],
                 );
-                ui.add_space(8.0);
-                note(ui, "DeArrow server:", &pal);
-                ui.add_space(4.0);
-                let mut da_srv = std::mem::take(&mut self.dearrow_server_input);
-                text_field(
+            }
+            if s.dearrow {
+                let (checked, improved) = self.dearrow.stats();
+                let status = self.dearrow_test_msg.clone().unwrap_or_else(|| {
+                    format!("{checked} titles checked, {improved} improved since the start")
+                });
+                let testing = self.dearrow_test.is_some();
+                let b = action_row(
                     ui,
-                    &mut da_srv,
-                    "https://sponsor.ajay.app (DeArrow)",
-                    w.min(460.0),
+                    "Connection",
+                    &status,
+                    &[
+                        (Some(ICON_REFRESH), "Clear cache", Tone::Soft),
+                        (
+                            Some(ICON_CHECK_CIRCLE.outlined()),
+                            if testing { "Testing…" } else { "Test" },
+                            Tone::Soft,
+                        ),
+                    ],
                     &pal,
                 );
-                if da_srv.trim() != s.dearrow_server && !da_srv.trim().is_empty() {
-                    s.dearrow_server = da_srv.trim().into();
+                if b[0].clicked() {
+                    self.dearrow.clear();
+                    self.dearrow_test_msg = None;
+                    self.toast("DeArrow cache cleared");
                 }
-                self.dearrow_server_input = da_srv;
-            }
-            ui.add_space(10.0);
-            let (checked, improved) = self.dearrow.stats();
-            let status_txt = if let Some(msg) = &self.dearrow_test_msg {
-                msg.clone()
-            } else if s.dearrow {
-                format!("Session stats: {checked} videos checked, {improved} improved.")
-            } else {
-                "Turn on Enable DeArrow above, then refresh (Ctrl + R) to see cleaner titles and thumbnails.".into()
-            };
-            note(ui, &status_txt, &pal);
-            ui.add_space(8.0);
-            let (br, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-            let testing = self.dearrow_test.is_some();
-            let bt = pill(
-                ui,
-                br.min,
-                Some(ICON_CHECK_CIRCLE.outlined()),
-                if testing { "Testing…" } else { "Test DeArrow connection" },
-                Tone::Soft,
-                &pal,
-            );
-            if bt.clicked() && !testing {
-                let api = self.api.clone();
-                let srv = s.dearrow_server.clone();
-                self.dearrow_test = Some(Fetch::run(ui.ctx(), move || {
-                    crate::dearrow::test_connection(&api, &srv)
-                }));
-            }
-            if pill(
-                ui,
-                pos2(bt.rect.right() + 8.0, br.top()),
-                Some(ICON_REFRESH),
-                "Clear DeArrow cache",
-                Tone::Plain,
-                &pal,
-            )
-            .clicked()
-            {
-                self.dearrow.clear();
-                self.dearrow_test_msg = None;
-                self.toast("DeArrow cache cleared");
+                if b[1].clicked() && !testing {
+                    let api = self.api.clone();
+                    let srv = s.dearrow_server.clone();
+                    self.dearrow_test = Some(Fetch::run(ui.ctx(), move || {
+                        crate::dearrow::test_connection(&api, &srv)
+                    }));
+                }
             }
         });
 
         ui.add_space(16.0);
         panel_card(ui, &pal, "SponsorBlock", "tab-sb", |ui| {
-            let w = ui.available_width();
             toggle_row(
                 ui,
-                "Skip and mute marked segments",
-                "Supports skip, mute, highlight jump, full-video labels, and community chapters.",
+                "Skip marked segments",
+                "",
                 &mut s.sponsor_block,
                 &pal,
             );
             if s.sponsor_block {
+                toggle_row(
+                    ui,
+                    "Quiet skips",
+                    "Skip without showing a message",
+                    &mut s.sponsor_quiet,
+                    &pal,
+                );
+                ui.add_space(4.0);
                 for (i, mark) in MARKS.iter().enumerate() {
                     if let Some(m) = kind_row(ui, i, s.sponsor_mode(i), &pal) {
                         s.sponsor.insert(mark.key.into(), m);
                     }
                 }
-                ui.add_space(10.0);
-                note(ui, "SponsorBlock server:", &pal);
-                ui.add_space(4.0);
-                let mut sb_srv = std::mem::take(&mut self.sponsor_server_input);
-                text_field(
-                    ui,
-                    &mut sb_srv,
-                    crate::sponsor::SERVER,
-                    w.min(460.0),
-                    &pal,
-                );
-                if sb_srv.trim() != s.sponsor_server && !sb_srv.trim().is_empty() {
-                    s.sponsor_server = sb_srv.trim().into();
-                }
-                self.sponsor_server_input = sb_srv;
                 let allow = self.store.data.sponsor_allowlist.clone();
                 if !allow.is_empty() {
-                    ui.add_space(10.0);
-                    note(ui, "Allowlisted channels (SponsorBlock paused):", &pal);
+                    ui.add_space(12.0);
+                    sub_heading(ui, "Channels you never skip on", &pal);
                     for ch in &allow {
-                        let (r, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-                        text(
-                            ui.painter(),
-                            r.min + vec2(0.0, 9.0),
-                            &ch.name,
-                            spec(regular(14.0), pal.text, r.width() - 100.0, 1, 20.0),
-                        );
-                        let rw = pill_width(ui, false, "Remove");
-                        if pill(
-                            ui,
-                            pos2(r.right() - rw, r.top() + 1.0),
-                            None,
-                            "Remove",
-                            Tone::Plain,
-                            &pal,
-                        )
-                        .clicked()
-                        {
+                        if action_row(ui, &ch.name, "", &[(None, "Remove", Tone::Soft)], &pal)[0].clicked() {
                             self.store.toggle_sponsor_allow(&ch.id, &ch.name);
                         }
                     }
@@ -1618,208 +1540,301 @@ impl App {
                 ui.add_space(8.0);
                 note(
                     ui,
-                    "Made by the SponsorBlock community (sponsor.ajay.app), shared under CC BY-NC-SA 4.0.",
+                    "Powered by the SponsorBlock community (sponsor.ajay.app), CC BY-NC-SA 4.0.",
                     &pal,
                 );
             }
         });
     }
-}
 
-// ------------------------------------------------------------ local UI helpers
+    // ------------------------------------------------------------ tab 10: Shortcuts
 
-pub fn panel_card(
-    ui: &mut Ui,
-    pal: &Pal,
-    title: &str,
-    salt: &str,
-    body: impl FnOnce(&mut Ui),
-) {
-    ui.push_id(salt, |ui| {
-        let stroke = if pal.dark {
-            Stroke::NONE
-        } else {
-            Stroke::new(1.0, pal.line)
-        };
-        egui::Frame::new()
-            .fill(pal.card)
-            .stroke(stroke)
-            .corner_radius(16)
-            .inner_margin(24)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let (hr, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-                text(
-                    ui.painter(),
-                    hr.min,
-                    title,
-                    spec(bold(18.0), pal.text, hr.width(), 1, 24.0),
-                );
-                ui.painter().hline(
-                    hr.x_range(),
-                    hr.bottom() - 2.0,
-                    Stroke::new(1.0, pal.line),
-                );
-                ui.add_space(12.0);
-                body(ui);
+    fn tab_shortcuts(&mut self, ui: &mut Ui, s: &mut Settings) {
+        use crate::keys::{self, Do};
+        let pal = self.pal;
+        panel_card(ui, &pal, "Steps", "sc-steps", |ui| {
+            let mut pick = |label: &str, about: &str, unit: &str, steps: &[u32], value: &mut u32| {
+                let at = steps.iter().rposition(|n| n <= value).unwrap_or(0);
+                let mut x = at as f32;
+                let last = (steps.len() - 1) as f32;
+                let shown = format!("{value}{unit}");
+                if slider_row(ui, label, label, about, &mut x, 0.0, last, 1.0, &shown, &pal) {
+                    *value = steps[(x.round() as usize).min(steps.len() - 1)];
+                }
+            };
+            const JUMPS: [u32; 14] = [1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 45, 60, 90, 120];
+            pick("Small jump", "How far the arrow keys go", " s", &JUMPS, &mut s.seek_small);
+            pick("Big jump", "How far J, L and media keys go", " s", &JUMPS, &mut s.seek_big);
+            pick("Volume steps", "", "%", &[1, 2, 5, 10, 15, 20, 25], &mut s.volume_step);
+        });
+        ui.add_space(16.0);
+        let mut touched = false;
+        for (g, group) in keys::GROUPS.into_iter().enumerate() {
+            panel_card(ui, &pal, group, group, |ui| {
+                if g == 0 {
+                    note(ui, "Click a key to change it. Right-click takes it away.", &pal);
+                    ui.add_space(6.0);
+                }
+                for d in keys::ALL.iter().filter(|d| d.group == group) {
+                    let label = match d.does {
+                        Do::BackSmall => format!("Back {} s", s.seek_small),
+                        Do::ForwardSmall => format!("Forward {} s", s.seek_small),
+                        Do::BackBig => format!("Back {} s", s.seek_big),
+                        Do::ForwardBig => format!("Forward {} s", s.seek_big),
+                        Do::Lock if !self.store.has_password() => {
+                            "Lock HomeTube (needs a password)".into()
+                        }
+                        _ => d.label.to_string(),
+                    };
+                    // Both jumps may be the same length; the rows still need names of their own.
+                    let press = ui
+                        .push_id(d.id, |ui| {
+                            let waiting = self
+                                .recording
+                                .as_ref()
+                                .filter(|(id, _)| *id == d.id)
+                                .map(|(_, old)| old.as_deref());
+                            let changed = s.keys.contains_key(d.id);
+                            keys_row(ui, &label, &keys::of(&s.keys, d), waiting, changed, &pal)
+                        })
+                        .inner;
+                    match press {
+                        Some(KeyPress::Change(old)) => self.recording = Some((d.id, Some(old))),
+                        Some(KeyPress::Add) => self.recording = Some((d.id, None)),
+                        Some(KeyPress::Remove(k)) => keys::take_away(&mut s.keys, d.id, &k),
+                        Some(KeyPress::Reset) => {
+                            // Another thing may have been given these keys meanwhile.
+                            s.keys.insert(d.id.into(), Vec::new());
+                            for k in d.usual {
+                                keys::assign(&mut s.keys, d.id, None, k);
+                            }
+                        }
+                        None => continue,
+                    }
+                    touched = true;
+                }
             });
-    });
-}
-
-fn sub_heading(ui: &mut Ui, title: &str, pal: &Pal) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-    text(
-        ui.painter(),
-        r.min + vec2(0.0, 2.0),
-        title,
-        spec(medium(15.0), pal.text, r.width(), 1, 22.0),
-    );
-}
-
-fn draw_switch(
-    ui: &Ui,
-    pos: egui::Pos2,
-    on: bool,
-    pal: &Pal,
-    id: impl std::hash::Hash + std::fmt::Debug,
-) -> bool {
-    let r = Rect::from_min_size(pos, vec2(40.0, 22.0));
-    switch(ui, r, on, ui.scope_id().with(("sw", id)), pal).clicked()
-}
-
-fn inline_switch(ui: &Ui, pos: egui::Pos2, label: &str, value: &mut bool, pal: &Pal) {
-    if draw_switch(ui, pos, *value, pal, label) {
-        *value = !*value;
-    }
-    text(
-        ui.painter(),
-        pos + vec2(50.0, 1.0),
-        label,
-        spec(regular(14.0), pal.sub, 240.0, 1, 20.0),
-    );
-}
-
-pub fn toggle_row(ui: &mut Ui, label: &str, about: &str, value: &mut bool, pal: &Pal) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-    let tw = (r.width() - 60.0).max(100.0);
-    text(
-        ui.painter(),
-        pos2(r.left(), r.top() + 7.0),
-        label,
-        spec(medium(14.5), pal.text, tw, 1, 20.0),
-    );
-    text(
-        ui.painter(),
-        pos2(r.left(), r.top() + 29.0),
-        about,
-        spec(regular(12.5), pal.sub, tw, 1, 18.0),
-    );
-    let sw = pos2(r.right() - 40.0, r.center().y - 11.0);
-    if draw_switch(ui, sw, *value, pal, label) {
-        *value = !*value;
-    }
-}
-
-/// Responsive 2-column toggle grid on wide views, collapsing cleanly to 1 column when narrow.
-fn toggle_grid(ui: &mut Ui, pal: &Pal, items: &mut [(&str, &str, &mut bool)]) {
-    let avail = ui.available_width();
-    if avail < 560.0 {
-        for (label, about, val) in items.iter_mut() {
-            toggle_row(ui, label, about, val, pal);
+            ui.add_space(16.0);
         }
-        return;
-    }
-    let gap = 28.0;
-    let col_w = (avail - gap) / 2.0;
-    for pair in items.chunks_mut(2) {
-        let (r, _) = ui.allocate_exact_size(vec2(avail, 62.0), Sense::hover());
-        for (ci, (label, about, val)) in pair.iter_mut().enumerate() {
-            let x0 = r.left() + ci as f32 * (col_w + gap);
-            let tw = (col_w - 56.0).max(80.0);
-            text(
-                ui.painter(),
-                pos2(x0, r.top() + 6.0),
-                label,
-                spec(medium(14.5), pal.text, tw, 1, 20.0),
+        // A click anywhere else means "never mind".
+        if !touched && ui.is_visible() && ui.input(|i| i.pointer.any_click()) {
+            self.recording = None;
+        }
+        panel_card(ui, &pal, "Always the same", "sc-fixed", |ui| {
+            shortcut_row(ui, "Close a menu, leave full screen", &[&["Esc"]], &pal);
+            shortcut_row(ui, "Jump to 0% to 90%", &[&["0"], &["9"]], &pal);
+            shortcut_row(ui, "Scroll the page", &[&["PageUp"], &["PageDown"]], &pal);
+            shortcut_row(
+                ui,
+                "Interface size",
+                &[&["Ctrl", "+"], &["Ctrl", "−"], &["Ctrl", "0"]],
+                &pal,
             );
-            text(
-                ui.painter(),
-                pos2(x0, r.top() + 28.0),
-                about,
-                spec(regular(12.0), pal.sub, tw, 2, 16.0),
+            if !s.keys.is_empty()
+                && action_row(
+                    ui,
+                    "Usual shortcuts",
+                    "Brings back every key you changed",
+                    &[(Some(ICON_RESTART_ALT), "Reset all", Tone::Soft)],
+                    &pal,
+                )[0]
+                    .clicked()
+            {
+                s.keys.clear();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ tab 3: Advanced
+
+    fn tab_advanced(&mut self, ui: &mut Ui, s: &mut Settings) {
+        let pal = self.pal;
+
+        panel_card(ui, &pal, "Servers", "tab-adv-server", |ui| {
+            if action_row(
+                ui,
+                "Video server",
+                &s.server,
+                &[(Some(ICON_DNS.outlined()), "Manage", Tone::Soft)],
+                &pal,
+            )[0]
+                .clicked()
+            {
+                self.acts.push(Act::Go(Route::Server));
+            }
+            toggle_row(
+                ui,
+                "Faster subscriptions",
+                "Reads each channel's feed instead of asking the server for everything",
+                &mut s.rss_feeds,
+                &pal,
             );
-            let sw = pos2(x0 + col_w - 40.0, r.top() + 14.0);
-            if draw_switch(ui, sw, **val, pal, *label) {
-                **val = !**val;
+
+            let mut bad = false;
+            let mut server = |ui: &mut Ui, label: &str, usual: &str, input: &mut String, saved: &mut String| {
+                if !saved_field_row(ui, label, "", usual, input, saved, &pal) {
+                    return;
+                }
+                let typed = input.trim().trim_end_matches('/').to_string();
+                // Emptied means back to the usual one.
+                let next = if typed.is_empty() { usual.to_string() } else { typed };
+                if next.starts_with("https://") || next.starts_with("http://") {
+                    *input = next.clone();
+                    *saved = next;
+                } else {
+                    bad = true;
+                }
+            };
+            server(
+                ui,
+                "SponsorBlock server",
+                crate::sponsor::SERVER,
+                &mut self.sponsor_server_input,
+                &mut s.sponsor_server,
+            );
+            server(
+                ui,
+                "DeArrow server",
+                "https://sponsor.ajay.app",
+                &mut self.dearrow_server_input,
+                &mut s.dearrow_server,
+            );
+            if bad {
+                self.toast("A server address starts with https:// or http://");
             }
-        }
+
+            let mut typed = std::mem::take(&mut self.proxy_input);
+            let save = saved_field_row(
+                ui,
+                "Proxy",
+                "HTTP, SOCKS5 or Tor, like socks5h://127.0.0.1:9050",
+                "None",
+                &mut typed,
+                &s.proxy,
+                &pal,
+            );
+            self.proxy_input = typed;
+            if save {
+                let typed = self.proxy_input.trim().to_string();
+                match crate::api::validate_proxy(&typed) {
+                    Ok(_) => {
+                        self.toast(if typed.is_empty() { "Proxy removed" } else { "Proxy saved" });
+                        s.proxy = typed;
+                    }
+                    Err(e) => self.toast(&e),
+                }
+            }
+            if is_socks5(&s.proxy) || is_socks5(&self.proxy_input) {
+                note(
+                    ui,
+                    "The player itself only understands HTTP proxies. Keep \"Stream through your server\" on in Privacy, so videos don't go around this one.",
+                    &pal,
+                );
+            }
+        });
+
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "External player", "tab-adv-ext", |ui| {
+            let known = ["mpv", "vlc"];
+            let on = known.iter().position(|p| *p == s.ext_player).unwrap_or(2);
+            if let Some(i) = segmented_row(
+                ui,
+                "ext-player",
+                "Open videos in",
+                "From a video's menu",
+                &["mpv", "VLC", "Other"],
+                on,
+                &pal,
+            ) {
+                s.ext_player = known.get(i).copied().unwrap_or("").into();
+                self.ext_player_input = s.ext_player.clone();
+            }
+            if on == 2 {
+                field_row(
+                    ui,
+                    "Command",
+                    "Its name, or the full path to it",
+                    "celluloid",
+                    &mut self.ext_player_input,
+                    &pal,
+                );
+                // Typing "mpv" is not finished typing "mpvnet": only leave this choice by a press.
+                let typed = self.ext_player_input.trim();
+                if !known.contains(&typed) {
+                    s.ext_player = typed.into();
+                }
+            }
+            field_row(
+                ui,
+                "Extra arguments",
+                "",
+                "--fs",
+                &mut self.ext_args_input,
+                &pal,
+            );
+            s.ext_player_args = self.ext_args_input.clone();
+        });
+
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Tools & screenshots", "tab-adv-tools", |ui| {
+            let blabels: Vec<&str> = BROWSERS.iter().map(|(_, l)| *l).collect();
+            let bon = BROWSERS
+                .iter()
+                .position(|(k, _)| *k == s.dl_browser)
+                .unwrap_or(0);
+            if let Some(i) = dropdown_row(
+                ui,
+                "dl-browser",
+                "Browser sign-in",
+                "For downloads that need an account",
+                &blabels,
+                bon,
+                &pal,
+            ) {
+                s.dl_browser = BROWSERS[i].0.into();
+            }
+
+            toggle_row(
+                ui,
+                "Check for yt-dlp updates automatically",
+                "Checks GitHub once a week",
+                &mut s.auto_update_tools,
+                &pal,
+            );
+
+            let usual = crate::store::default_screenshot_dir(self.store.dir());
+            field_row(
+                ui,
+                "Screenshots folder",
+                "Empty is the usual one",
+                &usual.to_string_lossy(),
+                &mut self.screenshot_dir_input,
+                &pal,
+            );
+            s.screenshot_dir = self.screenshot_dir_input.clone();
+            toggle_row(ui, "Copy screenshot path", "So it can be pasted elsewhere", &mut s.screenshot_copy, &pal);
+        });
     }
 }
 
-pub fn choice_row(
-    ui: &mut Ui,
-    label: &str,
-    about: &str,
-    options: &[String],
-    on: usize,
-    pal: &Pal,
-) -> Option<usize> {
-    let top = if about.is_empty() { 32.0 } else { 52.0 };
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), top), Sense::hover());
-    text(
-        ui.painter(),
-        r.min + vec2(0.0, 6.0),
-        label,
-        spec(medium(15.0), pal.text, r.width(), 1, 20.0),
-    );
-    if !about.is_empty() {
-        text(
-            ui.painter(),
-            r.min + vec2(0.0, 28.0),
-            about,
-            spec(regular(12.5), pal.sub, r.width(), 1, 18.0),
-        );
-    }
-    let (press, h) = ui
-        .push_id(label, |ui| {
-            chips(ui, ui.cursor().min, ui.available_width(), options, on, pal)
-        })
-        .inner;
-    ui.add_space(h + 16.0);
-    press
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn kind_row(ui: &mut Ui, i: usize, mode: u8, pal: &Pal) -> Option<u8> {
-    let k = &MARKS[i];
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
-    ui.painter()
-        .circle_filled(pos2(r.left() + 6.0, r.top() + 18.0), 5.0, k.color);
-    let mut picked = None;
-    ui.push_id(("sb-kind", i), |ui| {
-        let labels = ["Skip", "Show", "Off"];
-        let total: f32 = labels.iter().map(|l| chip_width(ui, l) + 8.0).sum();
-        let tw = (r.width() - total - 28.0).max(80.0);
-        text(
-            ui.painter(),
-            r.min + vec2(20.0, 8.0),
-            k.label,
-            spec(medium(14.0), pal.text, tw, 1, 20.0),
-        );
-        text(
-            ui.painter(),
-            r.min + vec2(20.0, 29.0),
-            k.about,
-            spec(regular(12.5), pal.sub, tw, 1, 18.0),
-        );
-        let mut x = r.right() - total + 8.0;
-        for (j, l) in labels.iter().enumerate() {
-            let m = 2 - j as u8;
-            if chip(ui, pos2(x, r.top() + 11.0), l, m == mode, pal).clicked() {
-                picked = Some(m);
-            }
-            x += chip_width(ui, l) + 8.0;
-        }
-    });
-    picked
+    #[test]
+    fn settings_are_found_by_other_words_too() {
+        let row = |label: &str, about: &str| Found {
+            tab: 6,
+            card: "Password".into(),
+            label: label.into(),
+            about: about.into(),
+        };
+        let words = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let lock = row("Ask for a password", "Before HomeTube opens");
+        assert_eq!(fits(&lock, "Privacy", &words("ask")), Some(0));
+        assert_eq!(fits(&lock, "Privacy", &words("pass")), Some(1));
+        assert_eq!(fits(&lock, "Privacy", &words("encrypt")), Some(3));
+        assert_eq!(fits(&lock, "Privacy", &words("password privacy")), Some(3));
+        assert_eq!(fits(&lock, "Privacy", &words("password volume")), None);
+    }
 }

@@ -3,6 +3,7 @@
 use crate::api::Video;
 use crate::db::{Db, DbOp, FeedMeta};
 use crate::sponsor::KINDS;
+use crate::vault::Key;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -64,10 +65,38 @@ pub struct List {
     pub videos: Vec<Video>,
 }
 
+/// Something written down about a saved video: at a moment in it, or about all of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Note {
+    pub id: String,
+    pub video: String,
+    /// Seconds into the video; below zero it is about the whole video.
+    pub at: f64,
+    pub text: String,
+    pub made: i64,
+}
+
+/// What was just taken off Watch later, so it can be put back.
+pub struct Removed {
+    /// The video and where in the list it was.
+    pub video: Option<(usize, Video)>,
+    pub notes: Vec<Note>,
+}
+
 pub const ZOOM_MIN: f32 = 0.5;
 pub const ZOOM_MAX: f32 = 2.0;
-pub const ZOOM_STEPS: [f32; 9] = [0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
-pub const ZOOM_CHOICES: [f32; 7] = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75];
+pub const ZOOM_STEPS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+/// The next size up (`up`) or down from `cur`, in the same steps everywhere.
+pub fn zoom_step(cur: f32, up: bool) -> f32 {
+    let next = if up {
+        ZOOM_STEPS.iter().copied().find(|&s| s > cur + 0.005)
+    } else {
+        ZOOM_STEPS.iter().rev().copied().find(|&s| s < cur - 0.005)
+    };
+    next.unwrap_or(if up { ZOOM_MAX } else { ZOOM_MIN })
+}
 
 pub const LANDINGS: [(&str, &str); 5] = [
     ("home", "Home"),
@@ -83,8 +112,12 @@ pub struct Settings {
     pub server: String,
     /// Optional backup Invidious servers tried in order if the primary server fails.
     pub fallback_servers: Vec<String>,
-    /// Optional HTTP / SOCKS5 / Tor proxy URL (e.g., `socks5://127.0.0.1:9050`).
+    /// Optional HTTP / SOCKS5 / Tor proxy URL (e.g., `socks5h://127.0.0.1:9050`; `socks5://` is upgraded to `socks5h://`).
     pub proxy: String,
+    /// Never contact YouTube directly; keep all playback and subtitles on the configured server only.
+    pub strict_server_only: bool,
+    /// Show autocomplete suggestions while typing in the search bar.
+    pub search_suggestions: bool,
     /// Fetch subscriptions via fast concurrent Atom/RSS feeds with ETag caching.
     pub rss_feeds: bool,
     pub dark: bool,
@@ -115,10 +148,22 @@ pub struct Settings {
     /// 0 to 3, slow to fastest.
     pub scroll_speed: usize,
     pub sponsor_block: bool,
+    /// Skip SponsorBlock segments without showing the skipped toast message.
+    pub sponsor_quiet: bool,
     /// What to do per kind of segment, where it differs from the usual.
     pub sponsor: BTreeMap<String, u8>,
     pub sponsor_server: String,
     // Audio & player power-user settings
+    /// Play a muted preview when hovering over a video thumbnail.
+    pub hover_previews: bool,
+    /// A count on the bell, and a desktop note while HomeTube is in the background.
+    pub notify_new: bool,
+    /// Newest upload time (unix seconds) already seen in the bell.
+    pub feed_seen: i64,
+    /// Look once a day whether a newer HomeTube is out.
+    pub update_check: bool,
+    /// The newest version already mentioned, so it is said only once.
+    pub update_seen: String,
     pub audio_lang: String,
     pub audio_only: bool,
     pub volume_boost: bool,
@@ -126,6 +171,9 @@ pub struct Settings {
     pub caption_lang: String,
     pub caption_size: u32,
     pub caption_bg: u8,
+    /// Font, colours, edges and position of subtitles.
+    pub sub_style: crate::substyle::SubStyle,
+    pub auto_subtitles: bool,
     pub ext_player: String,
     pub ext_player_args: String,
     pub screenshot_dir: String,
@@ -144,6 +192,18 @@ pub struct Settings {
     pub hide_likes: bool,
     pub hide_subs: bool,
     pub hide_explore: bool,
+    /// Hide the HomeTube logo in the top bar.
+    pub hide_logo: bool,
+    /// No fades and slides.
+    pub less_motion: bool,
+    /// Light or dark follows the computer's own setting.
+    pub follow_system: bool,
+    /// Cards per row: 0 bigger (fewer), 1 normal, 2 smaller (more).
+    pub grid_density: usize,
+    /// Channel pictures under video cards.
+    pub card_faces: bool,
+    /// Rounded corners on thumbnails and cards.
+    pub round_corners: bool,
     /// Default page on startup: "home", "subscriptions", "playlists", "later", "history".
     pub landing: String,
     /// Active subscription profile ID (empty = All Subscriptions).
@@ -156,6 +216,33 @@ pub struct Settings {
     /// In KB/s; 0 is no limit.
     pub dl_limit: u32,
     pub dl_browser: String,
+    /// Download and update bundled helper tools (yt-dlp, qjs) automatically from GitHub.
+    pub auto_update_tools: bool,
+    /// Count what is watched, for the Stats page.
+    pub stats: bool,
+    /// Entries left out of the side menu, by their ids in `app::GUIDE`.
+    pub guide_hide: Vec<String>,
+    /// Say when it is time for a break, every so many minutes of watching.
+    pub break_on: bool,
+    pub break_every: u32,
+    /// Also pause the video then.
+    pub break_pause: bool,
+    /// Minutes a day, for everything and for Shorts alone; 0 is no limit.
+    pub limit_day: u32,
+    pub limit_shorts: u32,
+    /// Shortcuts that differ from the usual ones: what they do, and the keys.
+    pub keys: BTreeMap<String, Vec<String>>,
+    /// Seconds the arrow keys and J and L jump, and percent the volume keys change.
+    pub seek_small: u32,
+    pub seek_big: u32,
+    pub volume_step: u32,
+    /// Show what is playing on Discord, under the person's own Discord application.
+    pub discord: bool,
+    pub discord_app: String,
+    pub discord_title: bool,
+    pub discord_link: bool,
+    /// Ask for the password again after so many minutes without a touch; 0 is never.
+    pub lock_after: u32,
 }
 
 impl Settings {
@@ -214,6 +301,8 @@ impl Default for Settings {
             server: crate::api::DEFAULT_SERVER.into(),
             fallback_servers: Vec::new(),
             proxy: String::new(),
+            strict_server_only: false,
+            search_suggestions: true,
             rss_feeds: true,
             dark: true,
             theme: "youtube-dark".into(),
@@ -236,8 +325,14 @@ impl Default for Settings {
             corner: false,
             scroll_speed: 1,
             sponsor_block: true,
+            sponsor_quiet: false,
             sponsor: BTreeMap::new(),
             sponsor_server: crate::sponsor::SERVER.into(),
+            hover_previews: true,
+            notify_new: true,
+            feed_seen: 0,
+            update_check: true,
+            update_seen: String::new(),
             audio_lang: String::new(),
             audio_only: false,
             volume_boost: false,
@@ -245,6 +340,8 @@ impl Default for Settings {
             caption_lang: "en".into(),
             caption_size: 40,
             caption_bg: 75,
+            sub_style: Default::default(),
+            auto_subtitles: true,
             ext_player: "mpv".into(),
             ext_player_args: String::new(),
             screenshot_dir: String::new(),
@@ -252,7 +349,7 @@ impl Default for Settings {
             dearrow: false,
             dearrow_titles: true,
             dearrow_title_case: false,
-            dearrow_thumbs: true,
+            dearrow_thumbs: false,
             dearrow_server: crate::sponsor::SERVER.into(),
             hide_related: false,
             hide_comments: false,
@@ -261,6 +358,12 @@ impl Default for Settings {
             hide_likes: false,
             hide_subs: false,
             hide_explore: false,
+            hide_logo: false,
+            less_motion: false,
+            follow_system: false,
+            grid_density: 1,
+            card_faces: true,
+            round_corners: true,
             landing: "home".into(),
             active_profile: String::new(),
             download_dir: String::new(),
@@ -269,6 +372,23 @@ impl Default for Settings {
             dl_at_once: 2,
             dl_limit: 0,
             dl_browser: String::new(),
+            auto_update_tools: true,
+            stats: true,
+            guide_hide: Vec::new(),
+            break_on: false,
+            break_every: 45,
+            break_pause: true,
+            limit_day: 0,
+            limit_shorts: 0,
+            keys: BTreeMap::new(),
+            seek_small: 5,
+            seek_big: 10,
+            volume_step: 5,
+            discord: false,
+            discord_app: String::new(),
+            discord_title: true,
+            discord_link: true,
+            lock_after: 0,
         }
     }
 }
@@ -287,6 +407,8 @@ pub struct Data {
     pub blocked_channels: Vec<BlockedChannel>,
     pub blocked_keywords: Vec<String>,
     pub sponsor_allowlist: Vec<BlockedChannel>,
+    pub notes: Vec<Note>,
+    pub stats: Vec<crate::stats::Row>,
 }
 
 pub struct Store {
@@ -298,6 +420,10 @@ pub struct Store {
     settings_dirty: bool,
     pub active_account_id: String,
     pub accounts: Vec<AccountMeta>,
+    /// Set while a password protects the library.
+    key: Option<Key>,
+    /// The last thing taken off Watch later, until the app has offered to put it back.
+    pub removed: Option<Removed>,
 }
 
 /// Where the app keeps its files.
@@ -337,7 +463,7 @@ pub fn default_screenshot_dir(data_dir: &Path) -> PathBuf {
 }
 
 impl Store {
-    pub fn open(root_dir: &Path, read_only: bool) -> Self {
+    pub fn open(root_dir: &Path, read_only: bool, key: Option<Key>) -> Self {
         let mut reg = load_accounts_file(root_dir);
         if reg.accounts.is_empty() {
             reg.accounts.push(AccountMeta {
@@ -350,8 +476,14 @@ impl Store {
         if reg.active.is_empty() || !reg.accounts.iter().any(|a| a.id == reg.active) {
             reg.active = reg.accounts[0].id.clone();
         }
+        if let Some(key) = key.as_ref().filter(|_| !read_only) {
+            // Finishes the job if the computer went off while a password was being set.
+            for a in &reg.accounts {
+                let _ = crate::db::encrypt_dir(&account_dir(root_dir, &a.id), key);
+            }
+        }
         let dir = account_dir(root_dir, &reg.active);
-        let (db, data) = Db::open(&dir, read_only);
+        let (db, data) = Db::open(&dir, read_only, key.as_ref());
         // Sync default account display name/tint if user previously customized their profile.
         if let Some(a) = reg.accounts.iter_mut().find(|a| a.id == reg.active) {
             if !data.settings.name.trim().is_empty() && a.name == "Default" {
@@ -370,7 +502,61 @@ impl Store {
             settings_dirty: false,
             active_account_id: reg.active,
             accounts: reg.accounts,
+            key,
+            removed: None,
         }
+    }
+
+    pub fn has_password(&self) -> bool {
+        self.key.is_some()
+    }
+
+    fn every_dir(&self) -> Vec<PathBuf> {
+        self.accounts
+            .iter()
+            .map(|a| account_dir(&self.root_dir, &a.id))
+            .collect()
+    }
+
+    /// Encrypts the libraries of all profiles, or makes them readable again with no key.
+    pub fn set_key(&mut self, key: Option<Key>) -> Result<(), String> {
+        if self.read_only || self.unsaved() {
+            return Err("The library can't be written right now.".into());
+        }
+        self.save_if_needed(true);
+        // Lets go of the file while it is being replaced.
+        self.db = Db::open(&self.dir, true, self.key.as_ref()).0;
+        let dirs = self.every_dir();
+        let done = match (&key, &self.key) {
+            (Some(k), None) => dirs.iter().try_for_each(|d| crate::db::encrypt_dir(d, k)),
+            (None, Some(k)) => dirs
+                .iter()
+                .try_for_each(|d| crate::db::decrypt_dir(d, k))
+                .map(|_| {
+                    crate::vault::remove(&self.root_dir);
+                    dirs.iter().for_each(|d| crate::db::forget_vault(d));
+                }),
+            _ => Ok(()),
+        };
+        if done.is_ok() {
+            self.key = key;
+        } else if let (Some(k), None) = (&key, &self.key) {
+            // Back to how it was.
+            let back = dirs.iter().all(|d| crate::db::decrypt_dir(d, k).is_ok());
+            if back {
+                crate::vault::remove(&self.root_dir);
+                dirs.iter().for_each(|d| crate::db::forget_vault(d));
+            } else {
+                self.key = key;
+            }
+        }
+        self.db = Db::open(&self.dir, false, self.key.as_ref()).0;
+        done
+    }
+
+    /// True when the library file can't be opened: this run starts empty and saves nothing.
+    pub fn unsaved(&self) -> bool {
+        self.db.unsaved()
     }
 
     pub fn dir(&self) -> &Path {
@@ -396,7 +582,7 @@ impl Store {
         };
         if let Ok(json) = serde_json::to_string_pretty(&file) {
             let tmp = self.root_dir.join("accounts.json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
+            if crate::util::write_private_file(&tmp, json).is_ok() {
                 let _ = std::fs::rename(&tmp, self.root_dir.join("accounts.json"));
             }
         }
@@ -432,7 +618,7 @@ impl Store {
             init.settings.zoom = self.data.settings.zoom;
             init.settings.name = clean;
             init.settings.tint = tint;
-            let (db, _) = Db::open(&dir, false);
+            let (db, _) = Db::open(&dir, false, self.key.as_ref());
             db.send(DbOp::ReplaceAll(Box::new(init)));
             db.flush();
         }
@@ -467,7 +653,7 @@ impl Store {
         }
         self.save_if_needed(true);
         let dir = account_dir(&self.root_dir, id);
-        let (db, mut data) = Db::open(&dir, self.read_only);
+        let (db, mut data) = Db::open(&dir, self.read_only, self.key.as_ref());
         if let Some(meta) = self.accounts.iter().find(|a| a.id == id) {
             if data.settings.name.trim().is_empty() {
                 data.settings.name = meta.name.clone();
@@ -485,7 +671,8 @@ impl Store {
 
     /// Deletes a profile and its isolated data directory. Cannot delete the last remaining profile.
     pub fn delete_account(&mut self, id: &str) -> bool {
-        if self.accounts.len() <= 1 || id == "default" {
+        // Only real profile folders inside "profiles" are ever wiped.
+        if self.accounts.len() <= 1 || id == "default" || !safe_account_id(id) {
             return false;
         }
         if id == self.active_account_id {
@@ -495,7 +682,10 @@ impl Store {
                 .find(|a| a.id != id)
                 .map(|a| a.id.clone())
                 .unwrap_or_else(|| "default".into());
-            self.switch_account(&fallback);
+            // Never wipe the folder that is still in use.
+            if !self.switch_account(&fallback) {
+                return false;
+            }
         }
         self.accounts.retain(|a| a.id != id);
         self.save_accounts_registry();
@@ -516,7 +706,7 @@ impl Store {
             );
         }
         let dir = account_dir(&self.root_dir, id);
-        let (_, data) = Db::open(&dir, true);
+        let (_, data) = Db::open(&dir, true, self.key.as_ref());
         (data.subs.len(), data.lists.len(), data.history.len())
     }
 
@@ -730,6 +920,30 @@ impl Store {
         self.data.later.iter().any(|v| v.id == id)
     }
 
+    pub fn is_in_list(&self, list_id: &str, video_id: &str) -> bool {
+        self.data
+            .lists
+            .iter()
+            .any(|l| l.id == list_id && l.videos.iter().any(|v| v.id == video_id))
+    }
+
+    pub fn is_saved_anywhere(&self, video_id: &str) -> bool {
+        self.is_later(video_id)
+            || self
+                .data
+                .lists
+                .iter()
+                .any(|l| l.videos.iter().any(|v| v.id == video_id))
+    }
+
+    pub fn find_list_by_name(&self, name: &str) -> Option<&List> {
+        let needle = name.trim();
+        self.data
+            .lists
+            .iter()
+            .find(|l| l.name.trim().eq_ignore_ascii_case(needle))
+    }
+
     pub fn toggle_liked(&mut self, v: &Video) -> bool {
         if toggle(&mut self.data.liked, v) {
             self.db
@@ -742,21 +956,120 @@ impl Store {
     }
 
     pub fn toggle_later(&mut self, v: &Video) -> bool {
+        let at = self.data.later.iter().position(|x| x.id == v.id);
         if toggle(&mut self.data.later, v) {
             self.db
                 .send(DbOp::UpsertLater(v.clone(), crate::util::now()));
             true
         } else {
             self.db.send(DbOp::DeleteLater(v.id.clone()));
+            self.took_off_later(at.unwrap_or(0), v);
             false
         }
+    }
+
+    /// Notes belong to a video on Watch later, so they go with it. Remembers both for "Undo".
+    fn took_off_later(&mut self, at: usize, v: &Video) {
+        let (gone, kept) = std::mem::take(&mut self.data.notes)
+            .into_iter()
+            .partition(|n| n.video == v.id);
+        self.data.notes = kept;
+        for n in &gone {
+            self.db.send(DbOp::DeleteNote(n.id.clone()));
+        }
+        self.removed = Some(Removed {
+            video: Some((at, v.clone())),
+            notes: gone,
+        });
+    }
+
+    pub fn put_back(&mut self, r: Removed) {
+        if let Some((at, v)) = r.video {
+            if !self.is_later(&v.id) {
+                let at = at.min(self.data.later.len());
+                self.data.later.insert(at, v);
+                self.db.send(DbOp::ReplaceLater(self.data.later.clone()));
+            }
+        }
+        for n in r.notes {
+            if !self.data.notes.iter().any(|x| x.id == n.id) {
+                self.db.send(DbOp::UpsertNote(n.clone()));
+                self.data.notes.push(n);
+            }
+        }
+    }
+
+    /// This video's notes: those about all of it first, then in order of their moment.
+    pub fn notes_of(&self, video_id: &str) -> Vec<Note> {
+        let mut out: Vec<Note> = self
+            .data
+            .notes
+            .iter()
+            .filter(|n| n.video == video_id)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.made.cmp(&b.made)));
+        out
+    }
+
+    /// Writes a note, saving the video to Watch later if it isn't there yet.
+    /// Returns whether that was needed.
+    pub fn add_note(&mut self, v: &Video, at: f64, text: &str) -> bool {
+        let new = !v.id.is_empty() && !self.is_later(&v.id);
+        if new {
+            self.toggle_later(v);
+        }
+        let n = Note {
+            id: format!("N{:x}{}", crate::util::now_ms(), self.data.notes.len()),
+            video: v.id.clone(),
+            at: if at.is_finite() && at >= 0.0 { at } else { -1.0 },
+            text: text.trim().chars().take(2000).collect(),
+            made: crate::util::now(),
+        };
+        self.db.send(DbOp::UpsertNote(n.clone()));
+        self.data.notes.push(n);
+        new
+    }
+
+    pub fn edit_note(&mut self, id: &str, at: f64, text: &str) {
+        if let Some(n) = self.data.notes.iter_mut().find(|n| n.id == id) {
+            n.at = at;
+            n.text = text.trim().chars().take(2000).collect();
+            self.db.send(DbOp::UpsertNote(n.clone()));
+        }
+    }
+
+    pub fn delete_note(&mut self, id: &str) {
+        if let Some(i) = self.data.notes.iter().position(|n| n.id == id) {
+            let n = self.data.notes.remove(i);
+            self.db.send(DbOp::DeleteNote(n.id.clone()));
+            self.removed = Some(Removed {
+                video: None,
+                notes: vec![n],
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ stats
+
+    pub fn count(&mut self, rows: Vec<crate::stats::Row>) {
+        for r in rows {
+            self.db.send(DbOp::AddStat(r.clone()));
+            crate::stats::merge(&mut self.data.stats, r);
+        }
+    }
+
+    pub fn clear_stats(&mut self) {
+        self.data.stats.clear();
+        self.db.send(DbOp::ClearStats);
     }
 
     pub fn remove_from_saved(&mut self, list: &str, video_id: &str) {
         match list {
             "later" => {
-                self.data.later.retain(|v| v.id != video_id);
-                self.db.send(DbOp::DeleteLater(video_id.into()));
+                if let Some(v) = self.data.later.iter().find(|v| v.id == video_id).cloned() {
+                    self.toggle_later(&v);
+                }
             }
             "liked" => {
                 self.data.liked.retain(|v| v.id != video_id);
@@ -842,6 +1155,7 @@ impl Store {
     }
 
     /// Reorders an item in a local playlist by moving it up (`delta = -1`) or down (`delta = 1`).
+    #[cfg(test)]
     pub fn move_in_list(&mut self, list_id: &str, video_id: &str, delta: isize) -> bool {
         let Some(l) = self.data.lists.iter_mut().find(|l| l.id == list_id) else {
             return false;
@@ -860,6 +1174,61 @@ impl Store {
             now: crate::util::now(),
         });
         true
+    }
+
+    /// Moves an item within a local playlist from index `from` to index `to`.
+    pub fn reorder_in_list(&mut self, list_id: &str, from: usize, to: usize) -> bool {
+        let Some(l) = self.data.lists.iter_mut().find(|l| l.id == list_id) else {
+            return false;
+        };
+        if from >= l.videos.len() || to >= l.videos.len() || from == to {
+            return false;
+        }
+        let item = l.videos.remove(from);
+        l.videos.insert(to, item);
+        self.db.send(DbOp::ReplacePlaylistItems {
+            playlist_id: l.id.clone(),
+            videos: l.videos.clone(),
+            now: crate::util::now(),
+        });
+        true
+    }
+
+    /// Saves a remote playlist locally, merging new videos into an existing list with the same
+    /// name (case-insensitive, trimmed). Returns `(list_id, added_count, merged)`.
+    pub fn save_remote_playlist(&mut self, name: &str, videos: Vec<Video>) -> (String, usize, bool) {
+        let trimmed = name.trim();
+        let label = if trimmed.is_empty() {
+            "Playlist"
+        } else {
+            trimmed
+        };
+        if let Some(l) = self
+            .data
+            .lists
+            .iter_mut()
+            .find(|l| l.name.trim().eq_ignore_ascii_case(label))
+        {
+            let mut added = 0;
+            for v in videos {
+                if !l.videos.iter().any(|x| x.id == v.id) {
+                    l.videos.push(v);
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                self.db.send(DbOp::ReplacePlaylistItems {
+                    playlist_id: l.id.clone(),
+                    videos: l.videos.clone(),
+                    now: crate::util::now(),
+                });
+            }
+            (l.id.clone(), added, true)
+        } else {
+            let count = videos.len();
+            let id = self.new_list_with_videos(label, videos);
+            (id, count, false)
+        }
     }
 
     // ------------------------------------------------------------ history & watch state
@@ -950,6 +1319,9 @@ impl Store {
 
     pub fn clear_history(&mut self) {
         self.data.history.clear();
+        for q in self.data.searches.drain(..) {
+            self.db.send(DbOp::RemoveSearch(q));
+        }
         self.db.send(DbOp::ClearHistory);
     }
 
@@ -981,6 +1353,9 @@ impl Store {
     }
 
     pub fn searched(&mut self, q: &str) {
+        if !self.data.settings.keep_history {
+            return;
+        }
         self.data.searches.retain(|s| s != q);
         self.data.searches.insert(0, q.into());
         self.data.searches.truncate(40);
@@ -1137,8 +1512,18 @@ impl Store {
     }
 }
 
+/// Profile ids name a folder, so only plain letters, digits, `-` and `_` are allowed.
+fn safe_account_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 fn account_dir(root_dir: &Path, id: &str) -> PathBuf {
-    if id.is_empty() || id == "default" {
+    // An odd id (from an edited accounts.json) never points outside "profiles".
+    if id == "default" || !safe_account_id(id) {
         root_dir.to_path_buf()
     } else {
         root_dir.join("profiles").join(id)
@@ -1182,14 +1567,14 @@ mod tests {
             length: 100,
             ..Default::default()
         };
-        let mut s = Store::open(&dir, false);
+        let mut s = Store::open(&dir, false, None);
         s.saw(&v, 0.0);
         s.set_pos("a", 50.0);
         assert!(s.toggle_liked(&v));
         s.save_if_needed(true);
         drop(s);
 
-        let again = Store::open(&dir, false);
+        let again = Store::open(&dir, false, None);
         assert!(again.is_liked("a"));
         assert_eq!(again.progress(&v), Some(0.5));
         assert_eq!(again.resume_at(&v), 50.0);
@@ -1201,7 +1586,7 @@ mod tests {
     #[test]
     fn zoom_defaults_clamps_and_persists() {
         let dir = tmp_dir("zoom");
-        let mut s = Store::open(&dir, false);
+        let mut s = Store::open(&dir, false, None);
         assert_eq!(s.data.settings.zoom_clamped(), 1.0);
         s.data.settings.zoom = 10.0;
         assert_eq!(s.data.settings.zoom_clamped(), ZOOM_MAX);
@@ -1214,7 +1599,7 @@ mod tests {
         s.save_if_needed(true);
         drop(s);
 
-        let again = Store::open(&dir, false);
+        let again = Store::open(&dir, false, None);
         assert_eq!(again.data.settings.zoom_clamped(), 1.25);
         drop(again);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1235,7 +1620,7 @@ mod tests {
             length: 240,
             ..Default::default()
         };
-        let mut s = Store::open(&dir, false);
+        let mut s = Store::open(&dir, false, None);
         let pid = s.new_list_with_videos("My List", vec![v1.clone(), v2.clone()]);
         assert!(s.move_in_list(&pid, "v2", -1));
         s.rename_list(&pid, "Renamed List");
@@ -1250,7 +1635,7 @@ mod tests {
         s.save_if_needed(true);
         drop(s);
 
-        let again = Store::open(&dir, false);
+        let again = Store::open(&dir, false, None);
         assert_eq!(again.data.lists[0].name, "Renamed List");
         assert_eq!(again.data.lists[0].videos[0].id, "v2");
         assert_eq!(again.data.lists[0].videos[1].id, "v1");
@@ -1263,7 +1648,7 @@ mod tests {
     #[test]
     fn blocking_keywords_channels_and_profiles_work() {
         let dir = tmp_dir("filter");
-        let mut s = Store::open(&dir, false);
+        let mut s = Store::open(&dir, false, None);
         s.block_channel("UCbad", "Spammer");
         assert!(s.add_blocked_keyword("clickbait"));
         assert!(!s.add_blocked_keyword("CLICKBAIT"));
@@ -1309,7 +1694,7 @@ mod tests {
         s.save_if_needed(true);
         drop(s);
 
-        let again = Store::open(&dir, false);
+        let again = Store::open(&dir, false, None);
         assert_eq!(again.data.profiles.len(), 1);
         assert_eq!(again.active_subs().len(), 1);
         assert!(again.is_blocked_video(&bad_kw));
@@ -1320,7 +1705,7 @@ mod tests {
     #[test]
     fn isolated_multi_profile_accounts_switch_and_persist() {
         let dir = tmp_dir("accounts");
-        let mut s = Store::open(&dir, false);
+        let mut s = Store::open(&dir, false, None);
         s.toggle_sub(Sub {
             id: "UCmain".into(),
             name: "Main Channel".into(),
@@ -1362,7 +1747,7 @@ mod tests {
     #[test]
     fn remove_search_history_item_persists() {
         let dir = tmp_dir("search-del");
-        let mut s = Store::open(&dir, false);
+        let mut s = Store::open(&dir, false, None);
         s.searched("rust gui");
         s.searched("invidious api");
         s.searched("catppuccin");
@@ -1373,9 +1758,250 @@ mod tests {
         s.save_if_needed(true);
         drop(s);
 
-        let again = Store::open(&dir, false);
+        let again = Store::open(&dir, false, None);
         assert_eq!(again.data.searches, vec!["catppuccin", "rust gui"]);
         drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn searched_respects_keep_history_and_clear_history_clears_searches() {
+        let dir = tmp_dir("search-privacy");
+        let v = Video {
+            id: "vid1".into(),
+            title: "Sample".into(),
+            length: 60,
+            ..Default::default()
+        };
+        let mut s = Store::open(&dir, false, None);
+        assert!(s.data.settings.keep_history);
+        assert!(s.data.settings.hover_previews);
+        assert!(!s.data.settings.hide_logo);
+        assert!(!s.data.settings.sponsor_quiet);
+        assert!(!s.data.settings.strict_server_only);
+        assert!(s.data.settings.search_suggestions);
+
+        // With keep_history == true, searches are recorded.
+        s.searched("recorded query");
+        assert_eq!(s.data.searches, vec!["recorded query"]);
+
+        // With keep_history == false, searches are ignored and not persisted.
+        s.data.settings.keep_history = false;
+        s.touch();
+        s.searched("ignored query");
+        assert_eq!(s.data.searches, vec!["recorded query"]);
+
+        // Re-enable keep_history, record watch history + another search, then clear_history.
+        s.data.settings.keep_history = true;
+        s.touch();
+        s.saw(&v, 10.0);
+        s.searched("second query");
+        assert_eq!(s.data.history.len(), 1);
+        assert_eq!(s.data.searches, vec!["second query", "recorded query"]);
+
+        s.clear_history();
+        assert!(s.data.history.is_empty());
+        assert!(s.data.searches.is_empty());
+        s.save_if_needed(true);
+        drop(s);
+
+        let again = Store::open(&dir, false, None);
+        assert!(again.data.history.is_empty());
+        assert!(again.data.searches.is_empty());
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reorder_in_list_moves_validates_and_persists() {
+        let dir = tmp_dir("reorder");
+        let v = |id: &str| Video {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        };
+        let mut s = Store::open(&dir, false, None);
+        let pid = s.new_list_with_videos("Order", vec![v("a"), v("b"), v("c"), v("d")]);
+
+        // Reject out-of-bounds, unknown list, and no-op moves.
+        assert!(!s.reorder_in_list("missing", 0, 1));
+        assert!(!s.reorder_in_list(&pid, 4, 1));
+        assert!(!s.reorder_in_list(&pid, 1, 4));
+        assert!(!s.reorder_in_list(&pid, 2, 2));
+
+        // Move forward: a,b,c,d -> b,c,a,d
+        assert!(s.reorder_in_list(&pid, 0, 2));
+        let ids: Vec<&str> = s.data.lists[0].videos.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "c", "a", "d"]);
+
+        // Move backward: b,c,a,d -> b,d,c,a
+        assert!(s.reorder_in_list(&pid, 3, 1));
+        let ids: Vec<&str> = s.data.lists[0].videos.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "d", "c", "a"]);
+
+        s.save_if_needed(true);
+        drop(s);
+
+        let again = Store::open(&dir, false, None);
+        let ids: Vec<&str> = again.data.lists[0]
+            .videos
+            .iter()
+            .map(|x| x.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["b", "d", "c", "a"]);
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_in_list_and_is_saved_anywhere_track_later_and_lists() {
+        let dir = tmp_dir("saved-anywhere");
+        let v1 = Video {
+            id: "v1".into(),
+            ..Default::default()
+        };
+        let v2 = Video {
+            id: "v2".into(),
+            ..Default::default()
+        };
+        let v3 = Video {
+            id: "v3".into(),
+            ..Default::default()
+        };
+        let mut s = Store::open(&dir, false, None);
+        let pid = s.new_list("Favorites", Some(&v2));
+        assert!(s.find_list_by_name("  favorites  ").is_some());
+        assert!(s.find_list_by_name("Other").is_none());
+
+        s.toggle_later(&v1);
+        assert!(s.is_later("v1"));
+        assert!(s.is_saved_anywhere("v1"));
+        assert!(!s.is_in_list(&pid, "v1"));
+
+        assert!(s.is_in_list(&pid, "v2"));
+        assert!(s.is_saved_anywhere("v2"));
+        assert!(!s.is_later("v2"));
+
+        assert!(!s.is_saved_anywhere(&v3.id));
+        assert!(!s.is_in_list(&pid, &v3.id));
+
+        s.toggle_later(&v1);
+        assert!(!s.is_saved_anywhere("v1"));
+
+        s.toggle_in_list(&pid, &v2);
+        assert!(!s.is_in_list(&pid, "v2"));
+        assert!(!s.is_saved_anywhere("v2"));
+
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_remote_playlist_creates_then_merges_without_duplicates() {
+        let dir = tmp_dir("remote-pl");
+        let v = |id: &str| Video {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        };
+        let mut s = Store::open(&dir, false, None);
+
+        let (id1, added1, merged1) = s.save_remote_playlist("  Rust Talks  ", vec![v("a"), v("b")]);
+        assert!(!merged1);
+        assert_eq!(added1, 2);
+
+        let (id2, added2, merged2) =
+            s.save_remote_playlist("rust talks", vec![v("b"), v("c"), v("a"), v("d")]);
+        assert!(merged2);
+        assert_eq!(id1, id2);
+        assert_eq!(added2, 2);
+
+        // Saving identical items again adds zero and stays merged.
+        let (id3, added3, merged3) = s.save_remote_playlist("RUST TALKS", vec![v("a"), v("c")]);
+        assert!(merged3);
+        assert_eq!(id1, id3);
+        assert_eq!(added3, 0);
+
+        s.save_if_needed(true);
+        drop(s);
+
+        let again = Store::open(&dir, false, None);
+        assert_eq!(again.data.lists.len(), 1);
+        assert_eq!(again.data.lists[0].name, "Rust Talks");
+        let ids: Vec<&str> = again.data.lists[0]
+            .videos
+            .iter()
+            .map(|x| x.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["a", "b", "c", "d"]);
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_live_on_watch_later_and_come_back_with_undo() {
+        let dir = tmp_dir("notes");
+        let v = |id: &str| Video { id: id.into(), title: id.into(), ..Default::default() };
+        let mut s = Store::open(&dir, false, None);
+        s.toggle_later(&v("a"));
+        s.toggle_later(&v("b"));
+        s.toggle_later(&v("c"));
+        assert!(!s.add_note(&v("b"), 62.0, " the good part "));
+        assert!(!s.add_note(&v("b"), -1.0, "show this to Sam"));
+        assert!(s.add_note(&v("d"), 3.0, "new"), "saving a note saves the video");
+        let notes = s.notes_of("b");
+        assert_eq!((notes[0].at, notes[1].text.as_str()), (-1.0, "the good part"));
+
+        s.removed = None;
+        s.remove_from_saved("later", "b");
+        assert!(s.notes_of("b").is_empty());
+        let gone = s.removed.take().unwrap();
+        s.put_back(gone);
+        drop(s);
+        let mut s = Store::open(&dir, false, None);
+        let ids: Vec<_> = s.data.later.iter().map(|v| v.id.clone()).collect();
+        assert_eq!(ids, ["d", "c", "b", "a"], "back in its old place");
+        assert_eq!(s.notes_of("b").len(), 2);
+
+        let id = s.notes_of("b")[1].id.clone();
+        s.edit_note(&id, 65.0, "better");
+        assert_eq!(s.notes_of("b")[1].text, "better");
+        s.delete_note(&id);
+        assert_eq!(s.notes_of("b").len(), 1);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_password_covers_every_profile() {
+        let dir = tmp_dir("password");
+        let mut s = Store::open(&dir, false, None);
+        s.new_list("Mine", None);
+        let other = s.create_account("Other", 1, "");
+        let key = crate::vault::create(&dir, "a password", &Default::default()).unwrap();
+        s.set_key(Some(key)).unwrap();
+        s.new_list("Later", None);
+        let third = s.create_account("Third", 1, "");
+        assert!(s.switch_account(&other));
+        s.new_list("Theirs", None);
+        drop(s);
+        for d in [dir.clone(), account_dir(&dir, &other), account_dir(&dir, &third)] {
+            assert!(!d.join("library.db").exists(), "{d:?}");
+            assert!(d.join("library.vault").exists(), "{d:?}");
+        }
+        let key = crate::vault::unlock(&dir, "a password").unwrap();
+        let mut s = Store::open(&dir, false, Some(key));
+        assert_eq!(s.data.lists[0].name, "Theirs");
+        assert_eq!(s.account_counts("default").1, 2);
+        s.set_key(None).unwrap();
+        assert!(!crate::vault::is_locked(&dir));
+        s.new_list("After", None);
+        drop(s);
+        let mut s = Store::open(&dir, false, None);
+        assert_eq!(s.data.lists.len(), 2);
+        assert!(s.switch_account("default"));
+        assert_eq!(s.data.lists.len(), 2);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

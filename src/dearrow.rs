@@ -27,17 +27,23 @@ impl Branding {
         }
     }
 
-    /// Returns candidate DeArrow thumbnail URLs (specific timestamp first, then DeArrow auto-frame).
-    pub fn thumbnail_urls(&self, video_id: &str) -> Vec<String> {
+    /// Returns candidate DeArrow thumbnail URLs using a custom thumbnail endpoint base URL.
+    pub fn thumbnail_urls_with_base(&self, video_id: &str, base: &str) -> Vec<String> {
         if self.original_thumbnail || video_id.is_empty() {
             return Vec::new();
         }
+        let base = base.trim_end_matches('/');
         let mut out = Vec::new();
         if let Some(t) = self.thumbnail_time {
-            out.push(format!("{THUMB_CDN}?videoID={video_id}&time={t:.2}"));
+            out.push(format!("{base}?videoID={video_id}&time={t:.2}"));
         }
-        out.push(format!("{THUMB_CDN}?videoID={video_id}"));
+        out.push(format!("{base}?videoID={video_id}"));
         out
+    }
+
+    /// Returns candidate DeArrow thumbnail URLs (specific timestamp first, then DeArrow auto-frame).
+    pub fn thumbnail_urls(&self, video_id: &str) -> Vec<String> {
+        self.thumbnail_urls_with_base(video_id, THUMB_CDN)
     }
 }
 

@@ -65,8 +65,6 @@ pub struct DlOptions {
     pub naming: u8,
     pub channel_folder: bool,
     pub playlist_folder: bool,
-    /// More yt-dlp options, for people who know them.
-    pub extra: String,
     // Only for one download, never remembered.
     #[serde(skip)]
     pub from: String,
@@ -99,7 +97,6 @@ impl Default for DlOptions {
             naming: 0,
             channel_folder: false,
             playlist_folder: true,
-            extra: String::new(),
             from: String::new(),
             to: String::new(),
             exact: String::new(),
@@ -151,7 +148,7 @@ impl DlOptions {
 }
 
 /// Settings of the queue as a whole, copied from the person's settings when they change.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
     pub at_once: usize,
     /// In KB/s; 0 is no limit.
@@ -160,6 +157,21 @@ pub struct Rules {
     pub browser: String,
     pub sponsor_api: String,
     pub cut: Vec<String>,
+    pub auto_update_tools: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            at_once: 0,
+            limit: 0,
+            proxy: String::new(),
+            browser: String::new(),
+            sponsor_api: String::new(),
+            cut: Vec::new(),
+            auto_update_tools: true,
+        }
+    }
 }
 
 impl Rules {
@@ -179,6 +191,7 @@ impl Rules {
                 })
                 .map(|(_, k)| k.key.to_string())
                 .collect(),
+            auto_update_tools: s.auto_update_tools,
         }
     }
 }
@@ -338,8 +351,9 @@ fn arguments(o: &DlOptions, r: &Rules, work: &Path, ffmpeg: bool) -> Result<Vec<
     if r.limit > 0 {
         add(&["--limit-rate", &format!("{}K", r.limit)]);
     }
-    if !r.proxy.is_empty() {
-        add(&["--proxy", &r.proxy]);
+    let proxy = crate::api::normalize_proxy_url(&r.proxy);
+    if !proxy.is_empty() {
+        add(&["--proxy", &proxy]);
     }
     if !r.browser.is_empty() {
         add(&["--cookies-from-browser", &r.browser]);
@@ -358,7 +372,7 @@ fn arguments(o: &DlOptions, r: &Rules, work: &Path, ffmpeg: bool) -> Result<Vec<
         "--paths",
         &work.to_string_lossy(),
         "--output",
-        &format!("{folder}{name} [%(id)s]{suffix}.%(ext)s"),
+        &format!("{folder}{name}{suffix}.%(ext)s"),
         "--write-thumbnail",
         "--output",
         "thumbnail:cover/%(id)s.%(ext)s",
@@ -366,7 +380,6 @@ fn arguments(o: &DlOptions, r: &Rules, work: &Path, ffmpeg: bool) -> Result<Vec<
         "--concurrent-fragments",
         "4",
     ]);
-    a.extend(crate::mpv::split_shell_words(&o.extra));
     Ok(a)
 }
 
@@ -407,15 +420,17 @@ pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
 #[derive(Clone)]
 struct Tools {
     dir: PathBuf,
-    busy: Arc<Mutex<()>>,
+    /// Held while tools are fetched. Remembers when an update last failed.
+    busy: Arc<Mutex<Option<Instant>>>,
 }
 
-fn fetch_bytes(url: &str, proxy: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch_bytes(url: &str, proxy: &str) -> Result<Vec<u8>, String> {
     let mut cfg = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(Duration::from_secs(900)));
-    if let Some(p) = crate::api::validate_proxy(proxy)? {
-        cfg = cfg.proxy(Some(p));
+    match crate::api::validate_proxy(proxy)? {
+        Some(p) => cfg = cfg.proxy(Some(p)),
+        None => cfg = cfg.proxy(None),
     }
     let agent: ureq::Agent = cfg.build().into();
     agent
@@ -525,9 +540,9 @@ impl Tools {
         self.install("yt-dlp/yt-dlp", asset, "yt-dlp", proxy)
     }
 
-    /// Makes sure yt-dlp is there and not older than a week.
-    fn ready(&self, proxy: &str) -> Result<Ready, String> {
-        let _one = self.busy.lock().unwrap();
+    /// Makes sure yt-dlp is there and, when `auto_update` is enabled, not older than a week.
+    fn ready(&self, proxy: &str, auto_update: bool) -> Result<Ready, String> {
+        let mut failed = self.busy.lock().unwrap();
         let own = self.path("yt-dlp");
         let fresh = |f: &Path| {
             fs::metadata(f)
@@ -536,12 +551,21 @@ impl Tools {
         };
         let mut program = own.clone();
         if !own.is_file() {
-            if let Err(e) = self.update_locked(proxy) {
+            if !auto_update {
+                program = find_program("yt-dlp").ok_or_else(|| {
+                    "yt-dlp isn't installed and automatic tool updates are off in Advanced settings."
+                        .to_string()
+                })?;
+            } else if let Err(e) = self.update_locked(proxy) {
                 program = find_program("yt-dlp").ok_or(e)?;
             }
-        } else if !fresh(&self.dir.join("yt-dlp.version")) {
+        } else if auto_update
+            && !fresh(&self.dir.join("yt-dlp.version"))
+            // Offline or blocked: don't make every video wait for another try.
+            && failed.is_none_or(|t| t.elapsed() > Duration::from_secs(3600))
+        {
             // An older one still works, so not reaching the internet is no reason to stop.
-            let _ = self.update_locked(proxy);
+            *failed = self.update_locked(proxy).err().map(|_| Instant::now());
         }
         let mut runtimes: Vec<String> = ["deno", "node", "bun"]
             .into_iter()
@@ -549,7 +573,7 @@ impl Tools {
             .collect();
         if runtimes.is_empty() {
             let qjs = self.path("qjs");
-            if !qjs.is_file() {
+            if auto_update && !qjs.is_file() {
                 if let Some(asset) = qjs_asset() {
                     let _ = self.install("quickjs-ng/quickjs", asset, "qjs", proxy);
                 }
@@ -795,6 +819,12 @@ pub struct Job {
     pub root: PathBuf,
     pub folder: String,
     pub state: State,
+    #[serde(default)]
+    pub batch_id: Option<u64>,
+    #[serde(default)]
+    pub index: Option<usize>,
+    #[serde(default)]
+    pub index_width: usize,
     #[serde(skip)]
     pub got: u64,
     #[serde(skip)]
@@ -815,6 +845,30 @@ impl Job {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Batch {
+    pub id: u64,
+    pub title: String,
+    pub folder: String,
+    pub root: PathBuf,
+    pub total: usize,
+    pub done: usize,
+    pub skipped: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatchSummary {
+    pub queued: usize,
+    pub skipped: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedQueue {
+    jobs: Vec<Job>,
+    #[serde(default)]
+    batches: Vec<Batch>,
+}
+
 pub enum News {
     Done(String),
     Failed(String),
@@ -823,6 +877,7 @@ pub enum News {
 #[derive(Default)]
 struct Queue {
     jobs: Vec<Job>,
+    batches: Vec<Batch>,
     pids: HashMap<u64, u32>,
     /// Jobs with a worker thread, which may still be winding down after a pause.
     live: HashSet<u64>,
@@ -857,12 +912,25 @@ impl Downloads {
             next: 1,
             ..Default::default()
         };
-        if let Some(jobs) = memory
+        let saved = memory
             .as_ref()
             .and_then(|m| fs::read(m).ok())
-            .and_then(|b| serde_json::from_slice::<Vec<Job>>(&b).ok())
-        {
-            q.jobs = jobs;
+            .and_then(|b| {
+                serde_json::from_slice::<SavedQueue>(&b).ok().or_else(|| {
+                    serde_json::from_slice::<Vec<Job>>(&b)
+                        .ok()
+                        .map(|jobs| SavedQueue {
+                            jobs,
+                            batches: Vec::new(),
+                        })
+                })
+            });
+        if let Some(saved) = saved {
+            q.jobs = saved.jobs;
+            q.batches = saved.batches;
+            for b in &q.batches {
+                q.next = q.next.max(b.id + 1);
+            }
             for j in &mut q.jobs {
                 q.next = q.next.max(j.id + 1);
                 [j.opts.from, j.opts.to, j.opts.exact] = j.once.clone();
@@ -888,6 +956,10 @@ impl Downloads {
 
     pub fn jobs(&self) -> Vec<Job> {
         self.q.lock().unwrap().jobs.clone()
+    }
+
+    pub fn batches(&self) -> Vec<Batch> {
+        self.q.lock().unwrap().batches.clone()
     }
 
     /// The running, waiting or paused download of a video.
@@ -916,18 +988,22 @@ impl Downloads {
 
     /// Asks what a video offers. Runs on a background thread.
     pub fn probe(&self, id: &str) -> Result<Probe, String> {
+        if !crate::util::is_id(id) {
+            return Err("That doesn't look like a valid video ID.".into());
+        }
         let rules = self.q.lock().unwrap().rules.clone();
-        let tool = self.tools.ready(&rules.proxy)?;
+        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
         c.args(["-J", "--no-playlist", "--no-warnings"]);
-        if !rules.proxy.is_empty() {
-            c.args(["--proxy", &rules.proxy]);
+        if !proxy.is_empty() {
+            c.args(["--proxy", &proxy]);
         }
         if !rules.browser.is_empty() {
             c.args(["--cookies-from-browser", &rules.browser]);
         }
         let out = c
-            .arg(watch_url(id))
+            .args(["--", &watch_url(id)])
             .output()
             .map_err(|e| format!("The downloader didn't start: {e}"))?;
         match serde_json::from_slice::<Value>(&out.stdout) {
@@ -936,9 +1012,155 @@ impl Downloads {
         }
     }
 
-    pub fn add(&self, video: Video, opts: DlOptions, root: PathBuf, folder: &str) {
+    /// Fetches full video or livestream details via yt-dlp as a fallback or live-stream resolver.
+    pub fn fetch_ytdlp_details(&self, id: &str) -> Result<Details, String> {
+        if !crate::util::is_id(id) {
+            return Err("That doesn't look like a valid video ID.".into());
+        }
+        let rules = self.q.lock().unwrap().rules.clone();
+        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
+        let mut c = tool.command();
+        c.args([
+            "-J",
+            "--no-playlist",
+            "--no-warnings",
+            "--retries",
+            "1",
+            "--extractor-retries",
+            "1",
+        ]);
+        if !proxy.is_empty() {
+            c.args(["--proxy", &proxy]);
+        }
+        let out = c
+            .args(["--", &watch_url(id)])
+            .output()
+            .map_err(|e| format!("The downloader didn't start: {e}"))?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let json: Value = serde_json::from_slice(&out.stdout)
+            .map_err(|_| friendly(last_error(&stderr)))?;
+        if !out.status.success() && !json["formats"].is_array() && json["manifest_url"].is_null() {
+            return Err(friendly(last_error(&stderr)));
+        }
+        parse_ytdlp_details(&json, id)
+    }
+
+    /// Fetches a single subtitle language with yt-dlp into a temporary subdirectory of `cache_dir`.
+    /// Never retries in a loop and refuses wildcards, lists, or flags in `lang`.
+    pub fn fetch_subtitle_ytdlp(
+        &self,
+        id: &str,
+        lang: &str,
+        cache_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        if !crate::util::is_id(id) {
+            return Err("That doesn't look like a valid video ID.".into());
+        }
+        let lang = lang.trim();
+        if lang.is_empty()
+            || lang.len() > 16
+            || !lang
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("That subtitle language isn't valid.".into());
+        }
+        let temp_dir = cache_dir.join(format!(
+            "tmp-{id}-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        fs::create_dir_all(&temp_dir)
+            .map_err(|e| format!("Couldn't prepare a subtitle cache folder: {e}"))?;
+        let rules = self.q.lock().unwrap().rules.clone();
+        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let tool = match self.tools.ready(&proxy, rules.auto_update_tools) {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&temp_dir);
+                return Err(e);
+            }
+        };
+        let mut c = tool.command();
+        c.args([
+            "--no-playlist",
+            "--no-warnings",
+            "--skip-download",
+            "--retries",
+            "0",
+            "--extractor-retries",
+            "0",
+            "--fragment-retries",
+            "0",
+            "--write-subs",
+            "--write-auto-subs",
+            "--sub-langs",
+            lang,
+            "--sub-format",
+            "srt/vtt/best",
+            "-o",
+        ])
+        .arg(temp_dir.join("%(id)s.%(ext)s"));
+        if !proxy.is_empty() {
+            c.args(["--proxy", &proxy]);
+        }
+        let out = match c.args(["--", &watch_url(id)]).output() {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&temp_dir);
+                return Err(format!("The downloader didn't start: {e}"));
+            }
+        };
+        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        if stderr.contains("429") || stderr.contains("too many requests") {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(
+                "YouTube rate-limited subtitle downloads (too many requests). Try again later."
+                    .into(),
+            );
+        }
+        let mut srt = None;
+        let mut vtt = None;
+        if let Ok(rd) = fs::read_dir(&temp_dir) {
+            let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for p in paths {
+                if !p.is_file() {
+                    continue;
+                }
+                match p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_lowercase())
+                    .as_deref()
+                {
+                    Some("srt") if srt.is_none() => srt = Some(p),
+                    Some("vtt") if vtt.is_none() => vtt = Some(p),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(found) = srt.or(vtt) {
+            Ok(found)
+        } else {
+            let _ = fs::remove_dir_all(&temp_dir);
+            Err("No subtitles were found for that language.".into())
+        }
+    }
+
+    pub fn add(
+        &self,
+        video: Video,
+        opts: DlOptions,
+        root: PathBuf,
+        folder: &str,
+    ) -> Result<(), String> {
+        if !crate::util::is_id(&video.id) {
+            return Err("That doesn't look like a valid video ID.".into());
+        }
         if !self.allowed {
-            return;
+            return Ok(());
         }
         {
             let mut q = self.q.lock().unwrap();
@@ -952,6 +1174,9 @@ impl Downloads {
                 root,
                 folder: clean_name(folder),
                 state: State::Waiting,
+                batch_id: None,
+                index: None,
+                index_width: 0,
                 got: 0,
                 total: 0,
                 speed: 0.0,
@@ -959,6 +1184,176 @@ impl Downloads {
                 stage: String::new(),
                 error: String::new(),
             });
+        }
+        self.remember();
+        self.pump();
+        Ok(())
+    }
+
+    pub fn add_batch(
+        &self,
+        videos: Vec<Video>,
+        opts: DlOptions,
+        root: PathBuf,
+        title: &str,
+        skip_existing: bool,
+    ) -> Result<BatchSummary, String> {
+        if !self.allowed {
+            return Ok(BatchSummary::default());
+        }
+        let folder = if opts.playlist_folder && !title.trim().is_empty() {
+            clean_name(title)
+        } else {
+            String::new()
+        };
+        let valid: Vec<Video> = videos
+            .into_iter()
+            .filter(|v| crate::util::is_id(&v.id))
+            .collect();
+        let total = valid.len();
+        let index_width = total.to_string().len().max(2);
+        let mut skipped = 0usize;
+        let mut candidates = Vec::new();
+        for (i, v) in valid.into_iter().enumerate() {
+            let track_num = i + 1;
+            if skip_existing && self.library.find_in_folder(&folder, &v.id).is_some() {
+                skipped += 1;
+                continue;
+            }
+            candidates.push((track_num, v));
+        }
+        let queued = {
+            let mut q = self.q.lock().unwrap();
+            let mut to_add = Vec::new();
+            for (track_num, v) in candidates {
+                if skip_existing
+                    && q.jobs
+                        .iter()
+                        .any(|j| j.video.id == v.id && j.folder == folder)
+                {
+                    skipped += 1;
+                    continue;
+                }
+                to_add.push((track_num, v));
+            }
+            if to_add.is_empty() {
+                return Ok(BatchSummary { queued: 0, skipped });
+            }
+            let batch_id = q.next;
+            q.next += 1;
+            let queued = to_add.len();
+            let batch_title = {
+                let t = title.trim();
+                if t.is_empty() {
+                    "Playlist".to_string()
+                } else {
+                    t.to_string()
+                }
+            };
+            q.batches.push(Batch {
+                id: batch_id,
+                title: batch_title,
+                folder: folder.clone(),
+                root: root.clone(),
+                total,
+                done: 0,
+                skipped,
+            });
+            for (track_num, video) in to_add {
+                let id = q.next;
+                q.next += 1;
+                q.jobs.push(Job {
+                    id,
+                    video,
+                    once: [opts.from.clone(), opts.to.clone(), opts.exact.clone()],
+                    opts: opts.clone(),
+                    root: root.clone(),
+                    folder: folder.clone(),
+                    state: State::Waiting,
+                    batch_id: Some(batch_id),
+                    index: Some(track_num),
+                    index_width,
+                    got: 0,
+                    total: 0,
+                    speed: 0.0,
+                    eta: 0,
+                    stage: String::new(),
+                    error: String::new(),
+                });
+            }
+            queued
+        };
+        self.remember();
+        self.pump();
+        Ok(BatchSummary { queued, skipped })
+    }
+
+    pub fn pause_batch(&self, batch_id: u64) {
+        let pids: Vec<u32> = {
+            let mut q = self.q.lock().unwrap();
+            let q = &mut *q;
+            let mut pids = Vec::new();
+            for j in &mut q.jobs {
+                if j.batch_id == Some(batch_id) && matches!(j.state, State::Waiting | State::Running)
+                {
+                    j.state = State::Paused;
+                    j.speed = 0.0;
+                    if let Some(p) = q.pids.get(&j.id).copied() {
+                        pids.push(p);
+                    }
+                }
+            }
+            pids
+        };
+        for p in pids {
+            stop(p, false);
+        }
+        self.remember();
+        self.pump();
+    }
+
+    pub fn resume_batch(&self, batch_id: u64) {
+        if !self.allowed {
+            return;
+        }
+        {
+            let mut q = self.q.lock().unwrap();
+            for j in &mut q.jobs {
+                if j.batch_id == Some(batch_id) && j.state == State::Paused {
+                    j.state = State::Waiting;
+                    j.error.clear();
+                }
+            }
+        }
+        self.remember();
+        self.pump();
+    }
+
+    pub fn cancel_batch(&self, batch_id: u64) {
+        let removed: Vec<(Option<u32>, Job, bool)> = {
+            let mut q = self.q.lock().unwrap();
+            let mut removed = Vec::new();
+            let mut i = 0;
+            while i < q.jobs.len() {
+                if q.jobs[i].batch_id == Some(batch_id) {
+                    let j = q.jobs.remove(i);
+                    let pid = q.pids.get(&j.id).copied();
+                    let live = q.live.contains(&j.id);
+                    removed.push((pid, j, live));
+                } else {
+                    i += 1;
+                }
+            }
+            q.batches.retain(|b| b.id != batch_id);
+            removed
+        };
+        for (pid, job, live) in removed {
+            if let Some(p) = pid {
+                stop(p, false);
+            }
+            if !live {
+                clear_work(&job);
+            }
         }
         self.remember();
         self.pump();
@@ -1000,6 +1395,11 @@ impl Downloads {
             let mut q = self.q.lock().unwrap();
             let at = q.jobs.iter().position(|j| j.id == id);
             let job = at.map(|i| q.jobs.remove(i));
+            if let Some(bid) = job.as_ref().and_then(|j| j.batch_id) {
+                if !q.jobs.iter().any(|j| j.batch_id == Some(bid)) {
+                    q.batches.retain(|b| b.id != bid);
+                }
+            }
             (q.pids.get(&id).copied(), job, q.live.contains(&id))
         };
         if let Some(p) = pid {
@@ -1014,6 +1414,10 @@ impl Downloads {
     }
 
     /// When the app closes: programs stop, and the queue is kept for next time.
+    pub fn busy(&self) -> bool {
+        !self.q.lock().unwrap().pids.is_empty()
+    }
+
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.remember();
@@ -1032,13 +1436,19 @@ impl Downloads {
 
     fn remember(&self) {
         let Some(m) = &self.memory else { return };
-        let jobs = self.jobs();
-        if let Ok(b) = serde_json::to_vec(&jobs) {
+        let saved = {
+            let q = self.q.lock().unwrap();
+            SavedQueue {
+                jobs: q.jobs.clone(),
+                batches: q.batches.clone(),
+            }
+        };
+        if let Ok(b) = serde_json::to_vec(&saved) {
             if let Some(d) = m.parent() {
                 let _ = fs::create_dir_all(d);
             }
             let part = m.with_extension("json.new");
-            if fs::write(&part, b).is_ok() {
+            if crate::util::write_private_file(&part, b).is_ok() {
                 let _ = fs::rename(&part, m);
             }
         }
@@ -1090,8 +1500,25 @@ impl Downloads {
                 None => clear_work(&job),
                 Some(i) => match result {
                     Ok(name) => {
-                        q.jobs.remove(i);
-                        q.news.push_back(News::Done(name));
+                        let finished = q.jobs.remove(i);
+                        if let Some(bid) = finished.batch_id {
+                            if let Some(b_idx) = q.batches.iter().position(|b| b.id == bid) {
+                                q.batches[b_idx].done += 1;
+                                let remaining = q.jobs.iter().any(|j| j.batch_id == Some(bid));
+                                if !remaining {
+                                    let b = q.batches.remove(b_idx);
+                                    q.news.push_back(News::Done(format!(
+                                        "{} ({})",
+                                        b.title,
+                                        crate::util::count(b.done, "video")
+                                    )));
+                                }
+                            } else {
+                                q.news.push_back(News::Done(name));
+                            }
+                        } else {
+                            q.news.push_back(News::Done(name));
+                        }
                         clear_work(&job);
                     }
                     Err(e) if q.jobs[i].state == State::Running => {
@@ -1114,6 +1541,9 @@ impl Downloads {
     }
 
     fn run(&self, job: &Job) -> Result<String, String> {
+        if !crate::util::is_id(&job.video.id) {
+            return Err("That doesn't look like a valid video ID.".into());
+        }
         let id = job.id;
         let rules = self.q.lock().unwrap().rules.clone();
         if self.tools.version().is_none() {
@@ -1121,7 +1551,8 @@ impl Downloads {
                 j.stage = "Getting the downloader (first time only)…".into()
             });
         }
-        let tool = self.tools.ready(&rules.proxy)?;
+        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
         let work = work_dir(job);
         fs::create_dir_all(&work).map_err(|e| {
             friendly(&format!(
@@ -1335,6 +1766,30 @@ pub fn clean_name(s: &str) -> String {
     s.trim_matches([' ', '.']).to_string()
 }
 
+/// Strips a trailing ` [11-char-id]` suffix from a staged filename stem if present.
+fn strip_id_suffix(stem: &str) -> String {
+    if let Some(without_bracket) = stem.strip_suffix(']') {
+        if let Some(open) = without_bracket.rfind(" [") {
+            let maybe_id = &without_bracket[open + 2..];
+            if crate::util::is_id(maybe_id) {
+                return without_bracket[..open].trim().to_string();
+            }
+        }
+    }
+    stem.trim().to_string()
+}
+
+fn has_media_file(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let p = e.path();
+            p.is_file() && is_media(&p)
+        })
+}
+
 /// Moves a finished download out of its work folder and writes down what it is.
 fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
     let made = PathBuf::from(info["filepath"].as_str().unwrap_or(""));
@@ -1342,15 +1797,17 @@ fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
         return Err("The finished file went missing. Try again.".into());
     }
     let inside = made.strip_prefix(work).unwrap_or(&made);
-    let mut to = job.root.clone();
-    if !job.folder.is_empty() {
-        to.push(&job.folder);
+    let mut base_dir = job.root.clone();
+    let folder = clean_name(&job.folder);
+    if !folder.is_empty() {
+        base_dir.push(&folder);
     }
     if let Some(p) = inside.parent() {
-        to.push(p);
+        if !p.as_os_str().is_empty() {
+            base_dir.push(p);
+        }
     }
-    fs::create_dir_all(&to).map_err(|e| friendly(&e.to_string()))?;
-    let stem = made
+    let made_stem = made
         .file_stem()
         .unwrap_or_default()
         .to_string_lossy()
@@ -1360,33 +1817,93 @@ fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    // Never over a file that is already there.
-    let mut name = stem.clone();
+    let base_stem = {
+        let stripped = strip_id_suffix(&made_stem);
+        let trimmed = stripped.trim_matches([' ', '.']);
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else {
+            let fallback = clean_name(&job.video.title);
+            if fallback.is_empty() {
+                "Video".to_string()
+            } else {
+                fallback
+            }
+        }
+    };
+    let dir_name = if let Some(idx) = job.index {
+        let w = job.index_width.max(2);
+        format!("{idx:0w$} - {base_stem}")
+    } else {
+        base_stem.clone()
+    };
+    let target_filename = if ext.is_empty() {
+        base_stem.clone()
+    } else {
+        format!("{base_stem}.{ext}")
+    };
+    // Avoid colliding with an existing per-video folder that already contains a media file.
+    let mut chosen_dir = dir_name.clone();
     let mut n = 2;
-    while to.join(format!("{name}.{ext}")).exists() {
-        name = format!("{stem} ({n})");
+    loop {
+        let candidate = base_dir.join(&chosen_dir);
+        if !candidate.exists()
+            || (!has_media_file(&candidate) && !candidate.join(&target_filename).exists())
+        {
+            break;
+        }
+        chosen_dir = format!("{dir_name} ({n})");
         n += 1;
     }
-    let target = to.join(format!("{name}.{ext}"));
+    let dest_dir = base_dir.join(&chosen_dir);
+    fs::create_dir_all(&dest_dir).map_err(|e| friendly(&e.to_string()))?;
+    let target = dest_dir.join(&target_filename);
     // Subtitles first: the video appearing means that everything is there.
     if let Some(from) = made.parent() {
         for f in fs::read_dir(from).into_iter().flatten().flatten() {
             let old = f.file_name().to_string_lossy().into_owned();
-            if let Some(rest) = old.strip_prefix(&stem) {
-                if [".srt", ".vtt", ".ass"].iter().any(|e| rest.ends_with(e)) {
-                    let _ = fs::rename(f.path(), to.join(format!("{name}{rest}")));
+            if let Some(rest) = old.strip_prefix(&made_stem) {
+                if !rest.starts_with('.') {
+                    continue;
+                }
+                let Some((lang_part, sub_ext)) = rest.rsplit_once('.') else {
+                    continue;
+                };
+                if sub_ext.eq_ignore_ascii_case("vtt") {
+                    if let Ok(text) = fs::read_to_string(f.path()) {
+                        let srt = crate::subtitles::vtt_to_srt(&text);
+                        let srt_path = dest_dir.join(format!("{base_stem}{lang_part}.srt"));
+                        if fs::write(&srt_path, srt).is_ok() {
+                            let _ = fs::remove_file(f.path());
+                        }
+                    } else {
+                        let _ = fs::rename(f.path(), dest_dir.join(format!("{base_stem}{rest}")));
+                    }
+                } else if sub_ext.eq_ignore_ascii_case("srt")
+                    || sub_ext.eq_ignore_ascii_case("ass")
+                {
+                    let _ = fs::rename(f.path(), dest_dir.join(format!("{base_stem}{rest}")));
                 }
             }
         }
     }
-    let covers = job.root.join(HIDDEN).join("covers");
-    let _ = fs::create_dir_all(&covers);
     for f in fs::read_dir(work.join("cover"))
         .into_iter()
         .flatten()
         .flatten()
     {
-        let _ = fs::rename(f.path(), covers.join(f.file_name()));
+        let p = f.path();
+        if !p.is_file() {
+            continue;
+        }
+        let cover_ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !cover_ext.is_empty() {
+            let _ = fs::rename(&p, dest_dir.join(format!("cover.{cover_ext}")));
+        }
     }
     let text = |k: &str| info[k].as_str().unwrap_or("").to_string();
     let num = |k: &str| info[k].as_f64().map(|n| n as i64);
@@ -1493,6 +2010,8 @@ pub struct Item {
     pub path: PathBuf,
     /// The video itself, under its "file:" id.
     pub video: Video,
+    /// The original 11-character YouTube video ID, if known.
+    pub yt_id: Option<String>,
     pub audio: bool,
     pub size: u64,
     pub height: i64,
@@ -1569,9 +2088,51 @@ impl Library {
         let of = |audio: bool| {
             items
                 .iter()
-                .find(|i| i.audio == audio && real_id(&i.video.id) == Some(youtube_id))
+                .find(|i| i.audio == audio && i.yt_id.as_deref() == Some(youtube_id))
         };
         of(false).or(of(true)).cloned()
+    }
+
+    pub fn find_in_folder(&self, folder: &str, youtube_id: &str) -> Option<Item> {
+        if youtube_id.is_empty() {
+            return None;
+        }
+        let prefix = (!folder.is_empty()).then(|| format!("{folder}/"));
+        let in_folder = |i: &&Item| match &prefix {
+            None => true,
+            Some(pfx) => i.folder == folder || i.folder.starts_with(pfx.as_str()),
+        };
+        let items = self.items();
+        let of = |audio: bool| {
+            items
+                .iter()
+                .filter(in_folder)
+                .find(|i| i.audio == audio && i.yt_id.as_deref() == Some(youtube_id))
+        };
+        of(false).or(of(true)).cloned()
+    }
+
+    /// How many of these videos are already saved in a folder ("" is anywhere).
+    pub fn saved_in_folder(&self, folder: &str, videos: &[Video]) -> usize {
+        let items = self.items();
+        let prefix = format!("{folder}/");
+        let have: HashSet<&str> = items
+            .iter()
+            .filter(|i| folder.is_empty() || i.folder == folder || i.folder.starts_with(&prefix))
+            .filter_map(|i| i.yt_id.as_deref())
+            .collect();
+        videos.iter().filter(|v| have.contains(&*v.id)).count()
+    }
+
+    pub fn yt_id_for(&self, id: &str) -> Option<String> {
+        if crate::util::is_id(id) {
+            return Some(id.to_string());
+        }
+        self.items()
+            .iter()
+            .find(|i| i.video.id == id)
+            .and_then(|i| i.yt_id.clone())
+            .or_else(|| real_id(id).map(str::to_string))
     }
 
     /// Looks through the folder again if the last look is older than `seconds`.
@@ -1648,6 +2209,10 @@ pub fn is_audio(p: &Path) -> bool {
     is_kind(p, &AUDIO_KINDS)
 }
 
+fn is_media(p: &Path) -> bool {
+    is_kind(p, &VIDEO_KINDS) || is_kind(p, &AUDIO_KINDS)
+}
+
 /// A path as people write it, with "~" for their own folder.
 pub fn short_path(p: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1687,7 +2252,7 @@ fn scan(
             }
             // Links are followed for files, never for folders, which could go round in circles.
             if f.file_type().is_ok_and(|t| t.is_dir()) {
-                if depth < 3 {
+                if depth < 4 {
                     dirs.push((path, depth + 1));
                 }
                 continue;
@@ -1737,6 +2302,9 @@ fn scan(
                 }
                 None => it.video.title = title_from(&path),
             }
+            it.yt_id = r
+                .and_then(|rec| crate::util::is_id(&rec.video.id).then(|| rec.video.id.clone()))
+                .or_else(|| real_id(&id).map(str::to_string));
             it.video.id = id;
             if let Some(m) = known.get(&(path.clone(), it.size, it.added)) {
                 it.video.length = m.length;
@@ -1869,16 +2437,410 @@ pub fn sidecars(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Deletes a download with its subtitles and what was written down about it.
-pub fn delete(root: &Path, path: &Path) -> Result<(), String> {
-    let subs = sidecars(path);
-    fs::remove_file(path).map_err(|e| format!("The file couldn't be deleted: {e}"))?;
-    for s in subs {
-        let _ = fs::remove_file(s);
+fn make_quality(label: String, height: i64, fps: i64, url: String, has_audio: bool) -> Quality {
+    let mut q = Quality::file(&url, height);
+    q.label = label;
+    q.fps = fps;
+    q.has_audio = has_audio;
+    q
+}
+
+fn quality_label(height: i64, fps: i64) -> String {
+    if fps > 30 {
+        format!("{height}p{fps}")
+    } else {
+        format!("{height}p")
     }
-    if let Ok(inside) = path.strip_prefix(root) {
+}
+
+/// Pure parser converting a `yt-dlp -J` JSON payload into `crate::api::Details`.
+/// Strictly filters all stream URLs through `crate::api::is_http_url`.
+pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, String> {
+    let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let num = |k: &str| v[k].as_i64().or_else(|| v[k].as_f64().map(|n| n as i64));
+    let id = {
+        let raw = text("id");
+        if raw.is_empty() {
+            fallback_id.to_string()
+        } else {
+            raw
+        }
+    };
+    if !crate::util::is_id(&id) {
+        return Err("That doesn't look like a valid video ID.".into());
+    }
+    let title = text("title");
+    let author = {
+        let ch = text("channel");
+        if ch.is_empty() {
+            text("uploader")
+        } else {
+            ch
+        }
+    };
+    let author_id = {
+        let cid = text("channel_id");
+        if cid.is_empty() {
+            text("uploader_id")
+        } else {
+            cid
+        }
+    };
+    let verified = v["channel_is_verified"].as_bool().unwrap_or(false);
+    let length = num("duration").unwrap_or(0);
+    let live_status = v["live_status"].as_str().unwrap_or("");
+    let live = v["is_live"].as_bool().unwrap_or(false) || live_status == "is_live";
+    let upcoming = live_status == "is_upcoming";
+    let views = if live {
+        num("concurrent_view_count").or_else(|| num("view_count"))
+    } else {
+        num("view_count")
+    };
+    let published = num("timestamp")
+        .or_else(|| num("release_timestamp"))
+        .unwrap_or(0);
+    let desc = text("description");
+    let likes = num("like_count").unwrap_or(0);
+    let sub_text = num("channel_follower_count")
+        .filter(|n| *n > 0)
+        .map(|n| format!("{} subscribers", crate::util::short(n)))
+        .unwrap_or_default();
+    let chapters = v["chapters"]
+        .as_array()
+        .filter(|arr| !arr.is_empty())
+        .map(|arr| {
+            arr.iter()
+                .map(|c| {
+                    (
+                        c["start_time"].as_f64().unwrap_or(0.0),
+                        c["title"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| crate::api::chapters(&desc, length));
+
+    let video = Video {
+        id,
+        title,
+        author,
+        author_id,
+        avatar: String::new(),
+        verified,
+        length,
+        views,
+        views_text: String::new(),
+        published,
+        published_text: String::new(),
+        live,
+        upcoming,
+        is_short: false,
+        desc: desc.clone(),
+    };
+
+    let none = Vec::new();
+    let formats = v["formats"].as_array().unwrap_or(&none);
+    let has_codec = |f: &Value, k: &str| {
+        f[k].as_str()
+            .is_some_and(|c| !c.is_empty() && c != "none")
+    };
+    fn proto(f: &Value) -> &str {
+        f["protocol"].as_str().unwrap_or("")
+    }
+    let rate = |f: &Value| {
+        f["tbr"]
+            .as_f64()
+            .or_else(|| f["vbr"].as_f64())
+            .or_else(|| f["abr"].as_f64())
+            .unwrap_or(0.0)
+    };
+    let is_m3u8 = |p: &str| matches!(p, "m3u8" | "m3u8_native");
+    let is_plain_http = |p: &str| matches!(p, "https" | "http");
+
+    let mut qualities: Vec<Quality> = Vec::new();
+    let mut audio_tracks: Vec<crate::api::AudioTrack> = Vec::new();
+    let mut audio: Option<String> = None;
+    let mut hls: Option<String> = None;
+
+    if live {
+        if let Some(m) = v["manifest_url"]
+            .as_str()
+            .filter(|u| crate::api::is_http_url(u))
+        {
+            hls = Some(m.to_string());
+        } else if let Some(u) = v["url"].as_str().filter(|u| {
+            crate::api::is_http_url(u)
+                && (u.contains(".m3u8") || is_m3u8(v["protocol"].as_str().unwrap_or("")))
+        }) {
+            hls = Some(u.to_string());
+        }
+        // YouTube offers each live quality twice: with sound (91-96…) and video-only
+        // (229-232, 269, 270…). A silent one is used only with a separate sound stream.
+        let live_audio = formats
+            .iter()
+            .filter(|f| {
+                is_m3u8(proto(f))
+                    && !has_codec(f, "vcodec")
+                    && f["height"].as_i64().unwrap_or(0) <= 0
+                    && f["url"].as_str().is_some_and(crate::api::is_http_url)
+            })
+            .max_by_key(|f| (rate(f) * 1000.0) as i64)
+            .and_then(|f| f["url"].as_str().map(String::from));
+        let mut live_q: Vec<(i64, i64, bool, i64, Quality)> = Vec::new();
+        for f in formats {
+            let p = proto(f);
+            let url = f["url"].as_str().unwrap_or("");
+            let height = f["height"].as_i64().unwrap_or(0);
+            if !is_m3u8(p) || !has_codec(f, "vcodec") || height <= 0 || !crate::api::is_http_url(url)
+            {
+                continue;
+            }
+            // Unknown audio (no codec listed at all) is taken as "has sound", like before.
+            let has_a = has_codec(f, "acodec") || f["acodec"].is_null();
+            let fps = f["fps"].as_f64().unwrap_or(30.0).round() as i64;
+            let bps = (rate(f) * 1000.0) as i64;
+            live_q.push((
+                height,
+                fps,
+                has_a,
+                bps,
+                make_quality(quality_label(height, fps), height, fps, url.to_string(), has_a),
+            ));
+        }
+        live_q.sort_by_key(|q| std::cmp::Reverse((q.0, q.1, q.2, q.3)));
+        let mut seen: HashSet<(i64, bool)> = HashSet::new();
+        for (h, fps, has_a, _, q) in live_q {
+            if !has_a && live_audio.is_none() {
+                continue;
+            }
+            if seen.insert((h, fps > 30)) {
+                qualities.push(q);
+            }
+        }
+        if qualities.iter().any(|q| !q.has_audio) {
+            audio = live_audio;
+        }
+    } else {
+        for f in formats {
+            let p = proto(f);
+            let url = f["url"].as_str().unwrap_or("");
+            if !is_plain_http(p) || !crate::api::is_http_url(url) {
+                continue;
+            }
+            if has_codec(f, "acodec") && !has_codec(f, "vcodec") {
+                let lang = f["language"].as_str().unwrap_or("").to_string();
+                let codec = f["acodec"].as_str().unwrap_or("").to_string();
+                let bitrate = (f["abr"].as_f64().or_else(|| f["tbr"].as_f64()).unwrap_or(0.0)
+                    * 1000.0) as i64;
+                let note = f["format_note"].as_str().unwrap_or("");
+                let note_low = note.to_lowercase();
+                let is_original = note_low.contains("original")
+                    || f["language_preference"].as_i64().unwrap_or(0) >= 10
+                    || lang.is_empty();
+                let is_drc = note_low.contains("drc") || url.contains("drc=1");
+                let label = if !note.is_empty() {
+                    note.to_string()
+                } else if !lang.is_empty() {
+                    lang.to_uppercase()
+                } else if is_original {
+                    "Original".into()
+                } else {
+                    "Audio".into()
+                };
+                let track = crate::api::AudioTrack {
+                    url: url.to_string(),
+                    label,
+                    lang,
+                    codec,
+                    bitrate,
+                    is_original,
+                    is_drc,
+                };
+                match audio_tracks.iter_mut().find(|t| t.lang == track.lang && t.is_drc == track.is_drc) {
+                    Some(existing) if track.bitrate > existing.bitrate => *existing = track,
+                    Some(_) => {}
+                    None => audio_tracks.push(track),
+                }
+            }
+        }
+        audio_tracks.sort_by(|a, b| {
+            b.is_original
+                .cmp(&a.is_original)
+                .then(a.is_drc.cmp(&b.is_drc))
+                .then(b.bitrate.cmp(&a.bitrate))
+        });
+        audio = crate::api::select_audio_track(&audio_tracks, "")
+            .map(|i| audio_tracks[i].url.clone());
+
+        let mut vod_q: Vec<(i64, i64, bool, i64, Quality)> = Vec::new();
+        for f in formats {
+            let p = proto(f);
+            let url = f["url"].as_str().unwrap_or("");
+            let height = f["height"].as_i64().unwrap_or(0);
+            if !is_plain_http(p) || height <= 0 || !crate::api::is_http_url(url) {
+                continue;
+            }
+            let has_v = has_codec(f, "vcodec");
+            let has_a = has_codec(f, "acodec");
+            if !has_v {
+                continue;
+            }
+            if !has_a && audio.is_none() {
+                continue;
+            }
+            let fps = f["fps"].as_f64().unwrap_or(30.0).round() as i64;
+            let bps = (rate(f) * 1000.0) as i64;
+            vod_q.push((
+                height,
+                fps,
+                has_a,
+                bps,
+                make_quality(quality_label(height, fps), height, fps, url.to_string(), has_a),
+            ));
+        }
+        if vod_q.is_empty() {
+            for f in formats {
+                let p = proto(f);
+                let url = f["url"].as_str().unwrap_or("");
+                let height = f["height"].as_i64().unwrap_or(0);
+                if !is_m3u8(p)
+                    || !has_codec(f, "vcodec")
+                    || height <= 0
+                    || !crate::api::is_http_url(url)
+                {
+                    continue;
+                }
+                // Silent copies would play without sound here: only take ones with audio.
+                if !(has_codec(f, "acodec") || f["acodec"].is_null()) {
+                    continue;
+                }
+                let fps = f["fps"].as_f64().unwrap_or(30.0).round() as i64;
+                let bps = (rate(f) * 1000.0) as i64;
+                vod_q.push((
+                    height,
+                    fps,
+                    true,
+                    bps,
+                    make_quality(quality_label(height, fps), height, fps, url.to_string(), true),
+                ));
+            }
+            if vod_q.is_empty() {
+                if let Some(m) = v["manifest_url"]
+                    .as_str()
+                    .filter(|u| crate::api::is_http_url(u))
+                {
+                    hls = Some(m.to_string());
+                }
+            }
+        }
+        vod_q.sort_by_key(|q| std::cmp::Reverse((q.0, q.1, q.2, q.3)));
+        let mut seen: HashSet<(i64, bool, bool)> = HashSet::new();
+        for (h, fps, has_a, _, q) in vod_q {
+            if seen.insert((h, fps > 30, has_a)) {
+                qualities.push(q);
+            }
+        }
+    }
+
+    Ok(Details {
+        video,
+        desc,
+        likes,
+        sub_text,
+        qualities,
+        audio,
+        audio_tracks,
+        hls,
+        dash: None,
+        captions: Vec::new(),
+        related: Vec::new(),
+        storyboard: None,
+        chapters,
+        problem: None,
+    })
+}
+
+/// Returns the canonicalized path only if `path` is an existing regular file strictly inside `root`.
+pub fn path_inside(root: &Path, path: &Path) -> Option<PathBuf> {
+    let canon_root = fs::canonicalize(root).ok()?;
+    let canon_path = fs::canonicalize(path).ok()?;
+    if canon_path.starts_with(&canon_root) && canon_path != canon_root && canon_path.is_file() {
+        Some(canon_path)
+    } else {
+        None
+    }
+}
+
+/// Deletes a download with its subtitles, cover, metadata, and now-empty containing folders.
+pub fn delete(root: &Path, path: &Path) -> Result<(), String> {
+    let canon_root =
+        fs::canonicalize(root).map_err(|e| format!("Download folder isn't available: {e}"))?;
+    let canon_path = path_inside(root, path)
+        .ok_or("Refused to delete a file outside the download folder.")?;
+    // "Talk.mp4" must not take "Talk.part 2.en.srt" that belongs to "Talk.part 2.mp4".
+    let others: Vec<String> = fs::read_dir(canon_path.parent().unwrap_or(&canon_root))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p != &canon_path && p.is_file() && is_media(p))
+        .filter_map(|p| p.file_stem().map(|s| format!("{}.", s.to_string_lossy())))
+        .collect();
+    let subs: Vec<PathBuf> = sidecars(&canon_path)
+        .into_iter()
+        .filter(|s| {
+            let name = s.file_name().unwrap_or_default().to_string_lossy();
+            !others.iter().any(|o| name.starts_with(o.as_str()))
+        })
+        .collect();
+    fs::remove_file(&canon_path).map_err(|e| format!("The file couldn't be deleted: {e}"))?;
+    for s in subs {
+        if path_inside(root, &s).is_some() {
+            let _ = fs::remove_file(s);
+        }
+    }
+    if let Some(parent) = canon_path.parent() {
+        if let Some(stem) = canon_path.file_stem() {
+            let stem = stem.to_string_lossy();
+            for ext in ["jpg", "webp", "png"] {
+                let f = parent.join(format!("{stem}.{ext}"));
+                if path_inside(root, &f).is_some() {
+                    let _ = fs::remove_file(f);
+                }
+            }
+        }
+        if parent != canon_root && parent.starts_with(&canon_root) {
+            let has_other_media = fs::read_dir(parent)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    let p = e.path();
+                    p.is_file() && is_media(&p) && p != canon_path
+                });
+            if !has_other_media {
+                for ext in ["jpg", "webp", "png"] {
+                    let f = parent.join(format!("cover.{ext}"));
+                    if path_inside(root, &f).is_some() {
+                        let _ = fs::remove_file(f);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(inside) = canon_path.strip_prefix(&canon_root) {
         let name = record_name(&inside.to_string_lossy().replace('\\', "/"));
-        let _ = fs::remove_file(root.join(HIDDEN).join("info").join(name));
+        let _ = fs::remove_file(canon_root.join(HIDDEN).join("info").join(name));
+    }
+    if let Some(parent) = canon_path.parent() {
+        if parent != canon_root && parent.starts_with(&canon_root) && fs::remove_dir(parent).is_ok()
+        {
+            if let Some(grandparent) = parent.parent() {
+                if grandparent != canon_root && grandparent.starts_with(&canon_root) {
+                    let _ = fs::remove_dir(grandparent);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1917,16 +2879,58 @@ fn measure(path: &Path) -> Option<Measure> {
     })
 }
 
+/// A picture for a downloaded file, strictly enforcing that the file lives inside `root`.
+pub fn cover_in(root: &Path, key: &str) -> Option<Vec<u8>> {
+    let canon_root = fs::canonicalize(root).ok()?;
+    let path = local_path(key)?;
+    let canon = path_inside(root, path)?;
+    cover_file(&canon, real_id(key), Some(&canon_root))
+}
+
 /// A picture for a file: the video's own cover if we kept it, else a frame from the file.
+#[cfg(test)]
 pub fn cover(id: &str) -> Option<Vec<u8>> {
     let path = local_path(id)?;
-    if let Some(yt) = real_id(id) {
-        for dir in path.ancestors().skip(1).take(4) {
+    cover_file(path, real_id(id), None)
+}
+
+fn cover_file(path: &Path, yt: Option<&str>, bound: Option<&Path>) -> Option<Vec<u8>> {
+    if let Some(parent) = path.parent() {
+        if let Some(stem) = path.file_stem() {
+            let stem = stem.to_string_lossy();
+            for ext in ["jpg", "webp", "png"] {
+                let f = parent.join(format!("{stem}.{ext}"));
+                if let Ok(b) = fs::read(f) {
+                    return Some(b);
+                }
+            }
+        }
+        if path.parent() != bound {
+            for ext in ["jpg", "webp", "png"] {
+                let f = parent.join(format!("cover.{ext}"));
+                if let Ok(b) = fs::read(f) {
+                    return Some(b);
+                }
+            }
+        }
+    }
+    if let Some(yt) = yt.filter(|id| crate::util::is_id(id)) {
+        for (checked, dir) in path.ancestors().skip(1).enumerate() {
+            if let Some(root) = bound {
+                if !dir.starts_with(root) {
+                    break;
+                }
+            } else if checked >= 4 {
+                break;
+            }
             for ext in ["jpg", "webp", "png"] {
                 let f = dir.join(HIDDEN).join("covers").join(format!("{yt}.{ext}"));
                 if let Ok(b) = fs::read(f) {
                     return Some(b);
                 }
+            }
+            if bound == Some(dir) {
+                break;
             }
         }
     }
@@ -2032,7 +3036,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
+        .map(crate::util::let_go)
         .map_err(|e| format!("The folder couldn't be opened: {e}"))
 }
 
@@ -2075,6 +3079,17 @@ mod tests {
             ..Default::default()
         });
         assert!(a.contains("--sponsorblock-remove sponsor,intro"));
+    }
+
+    #[test]
+    fn arguments_upgrades_socks5_proxy_to_socks5h() {
+        let r = Rules {
+            proxy: "socks5://127.0.0.1:9050".into(),
+            ..Default::default()
+        };
+        let a = arguments(&DlOptions::default(), &r, Path::new("/w"), true).unwrap();
+        let idx = a.iter().position(|x| x == "--proxy").unwrap();
+        assert_eq!(a[idx + 1], "socks5h://127.0.0.1:9050");
     }
 
     #[test]
@@ -2131,6 +3146,9 @@ mod tests {
             root: root.clone(),
             folder: "List".into(),
             state: State::Running,
+            batch_id: None,
+            index: None,
+            index_width: 0,
             got: 0,
             total: 0,
             speed: 0.0,
@@ -2152,19 +3170,244 @@ mod tests {
             let (items, unknown) = scan(&root, &HashMap::new());
             assert_eq!(items.len(), round, "a second copy never replaces the first");
             assert!(unknown.is_empty());
-            assert_eq!(items[0].folder, "List");
             assert_eq!(items[0].height, 240);
+            assert_eq!(items[0].yt_id.as_deref(), Some("jNQXAC9IVRw"));
         }
+        assert!(root.join("List/Zoo/Zoo.mp4").is_file());
+        assert!(root.join("List/Zoo/Zoo.en.srt").is_file());
+        assert!(root.join("List/Zoo/cover.jpg").is_file());
+        assert!(root.join("List/Zoo (2)/Zoo.mp4").is_file());
+        assert!(root.join("List/Zoo (2)/Zoo.en.srt").is_file());
+        assert!(root.join("List/Zoo (2)/cover.jpg").is_file());
+
         let (items, _) = scan(&root, &HashMap::new());
-        let one = items.iter().find(|i| !i.video.id.contains("(2)")).unwrap();
+        let lib = Library::new(&Context::default());
+        lib.shelf.lock().unwrap().root = root.clone();
+        lib.put(&root, items.clone());
+        assert!(lib.find("jNQXAC9IVRw").is_some());
+        assert!(lib.find_in_folder("List", "jNQXAC9IVRw").is_some());
+        assert!(lib.find_in_folder("Other", "jNQXAC9IVRw").is_none());
+
+        let one = items.iter().find(|i| !i.folder.contains("(2)")).unwrap();
+        assert_eq!(one.folder, "List/Zoo");
+        assert_eq!(lib.yt_id_for(&one.video.id), Some("jNQXAC9IVRw".into()));
         assert_eq!(sidecars(&one.path).len(), 1);
         assert_eq!(cover(&one.video.id), Some(b"c".to_vec()));
+        assert_eq!(cover_in(&root, &one.video.id), Some(b"c".to_vec()));
         let d = local_details(Some(one), &one.video, Vec::new()).unwrap();
         assert_eq!(d.captions[0].lang, "en");
+
         delete(&root, &one.path).unwrap();
+        assert!(!root.join("List/Zoo").exists(), "empty per-video folder removed");
         let (items, _) = scan(&root, &HashMap::new());
         assert_eq!(items.len(), 1);
+        assert_eq!(items[0].folder, "List/Zoo (2)");
         assert_eq!(sidecars(&items[0].path).len(), 1);
+
+        delete(&root, &items[0].path).unwrap();
+        assert!(!root.join("List/Zoo (2)").exists());
+        assert!(!root.join("List").exists(), "empty playlist folder removed");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_flat_downloads_remain_discoverable_playable_and_deletable() {
+        let root = std::env::temp_dir().join(format!(
+            "hometube-dl-legacy-{}-{}",
+            crate::util::now_ms(),
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(HIDDEN).join("covers")).unwrap();
+        let video = root.join("Old [jNQXAC9IVRw].mp4");
+        let sub = root.join("Old [jNQXAC9IVRw].en.srt");
+        let cov = root.join(HIDDEN).join("covers").join("jNQXAC9IVRw.jpg");
+        fs::write(&video, b"v").unwrap();
+        fs::write(&sub, b"s").unwrap();
+        fs::write(&cov, b"legacy-cover").unwrap();
+
+        let (items, _) = scan(&root, &HashMap::new());
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.path, video, "legacy file is never moved");
+        assert_eq!(item.folder, "");
+        assert_eq!(item.yt_id.as_deref(), Some("jNQXAC9IVRw"));
+        assert_eq!(sidecars(&item.path), vec![sub.clone()]);
+        assert_eq!(cover_in(&root, &item.video.id), Some(b"legacy-cover".to_vec()));
+        let d = local_details(Some(item), &item.video, Vec::new()).unwrap();
+        assert_eq!(d.captions[0].lang, "en");
+
+        delete(&root, &item.path).unwrap();
+        assert!(!video.exists());
+        assert!(!sub.exists());
+        assert!(root.is_dir(), "root download folder is never removed");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn playlist_batch_numbers_and_skips_existing() {
+        let base = std::env::temp_dir().join(format!(
+            "hometube-dl-batch-{}-{}",
+            crate::util::now_ms(),
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let data = base.join("data");
+        let root = base.join("videos");
+        let d = Downloads::new(&Context::default(), &data, Rules::default(), false, true);
+        d.closing.store(true, Ordering::SeqCst);
+
+        let existing_item = Item {
+            path: root.join("My Playlist/01 - First/First.mp4"),
+            video: Video {
+                id: format!("{FILE}{}", root.join("My Playlist/01 - First/First.mp4").display()),
+                title: "First".into(),
+                ..Default::default()
+            },
+            yt_id: Some("jNQXAC9IVRw".into()),
+            folder: "My Playlist/01 - First".into(),
+            ..Default::default()
+        };
+        d.library.shelf.lock().unwrap().root = root.clone();
+        d.library.put(&root, vec![existing_item]);
+
+        let mk = |id: &str, title: &str| Video {
+            id: id.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let list = vec![
+            mk("jNQXAC9IVRw", "First"),
+            mk("aqz-KE-bpKQ", "Second"),
+            mk("dQw4w9WgXcQ", "Third"),
+            mk("not-valid", "Invalid"),
+        ];
+        let summary = d
+            .add_batch(list.clone(), DlOptions::default(), root.clone(), "My Playlist", true)
+            .unwrap();
+        assert_eq!(summary, BatchSummary { queued: 2, skipped: 1 });
+
+        let jobs = d.jobs();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].index, Some(2));
+        assert_eq!(jobs[0].index_width, 2);
+        assert_eq!(jobs[1].index, Some(3));
+        assert_eq!(jobs[1].index_width, 2);
+
+        let batches = d.batches();
+        assert_eq!(batches.len(), 1);
+        let bid = batches[0].id;
+        assert_eq!(batches[0].total, 3);
+        assert_eq!(batches[0].done, 0);
+        assert_eq!(batches[0].skipped, 1);
+
+        // Adding again skips the one in the library and the two already queued.
+        let again = d
+            .add_batch(list, DlOptions::default(), root.clone(), "My Playlist", true)
+            .unwrap();
+        assert_eq!(again, BatchSummary { queued: 0, skipped: 3 });
+        assert_eq!(d.batches().len(), 1);
+
+        // Reload persists both jobs and batches.
+        let reloaded = Downloads::new(&Context::default(), &data, Rules::default(), false, true);
+        assert_eq!(reloaded.batches().len(), 1);
+        assert_eq!(reloaded.jobs().len(), 2);
+        assert_eq!(reloaded.jobs()[0].index, Some(2));
+
+        // Pause, resume, and cancel batch.
+        d.pause_batch(bid);
+        assert!(d.jobs().iter().all(|j| j.state == State::Paused));
+        d.resume_batch(bid);
+        assert!(d.jobs().iter().all(|j| j.state == State::Waiting));
+        d.cancel_batch(bid);
+        assert!(d.jobs().is_empty());
+        assert!(d.batches().is_empty());
+
+        // Legacy Vec<Job> downloads.json still loads cleanly.
+        let legacy_job = vec![Job {
+            id: 42,
+            video: mk("aqz-KE-bpKQ", "Legacy"),
+            opts: DlOptions::default(),
+            once: Default::default(),
+            root: root.clone(),
+            folder: String::new(),
+            state: State::Waiting,
+            batch_id: None,
+            index: None,
+            index_width: 0,
+            got: 0,
+            total: 0,
+            speed: 0.0,
+            eta: 0,
+            stage: String::new(),
+            error: String::new(),
+        }];
+        fs::write(data.join("downloads.json"), serde_json::to_vec(&legacy_job).unwrap()).unwrap();
+        let legacy_dl = Downloads::new(&Context::default(), &data, Rules::default(), false, true);
+        assert_eq!(legacy_dl.jobs().len(), 1);
+        assert_eq!(legacy_dl.jobs()[0].state, State::Paused);
+        assert!(legacy_dl.batches().is_empty());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn vtt_sidecars_convert_to_srt_in_finish() {
+        let root = std::env::temp_dir().join(format!(
+            "hometube-dl-vtt-{}-{}",
+            crate::util::now_ms(),
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let job = Job {
+            id: 1,
+            video: Video {
+                id: "jNQXAC9IVRw".into(),
+                title: "Talk".into(),
+                ..Default::default()
+            },
+            opts: DlOptions::default(),
+            once: Default::default(),
+            root: root.clone(),
+            folder: "Series".into(),
+            state: State::Running,
+            batch_id: Some(1),
+            index: Some(1),
+            index_width: 2,
+            got: 0,
+            total: 0,
+            speed: 0.0,
+            eta: 0,
+            stage: String::new(),
+            error: String::new(),
+        };
+        let work = work_dir(&job);
+        fs::create_dir_all(work.join("cover")).unwrap();
+        let made = work.join("Talk.mp4");
+        fs::write(&made, b"video").unwrap();
+        fs::write(
+            work.join("Talk.en.vtt"),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\nHello world\n",
+        )
+        .unwrap();
+        fs::write(work.join("cover/jNQXAC9IVRw.webp"), b"img").unwrap();
+        let info = serde_json::json!({
+            "title": "Talk",
+            "duration": 10,
+            "height": 720,
+            "filepath": made.to_str().unwrap()
+        });
+        assert_eq!(finish(&job, &info, &work).unwrap(), "Talk");
+        clear_work(&job);
+
+        let dest = root.join("Series/01 - Talk");
+        assert!(dest.join("Talk.mp4").is_file());
+        assert!(dest.join("cover.webp").is_file());
+        assert!(!dest.join("Talk.en.vtt").exists());
+        let srt = fs::read_to_string(dest.join("Talk.en.srt")).unwrap();
+        assert!(!srt.contains("WEBVTT"));
+        assert!(srt.contains("00:00:01,000 --> 00:00:03,500"));
+        assert!(srt.contains("Hello world"));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2185,7 +3428,7 @@ mod tests {
             ..Default::default()
         };
         let folder = root.join("videos");
-        d.add(v, opts, folder.clone(), "");
+        d.add(v, opts, folder.clone(), "").unwrap();
         let since = Instant::now();
         let mut paused = false;
         loop {
@@ -2207,10 +3450,10 @@ mod tests {
                 assert!(d.q.lock().unwrap().pids.is_empty(), "it really stopped");
                 assert!(work_dir(&j[0]).is_dir(), "what was there is kept");
                 // As after closing the app: the list is still there, and paused.
-                let kept: Vec<Job> =
+                let kept: SavedQueue =
                     serde_json::from_slice(&fs::read(root.join("data/downloads.json")).unwrap())
                         .unwrap();
-                assert_eq!(kept.len(), 1);
+                assert_eq!(kept.jobs.len(), 1);
                 d.set_rules(Rules {
                     at_once: 1,
                     ..Default::default()
@@ -2233,7 +3476,7 @@ mod tests {
         };
         let (root, items) = real("video", o, true);
         let i = &items[0];
-        assert!(i.path.ends_with("Me at the zoo [jNQXAC9IVRw].mp4"));
+        assert!(i.path.ends_with("Me at the zoo/Me at the zoo.mp4"));
         assert_eq!((i.height, i.video.length), (240, 19));
         assert_eq!(i.video.author, "jawed");
         assert!(!sidecars(&i.path).is_empty(), "subtitles");
@@ -2253,8 +3496,8 @@ mod tests {
             ..Default::default()
         };
         let (root, items) = real("music", o, false);
-        assert!(items[0].audio && items[0].folder == "jawed");
-        assert!(items[0].path.ends_with("jawed - Me at the zoo [jNQXAC9IVRw].mp3"));
+        assert!(items[0].audio && items[0].folder == "jawed/jawed - Me at the zoo");
+        assert!(items[0].path.ends_with("jawed - Me at the zoo.mp3"));
         assert_eq!(measure(&items[0].path).unwrap().height, 0);
         let _ = fs::remove_dir_all(root);
     }
@@ -2297,7 +3540,7 @@ mod tests {
             ..Default::default()
         };
         let folder = root.join("other");
-        d.add(v, DlOptions::default(), folder.clone(), "");
+        d.add(v, DlOptions::default(), folder.clone(), "").unwrap();
         let since = Instant::now();
         while d.jobs()[0].got == 0 {
             assert!(since.elapsed() < Duration::from_secs(30));
@@ -2325,7 +3568,7 @@ mod tests {
         assert_eq!(tools.version(), None);
         let v = tools.update("").unwrap();
         assert_eq!(tools.version(), Some(v));
-        let out = tools.ready("").unwrap().command().arg("--version").output();
+        let out = tools.ready("", true).unwrap().command().arg("--version").output();
         assert!(out.unwrap().status.success());
         let _ = fs::remove_dir_all(dir);
         let d = Downloads::new(&Context::default(), &dir_none(), Rules::default(), true, true);
@@ -2355,5 +3598,149 @@ mod tests {
             friendly("ERROR: [youtube] abc: Video unavailable"),
             "Video unavailable"
         );
+    }
+
+    #[test]
+    fn delete_enforces_root_containment() {
+        let base = std::env::temp_dir().join(format!(
+            "hometube-dl-contain-{}-{}",
+            crate::util::now_ms(),
+            std::process::id()
+        ));
+        let root = base.join("downloads");
+        fs::create_dir_all(&root).unwrap();
+        let outside = base.join("outside.mp4");
+        fs::write(&outside, b"keep").unwrap();
+
+        // Reject traversal via ../
+        let traversal = root.join("../outside.mp4");
+        assert!(delete(&root, &traversal).is_err());
+        assert!(outside.exists());
+
+        // Reject symlink escaping root
+        #[cfg(unix)]
+        {
+            let link = root.join("escape.mp4");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(delete(&root, &link).is_err());
+            assert!(outside.exists());
+            let _ = fs::remove_file(&link);
+        }
+
+        // Valid file + sidecar inside root are deleted
+        let inside = root.join("clip [jNQXAC9IVRw].mp4");
+        let sub = root.join("clip [jNQXAC9IVRw].en.srt");
+        fs::write(&inside, b"v").unwrap();
+        fs::write(&sub, b"s").unwrap();
+        delete(&root, &inside).unwrap();
+        assert!(!inside.exists());
+        assert!(!sub.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    /// `HT_LIVE_JSON=/path/to/yt-dlp-J-output.json cargo test real_live_json -- --ignored`
+    #[ignore]
+    fn real_live_json_picks_streams_with_sound() {
+        let path = std::env::var("HT_LIVE_JSON").expect("HT_LIVE_JSON");
+        let v: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let d = parse_ytdlp_details(&v, "x").unwrap();
+        for q in &d.qualities {
+            eprintln!("{} audio={} {}", q.label, q.has_audio, &q.url[..60.min(q.url.len())]);
+        }
+        assert!(!d.qualities.is_empty());
+        assert!(d.qualities.iter().all(|q| q.has_audio || d.audio.is_some()));
+    }
+
+    #[test]
+    fn evened_out_sound_does_not_replace_the_real_one() {
+        let sound = |note: &str, abr: f64| {
+            serde_json::json!({
+                "protocol": "https", "url": format!("https://x.example/{abr}"), "language": "en",
+                "acodec": "opus", "vcodec": "none", "abr": abr, "format_note": note
+            })
+        };
+        let v = serde_json::json!({
+            "id": "abcdefghijk", "title": "T", "duration": 60,
+            "formats": [sound("medium", 128.0), sound("medium, DRC", 131.0)]
+        });
+        let d = parse_ytdlp_details(&v, "abcdefghijk").unwrap();
+        assert_eq!(d.audio_tracks.len(), 2);
+        assert_eq!(d.audio.as_deref(), Some("https://x.example/128"));
+    }
+
+    #[test]
+    fn parse_ytdlp_details_handles_live_vod_and_unsafe_urls() {
+        let live_json = serde_json::json!({
+            "id": "jNQXAC9IVRw",
+            "title": "Live Stream",
+            "channel": "Host",
+            "channel_id": "UC123",
+            "channel_is_verified": true,
+            "is_live": true,
+            "concurrent_view_count": 4200,
+            "channel_follower_count": 1_500_000,
+            "manifest_url": "https://manifest.googlevideo.com/api/manifest/hls_variant/live.m3u8",
+            "formats": [
+                {"url": "https://example.com/720.m3u8", "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "none", "height": 720, "fps": 30, "tbr": 2500.0},
+                {"url": "https://example.com/1080.m3u8", "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "none", "height": 1080, "fps": 60, "tbr": 5000.0},
+                {"url": "file:///etc/passwd", "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "none", "height": 2160, "fps": 60, "tbr": 9000.0},
+                {"url": "https://example.com/sound.m3u8", "protocol": "m3u8_native", "vcodec": "none", "acodec": null}
+            ]
+        });
+        let live = parse_ytdlp_details(&live_json, "fallback123").unwrap();
+        assert!(live.video.live);
+        assert_eq!(live.video.views, Some(4200));
+        assert_eq!(live.sub_text, "1.5M subscribers");
+        assert!(live.hls.as_deref().unwrap().contains("live.m3u8"));
+        let labels: Vec<&str> = live.qualities.iter().map(|q| q.label.as_str()).collect();
+        assert_eq!(labels, ["1080p60", "720p"]);
+        // Video-only streams come with the separate sound stream.
+        assert!(live.qualities.iter().all(|q| !q.has_audio));
+        assert_eq!(live.audio.as_deref(), Some("https://example.com/sound.m3u8"));
+
+        // As YouTube sends them now: each quality with and without sound; the one with sound wins.
+        let pairs = serde_json::json!({
+            "id": "4t4AQ15yj1M", "title": "Live", "is_live": true,
+            "formats": [
+                {"format_id": "269", "url": "https://e.com/269.m3u8", "protocol": "m3u8_native", "vcodec": "avc1.42C00B", "acodec": "none", "height": 144, "tbr": 269.0},
+                {"format_id": "91", "url": "https://e.com/91.m3u8", "protocol": "m3u8_native", "vcodec": "avc1.42C00B", "acodec": "mp4a.40.5", "height": 144, "tbr": 269.0},
+                {"format_id": "270", "url": "https://e.com/270.m3u8", "protocol": "m3u8_native", "vcodec": "avc1.640028", "acodec": "none", "height": 1080, "tbr": 4561.0},
+                {"format_id": "96", "url": "https://e.com/96.m3u8", "protocol": "m3u8_native", "vcodec": "avc1.640028", "acodec": "mp4a.40.2", "height": 1080, "tbr": 4561.0}
+            ]
+        });
+        let d = parse_ytdlp_details(&pairs, "x").unwrap();
+        let urls: Vec<&str> = d.qualities.iter().map(|q| q.url.as_str()).collect();
+        assert_eq!(urls, ["https://e.com/96.m3u8", "https://e.com/91.m3u8"]);
+        assert!(d.qualities.iter().all(|q| q.has_audio));
+
+        let vod_json = serde_json::json!({
+            "id": "aqz-KE-bpKQ",
+            "title": "Sample VOD",
+            "uploader": "Creator",
+            "duration": 120.0,
+            "view_count": 1000,
+            "like_count": 55,
+            "description": "Intro",
+            "chapters": [{"start_time": 0.0, "title": "Start"}],
+            "formats": [
+                {"url": "https://example.com/audio-en.m4a", "protocol": "https", "vcodec": "none", "acodec": "mp4a.40.2", "language": "en", "abr": 128.0},
+                {"url": "https://example.com/video-1080.mp4", "protocol": "https", "vcodec": "avc1", "acodec": "none", "height": 1080, "fps": 30, "tbr": 4000.0},
+                {"url": "https://example.com/muxed-360.mp4", "protocol": "https", "vcodec": "avc1", "acodec": "mp4a.40.2", "height": 360, "fps": 30, "tbr": 600.0},
+                {"url": "edl://evil", "protocol": "https", "vcodec": "avc1", "acodec": "mp4a.40.2", "height": 1440, "fps": 30, "tbr": 8000.0},
+                {"url": "file:///etc/shadow", "protocol": "https", "vcodec": "none", "acodec": "opus", "language": "fr", "abr": 256.0}
+            ]
+        });
+        let vod = parse_ytdlp_details(&vod_json, "fallback123").unwrap();
+        assert!(!vod.video.live);
+        assert_eq!(vod.audio.as_deref(), Some("https://example.com/audio-en.m4a"));
+        assert_eq!(vod.audio_tracks.len(), 1);
+        assert_eq!(vod.chapters, vec![(0.0, "Start".into())]);
+        let vod_labels: Vec<(&str, bool)> = vod
+            .qualities
+            .iter()
+            .map(|q| (q.label.as_str(), q.has_audio))
+            .collect();
+        assert_eq!(vod_labels, [("1080p", false), ("360p", true)]);
     }
 }

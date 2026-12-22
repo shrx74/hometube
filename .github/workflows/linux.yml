@@ -1,0 +1,113 @@
+# Builds the Linux release archive (x86_64) and runs the release test suite. Pushing a tag such as
+# v0.1.0 also publishes it on the Releases page; the tag must match the version in Cargo.toml.
+name: Linux release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install Rust stable
+        shell: bash
+        run: |
+          need="1.96"
+          at_least() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          ver="$(rustc --version 2>/dev/null | cut -d' ' -f2 || true)"
+          if [ -z "$ver" ] || ! at_least "$ver" "$need"; then
+            rustup update stable
+            rustup default stable
+          fi
+          rustc --version
+          cargo --version
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential curl tar pkg-config \
+            libmpv-dev libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libfontconfig1-dev libwayland-dev libx11-dev \
+            libxcursor-dev libxi-dev
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/stage
+          cp target/release/hometube dist/stage/hometube
+          cp assets/hometube.svg dist/stage/hometube.svg
+          cp LICENSE dist/stage/LICENSE
+          chmod +x dist/stage/hometube
+          tar -C dist/stage -czf dist/hometube-linux-x86_64.tar.gz hometube hometube.svg LICENSE
+          rm -rf dist/stage
+          (cd dist && sha256sum hometube-linux-x86_64.tar.gz > hometube-linux-x86_64.tar.gz.sha256)
+          ls -lh dist/
+          cat dist/hometube-linux-x86_64.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux
+          path: dist/
+          if-no-files-found: ignore
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+      - name: Publish the Linux release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" \
+              hometube-linux-x86_64.tar.gz \
+              hometube-linux-x86_64.tar.gz.sha256 \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              hometube-linux-x86_64.tar.gz \
+              hometube-linux-x86_64.tar.gz.sha256 \
+              --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "HomeTube ${GITHUB_REF_NAME#v}" --generate-notes \
+            || gh release upload "$GITHUB_REF_NAME" \
+              hometube-linux-x86_64.tar.gz \
+              hometube-linux-x86_64.tar.gz.sha256 \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          fi

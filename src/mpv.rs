@@ -6,7 +6,7 @@ use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -92,6 +92,11 @@ struct Fns {
 }
 
 fn load_fns() -> Result<Fns, String> {
+    static FNS: OnceLock<Result<Fns, String>> = OnceLock::new();
+    FNS.get_or_init(load_fns_uncached).clone()
+}
+
+fn load_fns_uncached() -> Result<Fns, String> {
     let names = [
         "libmpv.so.2",
         "libmpv.so",
@@ -241,12 +246,14 @@ fn c(s: &str) -> CString {
 }
 
 impl Player {
-    pub fn new(ctx: &Context, silent: bool, gl_init: Option<&GlInit>) -> Result<Self, String> {
-        let fns = load_fns()?;
-        let handle = unsafe { (fns.create)() };
-        if handle.is_null() {
-            return Err("The video engine didn't start.".into());
-        }
+    /// `fonts` is a folder with fonts for the subtitles, besides the computer's own.
+    pub fn new(
+        ctx: &Context,
+        silent: bool,
+        gl_init: Option<&GlInit>,
+        fonts: &Path,
+    ) -> Result<Self, String> {
+        let fonts = fonts.to_string_lossy();
         let hwdec = if gl_init.is_some() {
             "auto-safe"
         } else {
@@ -264,10 +271,13 @@ impl Player {
             ("input-vo-keyboard", "no"),
             ("terminal", "no"),
             ("cache", "yes"),
-            ("demuxer-max-bytes", "200MiB"),
-            ("demuxer-readahead-secs", "60"),
+            ("demuxer-max-bytes", "48MiB"),
+            ("demuxer-max-back-bytes", "16MiB"),
+            ("demuxer-readahead-secs", "25"),
+            ("vd-lavc-threads", "4"),
             ("network-timeout", "30"),
             ("sub-auto", "no"),
+            ("sub-fonts-dir", &*fonts),
             ("sub-font", "Roboto"),
             ("sub-font-size", "40"),
             ("sub-border-size", "0"),
@@ -279,6 +289,47 @@ impl Player {
         ];
         if silent {
             options.push(("ao", "null"));
+        }
+        Self::new_with_options(ctx, options, gl_init, [640, 360])
+    }
+
+    pub fn new_preview(ctx: &Context) -> Result<Self, String> {
+        let options = vec![
+            ("config", "no"),
+            ("vo", "libmpv"),
+            ("idle", "yes"),
+            ("keep-open", "yes"),
+            ("hwdec", "auto-copy-safe"),
+            ("ytdl", "no"),
+            ("osc", "no"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("terminal", "no"),
+            ("ao", "null"),
+            ("aid", "no"),
+            ("sid", "no"),
+            ("mute", "yes"),
+            ("loop-file", "inf"),
+            ("cache", "yes"),
+            ("demuxer-max-bytes", "8MiB"),
+            ("demuxer-max-back-bytes", "2MiB"),
+            ("demuxer-readahead-secs", "6"),
+            ("vd-lavc-threads", "2"),
+            ("network-timeout", "15"),
+        ];
+        Self::new_with_options(ctx, options, None, [480, 270])
+    }
+
+    fn new_with_options(
+        ctx: &Context,
+        options: Vec<(&str, &str)>,
+        gl_init: Option<&GlInit>,
+        initial_want: [usize; 2],
+    ) -> Result<Self, String> {
+        let fns = load_fns()?;
+        let handle = unsafe { (fns.create)() };
+        if handle.is_null() {
+            return Err("The video engine didn't start.".into());
         }
         for (k, v) in options {
             unsafe { (fns.set_option_string)(handle, c(k).as_ptr(), c(v).as_ptr()) };
@@ -292,7 +343,7 @@ impl Player {
             status: Mutex::new(Status::default()),
             frame: Mutex::new(None),
             frame_no: AtomicU64::new(0),
-            want: Mutex::new([640, 360]),
+            want: Mutex::new(initial_want),
             wake: Mutex::new(false),
             wake_cv: Condvar::new(),
             gl_dirty: AtomicBool::new(false),
@@ -475,7 +526,7 @@ impl Player {
         };
     }
 
-    pub fn load(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
+    fn load_inner(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
         *self.shared.status.lock().unwrap() = Status::default();
         self.set("vid", if audio_only { "no" } else { "auto" });
         self.run(&["change-list", "audio-files", "clr", ""], true);
@@ -494,6 +545,33 @@ impl Player {
         self.set("sid", "no");
         self.set("pause", "no");
         self.run(&["loadfile", url, "replace"], false);
+    }
+
+    pub fn load(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
+        if !crate::api::is_http_url(url) || !audio.is_none_or(crate::api::is_http_url) {
+            *self.shared.status.lock().unwrap() = Status {
+                error: Some("Refused to play an unsupported stream address.".into()),
+                ..Default::default()
+            };
+            return;
+        }
+        self.load_inner(url, audio, start, audio_only);
+    }
+
+    pub fn load_file(&self, path: &Path, start: f64, audio_only: bool) {
+        let Some(path_str) = path.to_str().filter(|_| path.is_file()) else {
+            *self.shared.status.lock().unwrap() = Status {
+                error: Some("This file couldn't be opened.".into()),
+                ..Default::default()
+            };
+            return;
+        };
+        self.load_inner(path_str, None, start, audio_only);
+    }
+
+    #[cfg(test)]
+    fn load_raw(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
+        self.load_inner(url, audio, start, audio_only);
     }
 
     pub fn stop(&self) {
@@ -521,6 +599,15 @@ impl Player {
         self.run(&["seek", &format!("{to:.2}"), "absolute"], false);
     }
 
+    pub fn seek_to_live(&self) {
+        {
+            let mut s = self.shared.status.lock().unwrap();
+            s.ended = false;
+            s.pos = s.dur.max(s.cached_to);
+        }
+        self.run(&["seek", "100", "absolute-percent"], false);
+    }
+
     pub fn set_volume(&self, volume: f32, muted: bool) {
         self.set("volume", &format!("{:.0}", volume * 100.0));
         self.set("mute", if muted { "yes" } else { "no" });
@@ -540,31 +627,65 @@ impl Player {
     }
 
     pub fn set_proxy(&self, proxy: &str) {
-        self.set("http-proxy", proxy.trim());
+        let normalized = crate::api::normalize_proxy_url(proxy);
+        self.set("http-proxy", &normalized);
     }
 
     pub fn set_speed(&self, speed: f32) {
         self.set("speed", &format!("{speed:.2}"));
     }
 
+    /// Space under the subtitles, in the player's 720-line units.
+    pub fn set_sub_margin(&self, margin: i32) {
+        self.set("sub-margin-y", &margin.clamp(0, 300).to_string());
+    }
+
     pub fn set_loop(&self, on: bool) {
         self.set("loop-file", if on { "inf" } else { "no" });
     }
 
-    pub fn set_subtitle_style(&self, font_size: u32, bg_opacity: u8) {
-        self.set("sub-font-size", &font_size.clamp(20, 80).to_string());
-        let alpha = ((bg_opacity.min(100) as u32) * 255 / 100) as u8;
-        self.set("sub-back-color", &format!("#{alpha:02X}080808"));
+    pub fn set_subtitle_style(
+        &self,
+        font_size: u32,
+        bg_opacity: u8,
+        look: &crate::substyle::SubStyle,
+    ) {
+        for (k, v) in look.mpv(font_size, bg_opacity) {
+            self.set(k, &v);
+        }
     }
 
     pub fn set_caption(&self, track: Option<(&str, &str)>) {
         match track {
             Some((url, title)) => {
+                if !crate::api::is_http_url(url) {
+                    return;
+                }
                 self.set("sub-visibility", "yes");
                 self.run(&["sub-add", url, "select", title], false);
             }
             None => self.set("sid", "no"),
         }
+    }
+
+    pub fn set_caption_file(&self, path: &Path, title: &str) {
+        if path.is_file() {
+            if let Some(path_str) = path.to_str() {
+                self.add_subtitles(path_str, title);
+            }
+        }
+    }
+
+    /// Shows subtitles given as SRT text.
+    pub fn set_caption_text(&self, srt: &str, title: &str) {
+        self.add_subtitles(&format!("memory://{srt}"), title);
+    }
+
+    fn add_subtitles(&self, from: &str, title: &str) {
+        // The ones shown until now go, so changing the look doesn't pile up tracks.
+        self.run(&["sub-remove"], false);
+        self.set("sub-visibility", "yes");
+        self.run(&["sub-add", from, "select", title], false);
     }
 
     /// Steps one frame forward or backward (works best while paused).
@@ -754,19 +875,40 @@ impl Drop for Player {
     }
 }
 
-/// Launches an external video player (`mpv`, `vlc`, or a custom command) in the background.
-pub fn launch_external(
+/// Builds the validated program and argument list for launching an external video player.
+pub fn build_external_args(
     player_cmd: &str,
     custom_args: &str,
-    url: &str,
+    target: &str,
     title: &str,
     start_pos: f64,
-) -> Result<(), String> {
+    allow_local_root: Option<&Path>,
+    proxy: &str,
+) -> Result<(String, Vec<String>), String> {
     let cmd_str = player_cmd.trim();
     if cmd_str.is_empty() {
         return Err("Set an external player command in Settings first.".into());
     }
     let mut parts = split_shell_words(cmd_str);
+    if parts.is_empty() {
+        return Err("Set an external player command in Settings first.".into());
+    }
+    if target.is_empty() || target.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
+        return Err("Refused to open an unsupported address in the external player.".into());
+    }
+    let (final_target, is_local_file) = if let Some(root) =
+        allow_local_root.filter(|_| Path::new(target).is_absolute())
+    {
+        let Some(canon) = crate::downloads::path_inside(root, Path::new(target)) else {
+            return Err("Refused to open a file outside the download folder.".into());
+        };
+        (canon.to_string_lossy().into_owned(), true)
+    } else if crate::api::is_http_url(target) {
+        (target.to_string(), false)
+    } else {
+        return Err("Refused to open an unsupported address in the external player.".into());
+    };
+
     let program = parts.remove(0);
     let mut args = parts;
     args.extend(split_shell_words(custom_args));
@@ -776,12 +918,28 @@ pub fn launch_external(
         .and_then(|n| n.to_str())
         .unwrap_or(&program)
         .to_lowercase();
+    let p = if is_local_file {
+        String::new()
+    } else {
+        crate::api::normalize_proxy_url(proxy)
+    };
+    let p_is_http = p
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        || p.get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
     if lower.starts_with("mpv") {
         if !title.is_empty() {
             args.push(format!("--force-media-title={title}"));
         }
         if start_pos > 2.0 {
             args.push(format!("--start={start_pos:.0}"));
+        }
+        if !p.is_empty() {
+            if p_is_http {
+                args.push(format!("--http-proxy={p}"));
+            }
+            args.push(format!("--ytdl-raw-options-append=proxy={p}"));
         }
     } else if lower.starts_with("vlc") {
         if !title.is_empty() {
@@ -790,8 +948,34 @@ pub fn launch_external(
         if start_pos > 2.0 {
             args.push(format!("--start-time={start_pos:.0}"));
         }
+        if !p.is_empty() && p_is_http {
+            args.push(format!("--http-proxy={p}"));
+        }
     }
-    args.push(url.to_string());
+    args.push("--".to_string());
+    args.push(final_target);
+    Ok((program, args))
+}
+
+/// Launches an external video player (`mpv`, `vlc`, or a custom command) in the background.
+pub fn launch_external(
+    player_cmd: &str,
+    custom_args: &str,
+    target: &str,
+    title: &str,
+    start_pos: f64,
+    allow_local_root: Option<&Path>,
+    proxy: &str,
+) -> Result<(), String> {
+    let (program, args) = build_external_args(
+        player_cmd,
+        custom_args,
+        target,
+        title,
+        start_pos,
+        allow_local_root,
+        proxy,
+    )?;
 
     std::process::Command::new(&program)
         .args(&args)
@@ -799,7 +983,7 @@ pub fn launch_external(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map(|_| ())
+        .map(crate::util::let_go)
         .map_err(|e| format!("Couldn't open {program}: {e}"))
 }
 
@@ -904,11 +1088,21 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
         have_video |= new_picture;
         let [w, h] = *shared.want.lock().unwrap();
         if !new_picture && !(have_video && [w, h] != last) {
+            if !shared.status.lock().unwrap().loaded && buf.capacity() > 0 {
+                buf = Vec::new();
+                last = [0, 0];
+                have_video = false;
+            }
             continue;
         }
         last = [w, h];
         let blocks_per_row = (w * 4).div_ceil(64);
-        buf.resize(blocks_per_row * h + 1, Block([0; 64]));
+        let need = blocks_per_row * h + 1;
+        buf.resize(need, Block([0; 64]));
+        if buf.capacity() > need.saturating_mul(2) && need > 0 {
+            buf.truncate(need);
+            buf.shrink_to_fit();
+        }
         let mut size = [w as c_int, h as c_int];
         let mut stride: usize = blocks_per_row * 64;
         let mut params = [
@@ -962,9 +1156,9 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
 #[test]
 #[ignore = "Requires libmpv"]
 fn renders_video() {
-    let mut player = Player::new(&Context::default(), true, None).unwrap();
+    let mut player = Player::new(&Context::default(), true, None, Path::new("")).unwrap();
     player.want_size(320, 180);
-    player.load(
+    player.load_raw(
         // A moving test pattern that the engine draws by itself.
         "av://lavfi:testsrc=size=320x180:rate=30",
         None,
@@ -982,4 +1176,145 @@ fn renders_video() {
         }
     }
     panic!("No video frame arrived");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_external_args_validates_target_and_separates_options() {
+        let target = "https://youtu.be/dQw4w9WgXcQ";
+        let (prog, args) =
+            build_external_args("mpv", "--fs", target, "Title", 12.0, None, "").unwrap();
+        assert_eq!(prog, "mpv");
+        let n = args.len();
+        assert!(n >= 2);
+        assert_eq!(args[n - 2], "--");
+        assert_eq!(args[n - 1], target);
+
+        let root = std::env::temp_dir().join(format!("hometube-mpv-test-{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!("hometube-mpv-out-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let inside_file = root.join("video.mp4");
+        let _ = std::fs::write(&inside_file, b"ok");
+        let _ = std::fs::write(&outside, b"no");
+
+        let (_, local_args) = build_external_args(
+            "mpv",
+            "",
+            inside_file.to_str().unwrap(),
+            "",
+            0.0,
+            Some(&root),
+            "",
+        )
+        .unwrap();
+        let ln = local_args.len();
+        assert_eq!(local_args[ln - 2], "--");
+        assert_eq!(
+            Path::new(&local_args[ln - 1]),
+            std::fs::canonicalize(&inside_file).unwrap()
+        );
+
+        assert!(build_external_args("mpv", "", "file:///etc/passwd", "", 0.0, None, "").is_err());
+        assert!(build_external_args("mpv", "", "edl://foo", "", 0.0, None, "").is_err());
+        assert!(build_external_args("mpv", "", "--script=/tmp/evil.lua", "", 0.0, None, "").is_err());
+        assert!(build_external_args(
+            "mpv",
+            "",
+            outside.to_str().unwrap(),
+            "",
+            0.0,
+            Some(&root),
+            "",
+        )
+        .is_err());
+        assert!(build_external_args("\"\"", "", target, "", 0.0, None, "").is_err());
+
+        let _ = std::fs::remove_file(&inside_file);
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir(&root);
+    }
+
+    #[test]
+    fn build_external_args_handles_proxy_flags() {
+        let target = "https://youtu.be/dQw4w9WgXcQ";
+
+        let (_, mpv_http) = build_external_args(
+            "mpv",
+            "",
+            target,
+            "",
+            0.0,
+            None,
+            "http://127.0.0.1:8080",
+        )
+        .unwrap();
+        assert!(mpv_http.contains(&"--http-proxy=http://127.0.0.1:8080".to_string()));
+        assert!(mpv_http
+            .contains(&"--ytdl-raw-options-append=proxy=http://127.0.0.1:8080".to_string()));
+
+        let (_, vlc_http) = build_external_args(
+            "vlc",
+            "",
+            target,
+            "",
+            0.0,
+            None,
+            "http://127.0.0.1:8080",
+        )
+        .unwrap();
+        assert!(vlc_http.contains(&"--http-proxy=http://127.0.0.1:8080".to_string()));
+
+        let (_, mpv_socks) = build_external_args(
+            "mpv",
+            "",
+            target,
+            "",
+            0.0,
+            None,
+            "socks5://127.0.0.1:9050",
+        )
+        .unwrap();
+        assert!(mpv_socks
+            .contains(&"--ytdl-raw-options-append=proxy=socks5h://127.0.0.1:9050".to_string()));
+        assert!(!mpv_socks.iter().any(|a| a.starts_with("--http-proxy=")));
+
+        let root =
+            std::env::temp_dir().join(format!("hometube-mpv-proxy-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let inside_file = root.join("local.mp4");
+        let _ = std::fs::write(&inside_file, b"ok");
+
+        let (_, local_mpv) = build_external_args(
+            "mpv",
+            "",
+            inside_file.to_str().unwrap(),
+            "",
+            0.0,
+            Some(&root),
+            "http://127.0.0.1:8080",
+        )
+        .unwrap();
+        assert!(!local_mpv.iter().any(|a| a.starts_with("--http-proxy=")));
+        assert!(!local_mpv
+            .iter()
+            .any(|a| a.starts_with("--ytdl-raw-options-append=proxy=")));
+
+        let (_, local_vlc) = build_external_args(
+            "vlc",
+            "",
+            inside_file.to_str().unwrap(),
+            "",
+            0.0,
+            Some(&root),
+            "http://127.0.0.1:8080",
+        )
+        .unwrap();
+        assert!(!local_vlc.iter().any(|a| a.starts_with("--http-proxy=")));
+
+        let _ = std::fs::remove_file(&inside_file);
+        let _ = std::fs::remove_dir(&root);
+    }
 }

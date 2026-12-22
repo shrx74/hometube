@@ -273,6 +273,26 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
+const ROBOTO: &[u8] = include_bytes!("../assets/Roboto-Regular.ttf");
+const ROBOTO_BOLD: &[u8] = include_bytes!("../assets/Roboto-Bold.ttf");
+
+/// Puts the app's own font where the video engine can find it for subtitles. Most computers
+/// don't have Roboto, and the engine would quietly draw some other font.
+pub fn share_fonts(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, bytes) in [
+        ("Roboto-Regular.ttf", ROBOTO),
+        ("Roboto-Bold.ttf", ROBOTO_BOLD),
+    ] {
+        let file = dir.join(name);
+        // Also replaces one that was only written halfway.
+        if !std::fs::metadata(&file).is_ok_and(|m| m.len() == bytes.len() as u64) {
+            std::fs::write(&file, bytes)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn install_fonts(ctx: &Context) {
     let mut defs = FontDefinitions::default();
     let fallback = defs
@@ -289,7 +309,7 @@ pub fn install_fonts(ctx: &Context) {
     };
     add(
         "roboto",
-        include_bytes!("../assets/Roboto-Regular.ttf"),
+        ROBOTO,
         FontFamily::Proportional,
     );
     add(
@@ -299,7 +319,7 @@ pub fn install_fonts(ctx: &Context) {
     );
     add(
         "roboto-bold",
-        include_bytes!("../assets/Roboto-Bold.ttf"),
+        ROBOTO_BOLD,
         FontFamily::Name("bold".into()),
     );
     for icons in [
@@ -445,5 +465,44 @@ mod tests {
         }
         let custom = Pal::for_theme("catppuccin-mocha", 4);
         assert_eq!(custom.link, ACCENTS[4].1.unwrap());
+    }
+}
+
+/// The same theme family in the other brightness, for Light/Dark/System switching.
+pub fn counterpart(id: &str, dark: bool) -> &'static str {
+    if let Some(t) = THEMES.iter().find(|t| t.id == id && t.dark == dark) {
+        return t.id;
+    }
+    let pairs = [
+        ("youtube-light", "youtube-dark"),
+        ("catppuccin-latte", "catppuccin-mocha"),
+        ("catppuccin-latte", "catppuccin-macchiato"),
+        ("catppuccin-latte", "catppuccin-frappe"),
+        ("rose-pine-dawn", "rose-pine"),
+    ];
+    for (light, dark_id) in pairs {
+        if id == light || id == dark_id {
+            return if dark { dark_id } else { light };
+        }
+    }
+    if dark {
+        "youtube-dark"
+    } else {
+        "youtube-light"
+    }
+}
+
+#[cfg(test)]
+mod counterpart_tests {
+    use super::*;
+
+    #[test]
+    fn pairs_light_and_dark_themes() {
+        assert_eq!(counterpart("catppuccin-latte", true), "catppuccin-mocha");
+        assert_eq!(counterpart("catppuccin-frappe", false), "catppuccin-latte");
+        assert_eq!(counterpart("rose-pine", false), "rose-pine-dawn");
+        assert_eq!(counterpart("nord", true), "nord");
+        assert_eq!(counterpart("nord", false), "youtube-light");
+        assert_eq!(counterpart("nonsense", true), "youtube-dark");
     }
 }

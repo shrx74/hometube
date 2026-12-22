@@ -220,6 +220,255 @@ impl Scroller {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwipeDir {
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[derive(Default)]
+enum SwipeState {
+    #[default]
+    Idle,
+    Pending {
+        accum: Vec2,
+        last: f64,
+    },
+    Tracking {
+        dir: SwipeDir,
+        offset: f32,
+        last: f64,
+    },
+    SpringBack {
+        dir: SwipeDir,
+        offset: f32,
+    },
+    LockedOut {
+        last: f64,
+    },
+}
+
+
+/// Two-finger horizontal swipe navigation with axis lock, rubber-band drag, and spring-back.
+#[derive(Default)]
+pub struct SwipeNav {
+    state: SwipeState,
+    last_now: Option<f64>,
+}
+
+impl SwipeNav {
+    const LOCK_DIST: f32 = 14.0;
+    const TRIGGER: f32 = 110.0;
+    const MAX_PULL: f32 = 160.0;
+    const IDLE_TIMEOUT: f64 = 0.22;
+    const PENDING_TIMEOUT: f64 = 0.28;
+
+    pub fn moving(&self) -> bool {
+        matches!(
+            self.state,
+            SwipeState::Tracking { .. } | SwipeState::SpringBack { .. }
+        )
+    }
+
+    pub fn active(&self) -> bool {
+        matches!(self.state, SwipeState::Tracking { .. })
+    }
+
+    pub fn cancel(&mut self) {
+        self.state = SwipeState::Idle;
+    }
+
+    pub fn indicator(&self) -> Option<(SwipeDir, f32, bool)> {
+        match self.state {
+            SwipeState::Tracking { dir, offset, .. } | SwipeState::SpringBack { dir, offset } => {
+                Some((
+                    dir,
+                    (offset / Self::TRIGGER).clamp(0.0, 1.35),
+                    offset >= Self::TRIGGER,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn frame(
+        &mut self,
+        now: f64,
+        events: &mut Vec<Event>,
+        allowed: bool,
+        can_back: bool,
+        can_forward: bool,
+    ) -> Option<SwipeDir> {
+        let dt = self
+            .last_now
+            .map_or(1.0 / 120.0, |l| (now - l) as f32)
+            .clamp(0.0, 0.05);
+        self.last_now = Some(now);
+
+        if let SwipeState::SpringBack { dir, offset } = self.state {
+            let next = offset * (-dt * 16.0).exp();
+            self.state = if next < 1.0 {
+                SwipeState::Idle
+            } else {
+                SwipeState::SpringBack { dir, offset: next }
+            };
+        }
+
+        let mut triggered = None;
+        match self.state {
+            SwipeState::Tracking { dir, offset, last } if now - last > Self::IDLE_TIMEOUT => {
+                if offset >= Self::TRIGGER {
+                    triggered = Some(dir);
+                    self.state = SwipeState::Idle;
+                } else {
+                    self.state = SwipeState::SpringBack { dir, offset };
+                }
+            }
+            SwipeState::Pending { last, .. } | SwipeState::LockedOut { last }
+                if now - last > Self::PENDING_TIMEOUT =>
+            {
+                self.state = SwipeState::Idle;
+            }
+            _ => {}
+        }
+
+        events.retain(|e| {
+            match e {
+                Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } => {
+                    self.state = SwipeState::Idle;
+                    true
+                }
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta,
+                    phase,
+                    source,
+                    modifiers,
+                } if !modifiers.ctrl
+                    && !modifiers.command
+                    && !modifiers.shift
+                    && *source != MouseWheelSource::Momentum =>
+                {
+                    let scale = if *source == MouseWheelSource::Trackpad {
+                        1.0
+                    } else {
+                        2.2
+                    };
+                    match phase {
+                        TouchPhase::Start => {
+                            self.state = if allowed {
+                                SwipeState::Pending {
+                                    accum: Vec2::ZERO,
+                                    last: now,
+                                }
+                            } else {
+                                SwipeState::LockedOut { last: now }
+                            };
+                            true
+                        }
+                        TouchPhase::Move => {
+                            if matches!(self.state, SwipeState::Idle) {
+                                self.state = if allowed {
+                                    SwipeState::Pending {
+                                        accum: Vec2::ZERO,
+                                        last: now,
+                                    }
+                                } else {
+                                    SwipeState::LockedOut { last: now }
+                                };
+                            }
+                            match self.state {
+                                SwipeState::Pending { mut accum, .. } => {
+                                    accum += *delta * scale;
+                                    if accum.x.abs() >= Self::LOCK_DIST
+                                        || accum.y.abs() >= Self::LOCK_DIST
+                                    {
+                                        if allowed && accum.x.abs() > accum.y.abs() * 1.8 {
+                                            let dir = if accum.x > 0.0 {
+                                                SwipeDir::Back
+                                            } else {
+                                                SwipeDir::Forward
+                                            };
+                                            let ok = (dir == SwipeDir::Back && can_back)
+                                                || (dir == SwipeDir::Forward && can_forward);
+                                            if ok {
+                                                self.state = SwipeState::Tracking {
+                                                    dir,
+                                                    offset: accum.x.abs().min(Self::MAX_PULL),
+                                                    last: now,
+                                                };
+                                                false
+                                            } else {
+                                                self.state = SwipeState::LockedOut { last: now };
+                                                true
+                                            }
+                                        } else {
+                                            self.state = SwipeState::LockedOut { last: now };
+                                            true
+                                        }
+                                    } else {
+                                        self.state = SwipeState::Pending { accum, last: now };
+                                        true
+                                    }
+                                }
+                                SwipeState::Tracking {
+                                    dir, mut offset, ..
+                                } => {
+                                    let signed = if dir == SwipeDir::Back {
+                                        delta.x
+                                    } else {
+                                        -delta.x
+                                    } * scale;
+                                    let step = if offset > Self::TRIGGER && signed > 0.0 {
+                                        signed * 0.35
+                                    } else {
+                                        signed
+                                    };
+                                    offset = (offset + step).clamp(0.0, Self::MAX_PULL);
+                                    self.state = SwipeState::Tracking {
+                                        dir,
+                                        offset,
+                                        last: now,
+                                    };
+                                    false
+                                }
+                                SwipeState::LockedOut { .. } => {
+                                    self.state = SwipeState::LockedOut { last: now };
+                                    true
+                                }
+                                _ => true,
+                            }
+                        }
+                        TouchPhase::End => match self.state {
+                            SwipeState::Tracking { dir, offset, .. } => {
+                                if offset >= Self::TRIGGER {
+                                    triggered = Some(dir);
+                                    self.state = SwipeState::Idle;
+                                } else {
+                                    self.state = SwipeState::SpringBack { dir, offset };
+                                }
+                                false
+                            }
+                            _ => {
+                                self.state = SwipeState::Idle;
+                                true
+                            }
+                        },
+                        TouchPhase::Cancel => {
+                            self.state = SwipeState::Idle;
+                            true
+                        }
+                    }
+                }
+                _ => true,
+            }
+        });
+
+        triggered
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +568,136 @@ mod tests {
             }],
         );
         assert!(!s.moving());
+    }
+
+    fn tp_wheel(x: f32, y: f32, phase: TouchPhase) -> Event {
+        Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(x, y),
+            phase,
+            source: MouseWheelSource::Trackpad,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn swipe_right_past_threshold_triggers_back_and_consumes_tracking() {
+        let mut nav = SwipeNav::default();
+        let mut t = 1.0;
+
+        let mut start = vec![tp_wheel(0.0, 0.0, TouchPhase::Start)];
+        assert_eq!(nav.frame(t, &mut start, true, true, true), None);
+        assert_eq!(start.len(), 1);
+        t += 0.016;
+
+        for _ in 0..4 {
+            let mut ev = vec![tp_wheel(35.0, 0.0, TouchPhase::Move)];
+            assert_eq!(nav.frame(t, &mut ev, true, true, true), None);
+            assert!(ev.is_empty(), "tracking events should be consumed");
+            assert!(nav.active());
+            t += 0.016;
+        }
+
+        let (_, progress, ready) = nav.indicator().unwrap();
+        assert!(ready && progress >= 1.0);
+
+        let mut end = vec![tp_wheel(0.0, 0.0, TouchPhase::End)];
+        assert_eq!(nav.frame(t, &mut end, true, true, true), Some(SwipeDir::Back));
+        assert!(end.is_empty());
+        assert!(!nav.moving());
+    }
+
+    #[test]
+    fn swipe_left_past_threshold_triggers_forward() {
+        let mut nav = SwipeNav::default();
+        let mut t = 2.0;
+
+        let mut events = vec![tp_wheel(0.0, 0.0, TouchPhase::Start)];
+        assert_eq!(nav.frame(t, &mut events, true, true, true), None);
+        t += 0.016;
+
+        for _ in 0..4 {
+            let mut ev = vec![tp_wheel(-35.0, 0.0, TouchPhase::Move)];
+            assert_eq!(nav.frame(t, &mut ev, true, true, true), None);
+            assert!(ev.is_empty());
+            t += 0.016;
+        }
+
+        let mut end = vec![tp_wheel(0.0, 0.0, TouchPhase::End)];
+        assert_eq!(
+            nav.frame(t, &mut end, true, true, true),
+            Some(SwipeDir::Forward)
+        );
+        assert!(end.is_empty());
+    }
+
+    #[test]
+    fn short_swipe_springs_back_and_decays_to_idle() {
+        let mut nav = SwipeNav::default();
+        let mut t = 1.0;
+
+        let mut ev = vec![
+            tp_wheel(0.0, 0.0, TouchPhase::Start),
+            tp_wheel(50.0, 0.0, TouchPhase::Move),
+            tp_wheel(0.0, 0.0, TouchPhase::End),
+        ];
+        assert_eq!(nav.frame(t, &mut ev, true, true, true), None);
+        assert!(nav.moving());
+        assert!(!nav.active());
+        assert!(matches!(nav.indicator(), Some((SwipeDir::Back, _, false))));
+
+        for _ in 0..60 {
+            t += 0.02;
+            let mut none = Vec::new();
+            assert_eq!(nav.frame(t, &mut none, true, true, true), None);
+        }
+        assert!(!nav.moving());
+        assert!(nav.indicator().is_none());
+    }
+
+    #[test]
+    fn vertical_scroll_does_not_trigger_and_passes_through() {
+        let mut nav = SwipeNav::default();
+        let mut t = 1.0;
+
+        let mut ev = vec![
+            tp_wheel(0.0, 0.0, TouchPhase::Start),
+            tp_wheel(2.0, -40.0, TouchPhase::Move),
+            tp_wheel(30.0, 0.0, TouchPhase::Move),
+            tp_wheel(0.0, 0.0, TouchPhase::End),
+        ];
+        assert_eq!(nav.frame(t, &mut ev, true, true, true), None);
+        assert_eq!(ev.len(), 4);
+        assert!(!nav.moving());
+        t += 0.016;
+        let mut ev2 = vec![tp_wheel(0.0, -10.0, TouchPhase::Move)];
+        assert_eq!(nav.frame(t, &mut ev2, true, true, true), None);
+        assert_eq!(ev2.len(), 1);
+    }
+
+    #[test]
+    fn disallowed_swipe_does_not_trigger_or_consume() {
+        let mut nav = SwipeNav::default();
+        let mut ev = vec![
+            tp_wheel(0.0, 0.0, TouchPhase::Start),
+            tp_wheel(150.0, 0.0, TouchPhase::Move),
+            tp_wheel(0.0, 0.0, TouchPhase::End),
+        ];
+        assert_eq!(nav.frame(1.0, &mut ev, false, true, true), None);
+        assert_eq!(ev.len(), 3);
+        assert!(!nav.moving());
+    }
+
+    #[test]
+    fn cannot_go_back_does_not_trigger_or_consume() {
+        let mut nav = SwipeNav::default();
+        let mut ev = vec![
+            tp_wheel(0.0, 0.0, TouchPhase::Start),
+            tp_wheel(150.0, 0.0, TouchPhase::Move),
+            tp_wheel(0.0, 0.0, TouchPhase::End),
+        ];
+        assert_eq!(nav.frame(1.0, &mut ev, true, false, true), None);
+        assert_eq!(ev.len(), 3);
+        assert!(!nav.moving());
     }
 }

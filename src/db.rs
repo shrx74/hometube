@@ -2,16 +2,26 @@
 //! so disk I/O never blocks the UI thread, plus lossless one-time migration from `library.json`.
 
 use crate::api::Video;
-use crate::store::{BlockedChannel, Data, List, Profile, Seen, Settings, Sub};
+use crate::store::{BlockedChannel, Data, List, Note, Profile, Seen, Settings, Sub};
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use crate::vault::{self, Key};
 
 const DB_FILE: &str = "library.db";
 const LEGACY_FILE: &str = "library.json";
 const LEGACY_BACKUP: &str = "library.json.bak";
+/// The library while a password is set: the same database, encrypted as a whole.
+const VAULT_FILE: &str = "library.vault";
+const VAULT_BACKUP: &str = "library.json.bak.vault";
+const FOR_LIBRARY: &[u8] = b"hometube library";
+const FOR_BACKUP: &[u8] = b"hometube backup";
+
+/// A question for the database, answered by the thread that owns it.
+type Ask = Box<dyn FnOnce(&Connection) + Send>;
 
 /// Metadata stored per subscribed channel for conditional RSS requests (`ETag`/`If-Modified-Since`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -74,7 +84,14 @@ pub enum DbOp {
     DeleteBlockedKeyword(String),
     UpsertSponsorAllow(BlockedChannel),
     DeleteSponsorAllow(String),
+    UpsertNote(Note),
+    DeleteNote(String),
+    /// The whole Watch later list in this order, after something was put back in its place.
+    ReplaceLater(Vec<Video>),
+    AddStat(crate::stats::Row),
+    ClearStats,
     ReplaceAll(Box<Data>),
+    Read(Ask),
     Flush(SyncSender<()>),
     Shutdown,
 }
@@ -84,12 +101,18 @@ pub struct Db {
     read_only: bool,
     tx: Option<Sender<DbOp>>,
     worker: Option<JoinHandle<()>>,
+    broken: bool,
+    locked: bool,
 }
 
 impl Db {
     /// Opens the database (migrating `library.json` if needed) and loads all persisted data.
     /// When `read_only` is true, nothing on disk is created, migrated, or modified.
-    pub fn open(dir: &Path, read_only: bool) -> (Self, Data) {
+    /// With a `key` the library is the encrypted one.
+    pub fn open(dir: &Path, read_only: bool, key: Option<&Key>) -> (Self, Data) {
+        if let Some(key) = key {
+            return Self::open_vault(dir, read_only, key);
+        }
         let path = dir.join(DB_FILE);
         let legacy = dir.join(LEGACY_FILE);
 
@@ -105,36 +128,28 @@ impl Db {
                 Data::default()
             };
             return (
-                Self {
-                    path,
-                    read_only: true,
-                    tx: None,
-                    worker: None,
-                },
+                Self::without_file(path, false),
                 data,
             );
         }
 
         let _ = std::fs::create_dir_all(dir);
+        if !path.exists() && dir.join(VAULT_FILE).exists() {
+            // Encrypted, and the lock that goes with it is gone: never start a new one over it.
+            return (Self::without_file(path, true), Data::default());
+        }
         let needs_migration = !path.exists() && legacy.exists();
 
         let conn = match open_rw(&path) {
             Ok(c) => c,
             Err(_) => {
-                // Fall back to in-memory if the folder isn't writable.
-                let mem = Connection::open_in_memory().expect("in-memory sqlite");
-                let _ = init_schema(&mem);
-                return (
-                    Self {
-                        path,
-                        read_only: true,
-                        tx: None,
-                        worker: None,
-                    },
-                    Data::default(),
-                );
+                return (Self::without_file(path, true), Data::default());
             }
         };
+
+        crate::util::restrict_private_file(&path);
+        crate::util::restrict_private_file(&path.with_file_name(format!("{DB_FILE}-wal")));
+        crate::util::restrict_private_file(&path.with_file_name(format!("{DB_FILE}-shm")));
 
         if needs_migration {
             if let Some(migrated) = parse_legacy_json(&legacy) {
@@ -143,6 +158,7 @@ impl Db {
                     if !backup.exists() {
                         let _ = std::fs::rename(&legacy, &backup);
                     }
+                    crate::util::restrict_private_file(&backup);
                 }
             }
         }
@@ -167,6 +183,7 @@ impl Db {
                     DbOp::Flush(done) => {
                         let _ = done.send(());
                     }
+                    DbOp::Read(ask) => ask(&conn),
                     other => {
                         let _ = apply_op(&mut conn, other);
                     }
@@ -180,9 +197,115 @@ impl Db {
                 read_only: false,
                 tx: Some(tx),
                 worker: Some(worker),
+                broken: false,
+                locked: false,
             },
             data,
         )
+    }
+
+    /// Nothing is written: only for looking, or because the file can't be opened.
+    fn without_file(path: PathBuf, broken: bool) -> Self {
+        Self {
+            path,
+            read_only: true,
+            tx: None,
+            worker: None,
+            broken,
+            locked: false,
+        }
+    }
+
+    /// The encrypted library. It is only ever readable in memory; the file is written again,
+    /// encrypted and as a whole, a moment after something changed.
+    fn open_vault(dir: &Path, read_only: bool, key: &Key) -> (Self, Data) {
+        let path = dir.join(VAULT_FILE);
+        if !read_only {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let conn = if path.exists() {
+            read_vault(&path, key)
+        } else {
+            Connection::open_in_memory()
+                .map_err(|e| e.to_string())
+                .and_then(|c| init_schema(&c).map(|_| c).map_err(|e| e.to_string()))
+        };
+        let Ok(mut conn) = conn else {
+            return (Self::without_file(path, true), Data::default());
+        };
+        let data = load_all(&conn).unwrap_or_default();
+        if read_only {
+            return (Self::without_file(path, false), data);
+        }
+        let (tx, rx) = mpsc::channel::<DbOp>();
+        let (to, key) = (path.clone(), key.clone());
+        let worker = std::thread::spawn(move || {
+            // When the changes so far have to be in the file.
+            let mut due: Option<Instant> = None;
+            loop {
+                let op = match due {
+                    None => rx.recv().ok(),
+                    Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                        Ok(op) => Some(op),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            due = write_vault(&mut conn, &to, &key)
+                                .err()
+                                .map(|_| Instant::now() + Duration::from_secs(30));
+                            continue;
+                        }
+                    },
+                };
+                match op {
+                    None | Some(DbOp::Shutdown) => break,
+                    Some(DbOp::Flush(done)) => {
+                        if due.is_some() && write_vault(&mut conn, &to, &key).is_ok() {
+                            due = None;
+                        }
+                        let _ = done.send(());
+                    }
+                    Some(DbOp::Read(ask)) => ask(&conn),
+                    Some(op) => {
+                        // Where a video is comes every few seconds; the file needn't.
+                        let wait = match op {
+                            DbOp::UpdateHistoryPos { .. } | DbOp::AddStat(_) => 60,
+                            _ => 3,
+                        };
+                        let _ = apply_op(&mut conn, op);
+                        let at = Instant::now() + Duration::from_secs(wait);
+                        due = Some(due.map_or(at, |d| d.min(at)));
+                    }
+                }
+            }
+            if due.is_some() {
+                let _ = write_vault(&mut conn, &to, &key);
+            }
+        });
+        (
+            Self {
+                path,
+                read_only: false,
+                tx: Some(tx),
+                worker: Some(worker),
+                broken: false,
+                locked: true,
+            },
+            data,
+        )
+    }
+
+    /// Asks the thread that owns the encrypted library, and waits for the answer.
+    fn ask<T: Send + 'static>(&self, f: impl FnOnce(&Connection) -> T + Send + 'static) -> Option<T> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.send(DbOp::Read(Box::new(move |c| {
+            let _ = tx.send(f(c));
+        })));
+        rx.recv().ok()
+    }
+
+    /// The library couldn't be opened, so nothing from this run will be kept.
+    pub fn unsaved(&self) -> bool {
+        self.broken
     }
 
     pub fn send(&self, op: DbOp) {
@@ -209,6 +332,12 @@ impl Db {
 
     /// Reads cached subscription videos for the given channel IDs (or all cached if empty).
     pub fn load_feed_cache(&self, channel_ids: &[String]) -> Vec<Video> {
+        if self.locked {
+            let ids = channel_ids.to_vec();
+            return self
+                .ask(move |c| load_feed_cache_conn(c, &ids).unwrap_or_default())
+                .unwrap_or_default();
+        }
         let Ok(conn) = open_ro(&self.path) else {
             return Vec::new();
         };
@@ -217,6 +346,11 @@ impl Db {
 
     /// Reads conditional HTTP headers (`ETag` / `If-Modified-Since`) for cached RSS feeds.
     pub fn load_feed_meta(&self) -> HashMap<String, FeedMeta> {
+        if self.locked {
+            return self
+                .ask(|c| load_feed_meta_conn(c).unwrap_or_default())
+                .unwrap_or_default();
+        }
         let Ok(conn) = open_ro(&self.path) else {
             return HashMap::new();
         };
@@ -232,6 +366,117 @@ impl Drop for Db {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+/// The whole database as one piece of memory.
+fn image_of(conn: &mut Connection) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let mut img = zeroize::Zeroizing::new(
+        conn.serialize("main")
+            .map_err(|e| e.to_string())?
+            .to_vec(),
+    );
+    // "Uses a write-ahead log" can't be true of a database in memory.
+    if img.len() > 20 {
+        img[18] = 1;
+        img[19] = 1;
+    }
+    Ok(img)
+}
+
+fn from_image(img: &[u8]) -> Result<Connection, String> {
+    let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    conn.deserialize_read_exact("main", img, img.len(), false)
+        .map_err(|e| e.to_string())?;
+    init_schema(&conn).map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+fn read_vault(path: &Path, key: &Key) -> Result<Connection, String> {
+    let sealed = std::fs::read(path).map_err(|e| e.to_string())?;
+    let img = vault::unseal(key, FOR_LIBRARY, &sealed).ok_or("The library can't be decrypted.")?;
+    from_image(&img)
+}
+
+fn write_vault(conn: &mut Connection, path: &Path, key: &Key) -> Result<(), String> {
+    let img = image_of(conn)?;
+    vault::write_whole(path, &vault::seal(key, FOR_LIBRARY, &img)).map_err(|e| e.to_string())
+}
+
+/// Encrypts the library in `dir` and takes the readable one away, once the encrypted one has
+/// been read back and is the same. Does nothing where that has already been done, so it can
+/// simply run again after a crash. The library must not be open.
+pub fn encrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
+    let plain = dir.join(DB_FILE);
+    let locked = dir.join(VAULT_FILE);
+    if !plain.exists() && dir.join(LEGACY_FILE).exists() && !locked.exists() {
+        drop(Db::open(dir, false, None));
+    }
+    if plain.exists() {
+        if read_vault(&locked, key).is_err() {
+            if locked.exists() {
+                return Err("There is an encrypted library that this password doesn't open.".into());
+            }
+            let img = {
+                let from = open_rw(&plain).map_err(|e| e.to_string())?;
+                let mut mem = Connection::open_in_memory().map_err(|e| e.to_string())?;
+                rusqlite::backup::Backup::new(&from, &mut mem)
+                    .and_then(|b| b.run_to_completion(1000, Duration::ZERO, None))
+                    .map_err(|e| e.to_string())?;
+                image_of(&mut mem)?
+            };
+            vault::write_whole(&locked, &vault::seal(key, FOR_LIBRARY, &img))
+                .map_err(|e| e.to_string())?;
+            let back = std::fs::read(&locked).map_err(|e| e.to_string())?;
+            if vault::unseal(key, FOR_LIBRARY, &back).as_deref() != Some(&*img) {
+                let _ = std::fs::remove_file(&locked);
+                return Err("The encrypted library didn't read back the same.".into());
+            }
+        }
+        for end in ["-wal", "-shm", ""] {
+            let file = plain.with_file_name(format!("{DB_FILE}{end}"));
+            if file.exists() {
+                std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    // The library from before SQLite holds the same things.
+    let old = dir.join(LEGACY_BACKUP);
+    if let Ok(bytes) = std::fs::read(&old) {
+        vault::write_whole(&dir.join(VAULT_BACKUP), &vault::seal(key, FOR_BACKUP, &bytes))
+            .and_then(|_| std::fs::remove_file(&old))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Makes the library in `dir` readable again. The library must not be open.
+pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
+    let locked = dir.join(VAULT_FILE);
+    if locked.exists() {
+        let sealed = std::fs::read(&locked).map_err(|e| e.to_string())?;
+        let img = vault::unseal(key, FOR_LIBRARY, &sealed)
+            .ok_or("The library can't be decrypted.")?;
+        let plain = dir.join(DB_FILE);
+        vault::write_whole(&plain, &img).map_err(|e| e.to_string())?;
+        open_rw(&plain)
+            .and_then(|c| c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)))
+            .map_err(|e| e.to_string())
+            .and_then(|s| if s == "ok" { Ok(()) } else { Err(s) })?;
+    }
+    let old = dir.join(VAULT_BACKUP);
+    if let Ok(sealed) = std::fs::read(&old) {
+        if let Some(bytes) = vault::unseal(key, FOR_BACKUP, &sealed) {
+            vault::write_whole(&dir.join(LEGACY_BACKUP), &bytes).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The last step of taking a password away, after every library is readable again.
+pub fn forget_vault(dir: &Path) {
+    for f in [VAULT_FILE, VAULT_BACKUP] {
+        let _ = std::fs::remove_file(dir.join(f));
     }
 }
 
@@ -321,6 +566,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             video_json TEXT NOT NULL,
             published INTEGER NOT NULL DEFAULT 0,
             fetched_at INTEGER NOT NULL DEFAULT 0,
+            is_short INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (channel_id, video_id)
         );
         CREATE INDEX IF NOT EXISTS idx_feed_cache_pub ON feed_cache(published DESC);
@@ -341,8 +587,38 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS sponsor_allowlist (
             channel_id TEXT PRIMARY KEY,
             name TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS notes (
+            id TEXT PRIMARY KEY,
+            video_id TEXT NOT NULL,
+            at REAL NOT NULL DEFAULT -1,
+            text TEXT NOT NULL DEFAULT '',
+            made INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS stats (
+            day INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            key TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL DEFAULT '',
+            amount REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, kind, key)
         );",
-    )
+    )?;
+    let has_is_short = {
+        let mut st = conn.prepare("PRAGMA table_info(feed_cache)")?;
+        let cols: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(1))?
+            .flatten()
+            .collect();
+        cols.iter().any(|c| c == "is_short")
+    };
+    if !has_is_short {
+        conn.execute_batch(
+            "ALTER TABLE feed_cache ADD COLUMN is_short INTEGER NOT NULL DEFAULT 0;
+             DELETE FROM feed_meta;",
+        )?;
+    }
+    Ok(())
 }
 
 fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
@@ -509,6 +785,33 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
         }
     }
 
+    if let Ok(mut st) = conn.prepare("SELECT id, video_id, at, text, made FROM notes ORDER BY made ASC") {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok(Note {
+                id: r.get(0)?,
+                video: r.get(1)?,
+                at: r.get(2)?,
+                text: r.get(3)?,
+                made: r.get(4)?,
+            })
+        }) {
+            data.notes = rows.flatten().collect();
+        }
+    }
+    if let Ok(mut st) = conn.prepare("SELECT day, kind, key, name, amount FROM stats ORDER BY day ASC") {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok(crate::stats::Row {
+                day: r.get(0)?,
+                kind: r.get(1)?,
+                key: r.get(2)?,
+                name: r.get(3)?,
+                amount: r.get(4)?,
+            })
+        }) {
+            data.stats = rows.flatten().collect();
+        }
+    }
+
     Ok(data)
 }
 
@@ -516,14 +819,25 @@ fn load_feed_cache_conn(conn: &Connection, channel_ids: &[String]) -> rusqlite::
     let mut out = Vec::new();
     let filter: std::collections::HashSet<&str> = channel_ids.iter().map(String::as_str).collect();
     let mut st = conn.prepare(
-        "SELECT channel_id, video_json FROM feed_cache ORDER BY published DESC LIMIT 400",
+        "SELECT channel_id, video_json, is_short FROM feed_cache ORDER BY published DESC",
     )?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    for (cid, vj) in rows.flatten() {
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)? != 0,
+        ))
+    })?;
+    for (cid, vj, is_short) in rows.flatten() {
+        // Counted after the filter, or a group of quiet channels would come out empty.
+        if out.len() >= 400 {
+            break;
+        }
         if !filter.is_empty() && !filter.contains(cid.as_str()) {
             continue;
         }
-        if let Ok(v) = serde_json::from_str::<Video>(&vj) {
+        if let Ok(mut v) = serde_json::from_str::<Video>(&vj) {
+            v.is_short = is_short;
             out.push(v);
         }
     }
@@ -641,7 +955,8 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
             conn.execute("DELETE FROM history WHERE video_id = ?1", params![id])?;
         }
         DbOp::ClearHistory => {
-            conn.execute("DELETE FROM history", [])?;
+            conn.execute_batch("DELETE FROM history; DELETE FROM searches;")?;
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
         }
         DbOp::UpsertLiked(v, now) => {
             if let Ok(vj) = serde_json::to_string(&v) {
@@ -729,12 +1044,18 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
             for v in videos.iter().take(25) {
                 if let Ok(vj) = serde_json::to_string(v) {
                     tx.execute(
-                        "INSERT OR REPLACE INTO feed_cache (channel_id, video_id, video_json, published, fetched_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![channel_id, v.id, vj, v.published, fetched_at],
+                        "INSERT OR REPLACE INTO feed_cache (channel_id, video_id, video_json, published, fetched_at, is_short)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![channel_id, v.id, vj, v.published, fetched_at, v.is_short as i64],
                     )?;
                 }
             }
+            // Old videos of this channel are never shown again.
+            tx.execute(
+                "DELETE FROM feed_cache WHERE channel_id = ?1 AND video_id NOT IN
+                 (SELECT video_id FROM feed_cache WHERE channel_id = ?1 ORDER BY published DESC LIMIT 60)",
+                params![channel_id],
+            )?;
             if let Some(m) = meta {
                 tx.execute(
                     "INSERT OR REPLACE INTO feed_meta (channel_id, etag, last_modified, updated_at)
@@ -780,10 +1101,56 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
                 params![id],
             )?;
         }
+        DbOp::UpsertNote(n) => put_note(conn, &n)?,
+        DbOp::DeleteNote(id) => {
+            conn.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
+        }
+        DbOp::ReplaceLater(videos) => {
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM watch_later", [])?;
+            put_later(&tx, &videos)?;
+            tx.commit()?;
+        }
+        DbOp::AddStat(row) => add_stat(conn, &row)?,
+        DbOp::ClearStats => {
+            conn.execute("DELETE FROM stats", [])?;
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+        }
         DbOp::ReplaceAll(data) => {
             write_all_tx(conn, &data)?;
         }
-        DbOp::Flush(_) | DbOp::Shutdown => {}
+        DbOp::Read(_) | DbOp::Flush(_) | DbOp::Shutdown => {}
+    }
+    Ok(())
+}
+
+fn put_note(conn: &Connection, n: &Note) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO notes (id, video_id, at, text, made) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![n.id, n.video, n.at, n.text, n.made],
+    )?;
+    Ok(())
+}
+
+fn add_stat(conn: &Connection, r: &crate::stats::Row) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO stats (day, kind, key, name, amount) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(day, kind, key) DO UPDATE SET amount = amount + excluded.amount, name = excluded.name",
+        params![r.day, r.kind, r.key, r.name, r.amount],
+    )?;
+    Ok(())
+}
+
+/// Newest first, as the list is shown.
+fn put_later(conn: &Connection, videos: &[Video]) -> rusqlite::Result<()> {
+    let newest = crate::util::now();
+    for (i, v) in videos.iter().enumerate().filter(|(_, v)| !v.id.is_empty()) {
+        if let Ok(vj) = serde_json::to_string(v) {
+            conn.execute(
+                "INSERT OR REPLACE INTO watch_later (video_id, video_json, added_at) VALUES (?1, ?2, ?3)",
+                params![v.id, vj, newest - i as i64],
+            )?;
+        }
     }
     Ok(())
 }
@@ -803,7 +1170,9 @@ fn write_all_tx(conn: &Connection, data: &Data) -> rusqlite::Result<()> {
          DELETE FROM searches;
          DELETE FROM blocked_channels;
          DELETE FROM blocked_keywords;
-         DELETE FROM sponsor_allowlist;",
+         DELETE FROM sponsor_allowlist;
+         DELETE FROM notes;
+         DELETE FROM stats;",
     )?;
 
     if let Ok(json) = serde_json::to_string(&data.settings) {
@@ -857,16 +1226,12 @@ fn write_all_tx(conn: &Connection, data: &Data) -> rusqlite::Result<()> {
             }
         }
     }
-    let later_len = data.later.len() as i64;
-    for (i, v) in data.later.iter().enumerate() {
-        if !v.id.is_empty() {
-            if let Ok(vj) = serde_json::to_string(v) {
-                tx.execute(
-                    "INSERT OR REPLACE INTO watch_later (video_id, video_json, added_at) VALUES (?1, ?2, ?3)",
-                    params![v.id, vj, base_ts + later_len - i as i64],
-                )?;
-            }
-        }
+    put_later(&tx, &data.later)?;
+    for n in &data.notes {
+        put_note(&tx, n)?;
+    }
+    for row in &data.stats {
+        add_stat(&tx, row)?;
     }
     let list_len = data.lists.len() as i64;
     for (i, l) in data.lists.iter().enumerate() {
@@ -1023,14 +1388,14 @@ mod tests {
         std::fs::write(dir.join(LEGACY_FILE), legacy.to_string()).unwrap();
 
         // Read-only mode must NOT migrate or rename library.json.
-        let (_, ro_data) = Db::open(&dir, true);
+        let (_, ro_data) = Db::open(&dir, true, None);
         assert!(dir.join(LEGACY_FILE).exists());
         assert!(!dir.join(DB_FILE).exists());
         assert_eq!(ro_data.settings.name, "Alex");
         assert_eq!(ro_data.history[0].pos, 45.5);
 
         // Normal open migrates into SQLite and renames library.json -> library.json.bak.
-        let (db, data) = Db::open(&dir, false);
+        let (db, data) = Db::open(&dir, false, None);
         assert!(dir.join(DB_FILE).exists());
         assert!(dir.join(LEGACY_BACKUP).exists());
         assert!(!dir.join(LEGACY_FILE).exists());
@@ -1045,7 +1410,7 @@ mod tests {
         drop(db);
 
         // Re-opening reads straight from SQLite identically.
-        let (_, again) = Db::open(&dir, false);
+        let (_, again) = Db::open(&dir, false, None);
         assert_eq!(again.settings.name, "Alex");
         assert_eq!(again.history[0].pos, 45.5);
         assert_eq!(again.lists[0].videos.len(), 2);
@@ -1069,7 +1434,7 @@ mod tests {
         });
         std::fs::write(dir.join(LEGACY_FILE), partial.to_string()).unwrap();
 
-        let (db, data) = Db::open(&dir, false);
+        let (db, data) = Db::open(&dir, false, None);
         assert_eq!(data.subs.len(), 1);
         assert_eq!(data.subs[0].id, "UCgood");
         assert_eq!(data.history.len(), 1);
@@ -1080,14 +1445,63 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_channel_is_found_behind_busy_ones() {
+        let dir = tmp_dir("quiet");
+        let (db, _) = Db::open(&dir, false, None);
+        let video = |id: String, published| Video {
+            id,
+            published,
+            ..Default::default()
+        };
+        for c in 0..20 {
+            db.send(DbOp::SaveFeedCache {
+                channel_id: format!("busy{c}"),
+                videos: (0..25).map(|n| video(format!("b{c}-{n}"), 1000 + n)).collect(),
+                fetched_at: 1,
+                meta: None,
+            });
+        }
+        // Four visits of 25 new videos each; only the newest are kept.
+        for round in 0..4 {
+            db.send(DbOp::SaveFeedCache {
+                channel_id: "quiet".into(),
+                videos: (0..25)
+                    .map(|n| video(format!("q{round}-{n}"), round * 25 + n))
+                    .collect(),
+                fetched_at: 1,
+                meta: None,
+            });
+        }
+        db.flush();
+        let found = db.load_feed_cache(&["quiet".into()]);
+        assert_eq!(found.len(), 60);
+        assert_eq!(found[0].id, "q3-24");
+        assert_eq!(db.load_feed_cache(&[]).len(), 400);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn says_so_when_the_library_cannot_be_opened() {
+        let dir = tmp_dir("blocked");
+        // A folder where the file should be.
+        std::fs::create_dir_all(dir.join(DB_FILE)).unwrap();
+        let (db, data) = Db::open(&dir, false, None);
+        assert!(db.unsaved());
+        assert!(data.history.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn updates_pos_and_feed_cache_and_playlists_incrementally() {
         let dir = tmp_dir("ops");
-        let (db, _) = Db::open(&dir, false);
+        let (db, _) = Db::open(&dir, false, None);
         let v1 = Video {
             id: "v1".into(),
             title: "One".into(),
             length: 100,
             published: 500,
+            is_short: false,
             ..Default::default()
         };
         let v2 = Video {
@@ -1095,6 +1509,7 @@ mod tests {
             title: "Two".into(),
             length: 200,
             published: 900,
+            is_short: false,
             ..Default::default()
         };
         db.send(DbOp::UpsertHistory(Seen {
@@ -1137,11 +1552,85 @@ mod tests {
         assert_eq!(meta["UC1"].etag, "\"abc\"");
         drop(db);
 
-        let (_, loaded) = Db::open(&dir, false);
+        let (_, loaded) = Db::open(&dir, false, None);
         assert_eq!(loaded.history[0].pos, 96.0);
         assert!(loaded.history[0].watched);
         assert_eq!(loaded.lists[0].videos[0].id, "v2");
         assert_eq!(loaded.lists[0].videos[1].id, "v1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_library_can_be_locked_and_unlocked_again() {
+        let dir = tmp_dir("vault");
+        let secret = "Knitting for astronauts";
+        let video = |id: &str| Video { id: id.into(), title: secret.into(), ..Default::default() };
+        let (db, _) = Db::open(&dir, false, None);
+        db.send(DbOp::UpsertLater(video("v1"), 5));
+        db.send(DbOp::SaveFeedCache { channel_id: "c".into(), videos: vec![video("f1")], fetched_at: 1, meta: None });
+        drop(db);
+        std::fs::write(dir.join(LEGACY_BACKUP), secret).unwrap();
+
+        let key: Key = std::sync::Arc::new(zeroize::Zeroizing::new([3; 32]));
+        encrypt_dir(&dir, &key).unwrap();
+        // Again, as after a crash: nothing changes.
+        encrypt_dir(&dir, &key).unwrap();
+        let readable = |dir: &Path| {
+            std::fs::read_dir(dir).unwrap().flatten().any(|e| {
+                let bytes = std::fs::read(e.path()).unwrap_or_default();
+                bytes.windows(secret.len()).any(|w| w == secret.as_bytes())
+            })
+        };
+        assert!(!readable(&dir), "nothing readable is left on the disk");
+        assert!(!dir.join(DB_FILE).exists());
+
+        let (db, data) = Db::open(&dir, false, Some(&key));
+        assert_eq!(data.later.len(), 1);
+        assert_eq!(db.load_feed_cache(&[]).len(), 1);
+        db.send(DbOp::UpsertLater(video("v2"), 9));
+        db.send(DbOp::UpsertNote(Note { id: "n".into(), video: "v2".into(), at: 12.5, text: secret.into(), made: 1 }));
+        db.flush();
+        assert!(!readable(&dir));
+        drop(db);
+
+        // The wrong key opens nothing and writes nothing.
+        let before = std::fs::read(dir.join(VAULT_FILE)).unwrap();
+        let wrong: Key = std::sync::Arc::new(zeroize::Zeroizing::new([4; 32]));
+        let (db, data) = Db::open(&dir, false, Some(&wrong));
+        assert!(db.unsaved() && data.later.is_empty());
+        db.send(DbOp::ClearHistory);
+        drop(db);
+        // Neither does opening it as if there were no lock.
+        let (db, _) = Db::open(&dir, false, None);
+        assert!(db.unsaved());
+        drop(db);
+        assert_eq!(std::fs::read(dir.join(VAULT_FILE)).unwrap(), before);
+
+        decrypt_dir(&dir, &key).unwrap();
+        forget_vault(&dir);
+        let (db, data) = Db::open(&dir, false, None);
+        assert_eq!(data.later.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["v2", "v1"]);
+        assert_eq!((data.notes.len(), data.notes[0].at), (1, 12.5));
+        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_BACKUP)).unwrap(), secret);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stats_add_up_and_can_be_deleted() {
+        let dir = tmp_dir("stats");
+        let row = |amount| crate::stats::Row { day: 3, kind: "video".into(), key: "c".into(), name: "C".into(), amount };
+        let (db, _) = Db::open(&dir, false, None);
+        db.send(DbOp::AddStat(row(10.0)));
+        db.send(DbOp::AddStat(row(5.5)));
+        db.flush();
+        let (_, data) = Db::open(&dir, true, None);
+        assert_eq!(data.stats.len(), 1);
+        assert_eq!(data.stats[0].amount, 15.5);
+        db.send(DbOp::ClearStats);
+        db.flush();
+        assert!(Db::open(&dir, true, None).1.stats.is_empty());
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

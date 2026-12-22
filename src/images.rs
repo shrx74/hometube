@@ -6,31 +6,84 @@ use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-const KEEP: usize = 360;
+const MEM_CAP_BYTES: usize = 96 * 1024 * 1024;
+const MEM_LOW_BYTES: usize = 80 * 1024 * 1024;
+const MAX_META_ENTRIES: usize = 1000;
 const PER_FRAME: usize = 3;
 /// Default on-disk thumbnail & avatar cache cap: 250 MiB.
 const DISK_CAP_BYTES: u64 = 250 * 1024 * 1024;
 const EVICT_AFTER_BYTES: u64 = 16 * 1024 * 1024;
 
-enum State {
+enum State<T = TextureHandle> {
     Waiting,
-    Ready(TextureHandle),
+    Ready(T),
     Failed(Instant),
 }
 
-struct Entry {
-    state: State,
+struct Entry<T = TextureHandle> {
+    state: State<T>,
     used: u64,
+    bytes: usize,
+    /// How wide it was asked for.
+    max: u32,
+}
+
+fn evict_entries_by_bytes<T>(
+    entries: &mut HashMap<String, Entry<T>>,
+    total_bytes: &mut usize,
+    current_pass: u64,
+    cap_bytes: usize,
+    low_bytes: usize,
+    max_meta: usize,
+) {
+    if *total_bytes > cap_bytes {
+        let mut victims: Vec<(String, u64, usize)> = entries
+            .iter()
+            .filter(|(_, e)| {
+                e.bytes > 0 && e.used < current_pass && !matches!(e.state, State::Waiting)
+            })
+            .map(|(k, e)| (k.clone(), e.used, e.bytes))
+            .collect();
+        victims.sort_unstable_by_key(|(_, used, _)| *used);
+        for (key, _, _) in victims {
+            if *total_bytes <= low_bytes {
+                break;
+            }
+            if let Some(removed) = entries.remove(&key) {
+                *total_bytes = total_bytes.saturating_sub(removed.bytes);
+            }
+        }
+    }
+    if entries.len() > max_meta {
+        let mut meta_victims: Vec<(String, u64)> = entries
+            .iter()
+            .filter(|(_, e)| {
+                e.bytes == 0 && e.used < current_pass && !matches!(e.state, State::Waiting)
+            })
+            .map(|(k, e)| (k.clone(), e.used))
+            .collect();
+        meta_victims.sort_unstable_by_key(|(_, used)| *used);
+        for (key, _) in meta_victims {
+            if entries.len() <= max_meta {
+                break;
+            }
+            if let Some(removed) = entries.remove(&key) {
+                *total_bytes = total_bytes.saturating_sub(removed.bytes);
+            }
+        }
+    }
 }
 
 struct Queue {
     jobs: Mutex<Vec<(String, u32)>>,
     more: Condvar,
-    done: Mutex<Vec<(String, Option<ColorImage>)>>,
+    /// The pictures are no longer needed; the workers go home.
+    stop: AtomicBool,
+    done: Mutex<Vec<(String, u32, Option<ColorImage>)>>,
 }
 
 /// Resolves the on-disk thumbnail/avatar cache directory.
@@ -54,7 +107,7 @@ pub fn cache_dir(data_dir: &Path, custom_data_dir: bool) -> PathBuf {
 
 struct DiskCache {
     dir: PathBuf,
-    read_only: bool,
+    read_only: AtomicBool,
     cap_bytes: u64,
     written_since_evict: AtomicU64,
     evicting: Mutex<()>,
@@ -67,7 +120,7 @@ impl DiskCache {
         }
         let cache = Arc::new(Self {
             dir,
-            read_only,
+            read_only: AtomicBool::new(read_only),
             cap_bytes,
             written_since_evict: AtomicU64::new(0),
             evicting: Mutex::new(()),
@@ -92,7 +145,7 @@ impl DiskCache {
     fn get(&self, key: &str) -> Option<Vec<u8>> {
         let p = self.path_for(key);
         let bytes = std::fs::read(&p).ok()?;
-        if !self.read_only {
+        if !self.read_only.load(Ordering::SeqCst) {
             // Touch file metadata gently (best-effort LRU update) by updating mtime via OpenOptions if available.
             if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) {
                 let _ = f.set_modified(SystemTime::now());
@@ -102,17 +155,25 @@ impl DiskCache {
     }
 
     fn put(&self, key: &str, bytes: &[u8]) {
-        if self.read_only || bytes.is_empty() {
+        if self.read_only.load(Ordering::SeqCst) || bytes.is_empty() {
             return;
         }
         let dest = self.path_for(key);
+        // Eight threads write here, sometimes in the same millisecond.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let tmp = self.dir.join(format!(
-            ".tmp-{}-{}",
+            ".tmp-{}-{}-{}",
             std::process::id(),
-            crate::util::now_ms()
+            crate::util::now_ms(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         if std::fs::write(&tmp, bytes).is_ok() {
             let _ = std::fs::rename(&tmp, &dest);
+            if self.read_only.load(Ordering::SeqCst) {
+                // Set while this was being written.
+                let _ = std::fs::remove_file(&dest);
+                return;
+            }
             let added = self
                 .written_since_evict
                 .fetch_add(bytes.len() as u64, Ordering::Relaxed)
@@ -122,6 +183,31 @@ impl DiskCache {
                 self.evict_if_needed();
             }
         }
+    }
+
+    pub fn clear(&self) {
+        if !self.read_only.load(Ordering::SeqCst) {
+            self.wipe();
+        }
+    }
+
+    fn wipe(&self) {
+        let _guard = self.evicting.lock().unwrap();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            if !e.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let p = e.path();
+            let is_img = p.extension().and_then(|s| s.to_str()) == Some("img");
+            let is_tmp = e.file_name().to_string_lossy().contains(".tmp-");
+            if is_img || is_tmp {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        self.written_since_evict.store(0, Ordering::Relaxed);
     }
 
     fn evict_if_needed(&self) {
@@ -163,37 +249,59 @@ impl DiskCache {
 
 pub struct Images {
     entries: HashMap<String, Entry>,
+    total_bytes: usize,
     queue: Arc<Queue>,
+    disk: Arc<DiskCache>,
+    download_root: Arc<Mutex<PathBuf>>,
     ctx: Context,
     pass: u64,
 }
 
 impl Images {
-    pub fn new(ctx: &Context, api: &Api, disk_dir: PathBuf, read_only: bool) -> Self {
+    pub fn new(
+        ctx: &Context,
+        api: &Api,
+        disk_dir: PathBuf,
+        download_root: PathBuf,
+        read_only: bool,
+    ) -> Self {
         let disk = DiskCache::new(disk_dir, read_only, DISK_CAP_BYTES);
+        let download_root = Arc::new(Mutex::new(download_root));
         let queue = Arc::new(Queue {
             jobs: Mutex::new(Vec::new()),
             more: Condvar::new(),
+            stop: AtomicBool::new(false),
             done: Mutex::new(Vec::new()),
         });
         for _ in 0..8 {
-            let (queue, api, ctx, disk) =
-                (queue.clone(), api.clone(), ctx.clone(), disk.clone());
+            let (queue, api, ctx, disk, download_root) = (
+                queue.clone(),
+                api.clone(),
+                ctx.clone(),
+                disk.clone(),
+                download_root.clone(),
+            );
             std::thread::spawn(move || loop {
                 // Newest first: what is on screen now matters most.
                 let (key, max) = {
                     let mut jobs = queue.jobs.lock().unwrap();
                     loop {
+                        if queue.stop.load(Ordering::SeqCst) {
+                            return;
+                        }
                         match jobs.pop() {
                             Some(j) => break j,
                             None => jobs = queue.more.wait(jobs).unwrap(),
                         }
                     }
                 };
-                let picture = if let Some(cached) = disk.get(&key) {
-                    decode(&cached, max)
+                // A saved file that can't be read any more is fetched again.
+                let saved = disk.get(&key).and_then(|cached| decode(&cached, max));
+                let picture = if saved.is_some() {
+                    saved
                 } else if key.starts_with(crate::downloads::FILE) {
-                    crate::downloads::cover(&key).and_then(|bytes| {
+                    let root = download_root.lock().unwrap().clone();
+                    crate::downloads::cover_in(&root, &key).and_then(|bytes| {
                         let img = decode(&bytes, max)?;
                         disk.put(&key, &bytes);
                         Some(img)
@@ -211,16 +319,23 @@ impl Images {
                         Some(img)
                     })
                 };
-                queue.done.lock().unwrap().push((key, picture));
+                queue.done.lock().unwrap().push((key, max, picture));
                 ctx.request_repaint();
             });
         }
         Self {
             entries: HashMap::new(),
+            total_bytes: 0,
             queue,
+            disk,
+            download_root,
             ctx: ctx.clone(),
             pass: 0,
         }
+    }
+
+    pub fn set_download_root(&self, root: PathBuf) {
+        *self.download_root.lock().unwrap() = root;
     }
 
     /// Call once per frame: takes in finished pictures and lets go of old ones.
@@ -235,30 +350,45 @@ impl Images {
         if !done.is_empty() {
             self.ctx.request_repaint();
         }
-        for (key, picture) in done {
-            let state = match picture {
-                Some(p) => State::Ready(self.ctx.load_texture(
-                    key.clone(),
-                    p,
-                    TextureOptions::LINEAR,
-                )),
-                None => State::Failed(Instant::now()),
+        for (key, max, picture) in done {
+            if let (None, Some(e)) = (&picture, self.entries.get_mut(&key)) {
+                // A sharper copy didn't come; the one on screen stays.
+                if matches!(e.state, State::Ready(_)) {
+                    continue;
+                }
+            }
+            let (state, bytes) = match picture {
+                Some(p) => {
+                    let [w, h] = p.resolution();
+                    let bytes = w.saturating_mul(h).saturating_mul(4);
+                    let tex = self
+                        .ctx
+                        .load_texture(key.clone(), p, TextureOptions::LINEAR);
+                    (State::Ready(tex), bytes)
+                }
+                None => (State::Failed(Instant::now()), 0),
             };
-            self.entries.insert(
+            if let Some(old) = self.entries.insert(
                 key,
                 Entry {
                     state,
                     used: self.pass,
+                    bytes,
+                    max,
                 },
-            );
+            ) {
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+            }
+            self.total_bytes = self.total_bytes.saturating_add(bytes);
         }
-        if self.entries.len() > KEEP + 60 {
-            let mut ages: Vec<u64> = self.entries.values().map(|e| e.used).collect();
-            ages.sort_unstable_by(|a, b| b.cmp(a));
-            let limit = ages[KEEP].min(self.pass - 1);
-            self.entries
-                .retain(|_, e| e.used > limit || matches!(e.state, State::Waiting));
-        }
+        evict_entries_by_bytes(
+            &mut self.entries,
+            &mut self.total_bytes,
+            self.pass,
+            MEM_CAP_BYTES,
+            MEM_LOW_BYTES,
+            MAX_META_ENTRIES,
+        );
     }
 
     /// The picture at `url` ("a|b" tries a, then b), shrunk to `max` pixels wide.
@@ -269,19 +399,32 @@ impl Images {
         if let Some(e) = self.entries.get_mut(url) {
             e.used = self.pass;
             match &e.state {
-                State::Ready(t) => return Some(t.clone()),
+                State::Ready(t) => {
+                    let t = t.clone();
+                    // It was shrunk for a smaller place. Show that one while a sharper copy is made.
+                    if max > e.max + e.max / 4 && t.resolution()[0] as u32 >= e.max {
+                        e.max = max;
+                        self.queue.jobs.lock().unwrap().push((url.into(), max));
+                        self.queue.more.notify_one();
+                    }
+                    return Some(t);
+                }
                 State::Waiting => return None,
                 State::Failed(at) if at.elapsed() < Duration::from_secs(30) => return None,
                 State::Failed(_) => {}
             }
         }
-        self.entries.insert(
+        if let Some(old) = self.entries.insert(
             url.into(),
             Entry {
                 state: State::Waiting,
                 used: self.pass,
-            },
-        );
+                bytes: 0,
+                max,
+                },
+        ) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+        }
         let mut jobs = self.queue.jobs.lock().unwrap();
         if url.starts_with('@') {
             // These take two questions; let everything quicker go first.
@@ -296,13 +439,50 @@ impl Images {
 
     /// Forget failures, for when the server has just come back.
     pub fn forget_failures(&mut self) {
-        self.entries
-            .retain(|_, e| !matches!(e.state, State::Failed(_)));
+        let total = &mut self.total_bytes;
+        self.entries.retain(|_, e| {
+            if matches!(e.state, State::Failed(_)) {
+                *total = total.saturating_sub(e.bytes);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// Clears all in-memory and on-disk cached images.
+    /// With a password set, pictures stay in memory: their files would show what was looked at.
+    pub fn keep_off_disk(&mut self, on: bool) {
+        self.disk.read_only.store(on, Ordering::SeqCst);
+        if on {
+            self.disk.wipe();
+        } else {
+            let _ = std::fs::create_dir_all(&self.disk.dir);
+        }
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+        self.queue.done.lock().unwrap().clear();
+        self.disk.clear();
+    }
+}
+
+impl Drop for Images {
+    fn drop(&mut self) {
+        self.queue.stop.store(true, Ordering::SeqCst);
+        // Under the lock, so no worker is between looking and falling asleep.
+        let _jobs = self.queue.jobs.lock();
+        self.queue.more.notify_all();
     }
 }
 
 fn decode(bytes: &[u8], max: u32) -> Option<ColorImage> {
-    let mut img = image::load_from_memory(bytes).ok()?;
+    // A broken picture must not take its worker thread down with it.
+    let mut img = std::panic::catch_unwind(|| image::load_from_memory(bytes))
+        .ok()?
+        .ok()?;
     if img.width() < 8 {
         return None;
     }
@@ -326,6 +506,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unreadable_pictures_are_refused_quietly() {
+        assert!(decode(b"not a picture", 100).is_none());
+        // Starts like a PNG and then breaks off.
+        assert!(decode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 100).is_none());
+    }
+
+    #[test]
+    fn pictures_saved_at_the_same_moment_stay_apart() {
+        let dir = std::env::temp_dir().join(format!("hometube-imgrace-{}", std::process::id()));
+        let cache = DiskCache::new(dir.clone(), false, u64::MAX);
+        std::thread::scope(|s| {
+            for t in 0u8..8 {
+                let cache = &cache;
+                s.spawn(move || {
+                    for n in 0..40 {
+                        cache.put(&format!("{t}-{n}"), &[t + 1; 2000]);
+                    }
+                });
+            }
+        });
+        for t in 0u8..8 {
+            for n in 0..40 {
+                assert_eq!(cache.get(&format!("{t}-{n}")), Some(vec![t + 1; 2000]));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn disk_cache_stores_reads_and_evicts_lru() {
         let dir = std::env::temp_dir().join(format!(
             "hometube-imgcache-{}-{}",
@@ -343,5 +552,139 @@ mod tests {
         assert!(cache.get("a").is_some());
         assert!(cache.get("b").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_cache_clear_removes_img_and_tmp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "hometube-imgclear-{}-{}",
+            crate::util::now_ms(),
+            std::process::id()
+        ));
+        let cache = DiskCache::new(dir.clone(), false, 1024);
+        cache.put("a", &[1u8; 32]);
+        let tmp = dir.join(".tmp-123-456");
+        let keep = dir.join("notes.txt");
+        std::fs::write(&tmp, b"tmp").unwrap();
+        std::fs::write(&keep, b"keep").unwrap();
+
+        assert!(cache.get("a").is_some());
+        cache.clear();
+        assert!(cache.get("a").is_none());
+        assert!(!tmp.exists());
+        assert!(keep.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evict_entries_by_bytes_respects_byte_budget_for_large_and_small_entries() {
+        let mut entries: HashMap<String, Entry<()>> = HashMap::new();
+        let mut total = 0usize;
+
+        // Many small entries (10 * 1 KiB = 10 KiB) fit well under a 32 KiB cap.
+        for i in 0..10 {
+            let bytes = 1024;
+            entries.insert(
+                format!("small-{i}"),
+                Entry {
+                    state: State::Ready(()),
+                    used: i as u64 + 1,
+                    bytes,
+                    max: 0,
+                },
+            );
+            total += bytes;
+        }
+        evict_entries_by_bytes(&mut entries, &mut total, 20, 32 * 1024, 24 * 1024, 100);
+        assert_eq!(entries.len(), 10);
+        assert_eq!(total, 10 * 1024);
+
+        // Two large entries (20 KiB each) push total to 50 KiB > 32 KiB cap;
+        // oldest entries are evicted until total <= 24 KiB.
+        for (name, used, bytes) in [
+            ("large-old", 0u64, 20 * 1024),
+            ("large-new", 15u64, 20 * 1024),
+        ] {
+            entries.insert(
+                name.into(),
+                Entry {
+                    state: State::Ready(()),
+                    used,
+                    bytes,
+                    max: 0,
+                },
+            );
+            total += bytes;
+        }
+        evict_entries_by_bytes(&mut entries, &mut total, 20, 32 * 1024, 24 * 1024, 100);
+        assert!(total <= 24 * 1024);
+        assert!(!entries.contains_key("large-old"));
+        assert!(entries.contains_key("large-new"));
+        // Verify tracked total stays in sync with remaining entry bytes.
+        let sum: usize = entries.values().map(|e| e.bytes).sum();
+        assert_eq!(total, sum);
+    }
+
+    #[test]
+    fn evict_entries_by_bytes_preserves_current_pass_and_waiting_entries() {
+        let mut entries: HashMap<String, Entry<()>> = HashMap::new();
+        let current_pass = 10;
+
+        entries.insert(
+            "visible-large".into(),
+            Entry {
+                state: State::Ready(()),
+                used: current_pass,
+                bytes: 50 * 1024,
+                max: 0,
+            },
+        );
+        entries.insert(
+            "old-evictable".into(),
+            Entry {
+                state: State::Ready(()),
+                used: 1,
+                bytes: 10 * 1024,
+                max: 0,
+            },
+        );
+        entries.insert(
+            "waiting-old".into(),
+            Entry {
+                state: State::Waiting,
+                used: 0,
+                bytes: 0,
+                max: 0,
+            },
+        );
+        entries.insert(
+            "failed-old".into(),
+            Entry {
+                state: State::Failed(Instant::now()),
+                used: 1,
+                bytes: 0,
+                max: 0,
+            },
+        );
+        entries.insert(
+            "failed-current".into(),
+            Entry {
+                state: State::Failed(Instant::now()),
+                used: current_pass,
+                bytes: 0,
+                max: 0,
+            },
+        );
+        let mut total = 60 * 1024;
+
+        // Byte cap forces eviction, and max_meta = 2 forces pruning old metadata.
+        evict_entries_by_bytes(&mut entries, &mut total, current_pass, 32 * 1024, 16 * 1024, 2);
+
+        assert!(entries.contains_key("visible-large"));
+        assert!(!entries.contains_key("old-evictable"));
+        assert!(entries.contains_key("waiting-old"));
+        assert!(!entries.contains_key("failed-old"));
+        assert!(entries.contains_key("failed-current"));
+        assert_eq!(total, 50 * 1024);
     }
 }

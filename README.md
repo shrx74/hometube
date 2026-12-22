@@ -18,14 +18,16 @@ It asks for your password through `sudo` when it needs it. Then open **HomeTube*
 menu, or run `hometube`.
 
 It is written for Arch, Debian 13, Ubuntu 22.04 or newer, Fedora, openSUSE, and systems based on
-them. The app is built on your computer, so the first install takes a while and needs a few GB of
-free space, most of which is given back at the end.
+them. The script downloads a ready-made Linux build when available (or builds from source if not),
+shows a compact progress screen with a log file in `~/.cache/hometube-install.log`, and accepts
+`--verbose` for full output and `--build` to compile from source.
 
 <details>
 <summary>What the script does</summary>
 
-1. Installs the packages HomeTube needs, such as the mpv video library and ffmpeg.
-2. Downloads and builds HomeTube. If your Rust is older than 1.96, it uses a temporary copy.
+1. Installs the runtime packages HomeTube needs, such as the mpv video library and ffmpeg.
+2. Downloads the ready-made HomeTube app (x86_64). If unavailable, installs build tools and builds
+   HomeTube from source using a temporary copy of Rust if yours is older than 1.96.
 3. Puts the app in `/usr/local/bin` and adds it to your app menu.
 4. Installs Docker if it's missing, and turns it on at startup.
 5. Adds you to the `docker` group, so the app can start and stop the server. Members of this group
@@ -64,6 +66,21 @@ The installer isn't signed, so Windows may warn about an unknown publisher. To c
 
 The Windows version is new and has had little testing on real computers. Please
 [report problems](https://github.com/shrx74/hometube/issues).
+
+## Worth knowing
+
+- **Watch later** keeps notes. Press `B` while watching, or choose "Save with a note" from a video's
+  menu. A note can belong to a moment; click its time to jump there.
+- **Stats** count watch time, channels, Shorts and scrolling, on your computer only. Turn them off,
+  delete them, or set daily limits and break reminders in Settings › Focus.
+- **Shortcuts**, jump lengths and the entries of the side menu can be changed in Settings.
+- **Password** (Settings › Privacy): HomeTube asks for it when it opens and keeps your library
+  encrypted (XChaCha20-Poly1305, with a key made from your password by Argon2id). Nobody can open
+  the library without it, so don't lose it. Downloaded videos, the list of downloads, and the names
+  and pictures of profiles are not encrypted, and neither are backups you export.
+- **Discord** (Settings › General, off by default): shows what you watch, also through Vesktop. It
+  needs a free application of your own from <https://discord.com/developers/applications>. Name it
+  HomeTube and paste its Application ID.
 
 ## Update
 

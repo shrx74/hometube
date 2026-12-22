@@ -2,10 +2,10 @@
 //! `/feed/channel/{id}` endpoint with conditional `ETag`/`If-Modified-Since` headers
 //! and cache merging.
 
-use crate::api::{is_short, Api, CancelToken, ConditionalResponse, Video};
+use crate::api::{is_short, Api, CancelToken, ConditionalResponse, Cursor, Item, Video};
 use crate::db::FeedMeta;
 use crate::store::Sub;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 /// Outcome of refreshing a single subscribed channel's RSS feed.
@@ -55,8 +55,24 @@ fn fetch_channel(api: &Api, sub: &Sub, prev: &FeedMeta) -> Result<ChannelRefresh
             last_modified,
         } => {
             let mut videos = parse_atom(&text, sub)?;
-            if api.no_shorts.load(Ordering::Relaxed) {
-                videos.retain(|v| !is_short(v));
+            if api.no_shorts.load(Ordering::Relaxed) && !videos.is_empty() {
+                let short_ids: HashSet<String> = api
+                    .channel_tab(&sub.id, "shorts", "newest", Cursor::Page(1))
+                    .map(|(items, _)| {
+                        items
+                            .into_iter()
+                            .filter_map(|it| match it {
+                                Item::Video(v) => Some(v.id),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for v in &mut videos {
+                    if short_ids.contains(&v.id) || is_short(v) {
+                        v.is_short = true;
+                    }
+                }
             }
             let meta = if !etag.is_empty() || !last_modified.is_empty() {
                 Some(FeedMeta {
@@ -103,7 +119,7 @@ pub fn parse_atom(xml: &str, sub: &Sub) -> Result<Vec<Video>, String> {
                 id = stripped.trim().to_string();
             }
         }
-        if id.is_empty() {
+        if !crate::util::is_id(&id) {
             continue;
         }
         let title = child_text(&entry, "title");
@@ -158,6 +174,7 @@ pub fn parse_atom(xml: &str, sub: &Sub) -> Result<Vec<Video>, String> {
             published_text: String::new(),
             live: false,
             upcoming: false,
+            is_short: is_shorts_link,
             desc: desc.chars().take(200).collect(),
         });
     }
@@ -196,6 +213,7 @@ pub fn merge_videos(cached: Vec<Video>, fresh: Vec<Video>, limit: usize) -> Vec<
             if v.views.is_none() && old.views.is_some() {
                 v.views = old.views;
             }
+            v.is_short |= old.is_short;
         }
         map.insert(v.id.clone(), v);
     }
@@ -297,50 +315,82 @@ mod tests {
         assert_eq!(videos[0].views, Some(42_100));
         assert_eq!(videos[0].published, 1_797_811_200);
         assert_eq!(videos[0].desc, "Deep dive into Rust.");
+        assert!(!videos[0].is_short);
+        assert!(videos[1].is_short);
         assert!(is_short(&videos[1]));
+    }
+
+    #[test]
+    fn skips_malformed_or_malicious_video_ids() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
+      xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <yt:videoId>file:/etc/passwd</yt:videoId>
+    <title>Bad Entry</title>
+    <published>2026-12-21T00:00:00Z</published>
+  </entry>
+  <entry>
+    <yt:videoId>v1111111111</yt:videoId>
+    <title>Good Entry</title>
+    <published>2026-12-21T00:00:00Z</published>
+  </entry>
+</feed>"#;
+        let sub = Sub {
+            id: "UCtest123".into(),
+            name: "Tech Channel".into(),
+            avatar: String::new(),
+        };
+        let videos = parse_atom(xml, &sub).unwrap();
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].id, "v1111111111");
     }
 
     #[test]
     fn merges_cached_and_fresh_preserving_metadata() {
         let cached = vec![
             Video {
-                id: "v1".into(),
+                id: "v1111111111".into(),
                 title: "Old Title".into(),
                 length: 620,
                 published: 100,
                 avatar: "http://a/1.png".into(),
+                is_short: false,
                 ..Default::default()
             },
             Video {
-                id: "v2".into(),
+                id: "v2222222222".into(),
                 title: "Older".into(),
                 published: 50,
+                is_short: false,
                 ..Default::default()
             },
         ];
         let fresh = vec![
             Video {
-                id: "v1".into(),
+                id: "v1111111111".into(),
                 title: "Updated Title".into(),
                 length: 0,
                 published: 100,
                 views: Some(900),
+                is_short: false,
                 ..Default::default()
             },
             Video {
-                id: "v3".into(),
+                id: "v3333333333".into(),
                 title: "Newest".into(),
                 published: 200,
+                is_short: false,
                 ..Default::default()
             },
         ];
         let merged = merge_videos(cached, fresh, 10);
         assert_eq!(merged.len(), 3);
-        assert_eq!(merged[0].id, "v3");
-        assert_eq!(merged[1].id, "v1");
+        assert_eq!(merged[0].id, "v3333333333");
+        assert_eq!(merged[1].id, "v1111111111");
         assert_eq!(merged[1].title, "Updated Title");
         assert_eq!(merged[1].length, 620); // preserved from cache
         assert_eq!(merged[1].views, Some(900)); // updated from fresh
-        assert_eq!(merged[2].id, "v2");
+        assert_eq!(merged[2].id, "v2222222222");
     }
 }

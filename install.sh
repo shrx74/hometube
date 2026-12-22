@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | bash
 #
-# Run it again to update. Options: --no-server, --uninstall, --help
+# Run it again to update. Options: --no-server, --build, --verbose, --uninstall, --help
 set -euo pipefail
 
 REPO="shrx74/hometube"
@@ -12,12 +12,48 @@ BIN="/usr/local/bin/hometube"
 DESKTOP="/usr/local/share/applications/hometube.desktop"
 ICON="/usr/local/share/icons/hicolor/scalable/apps/hometube.svg"
 STATS="http://127.0.0.1:28473/api/v1/stats"
+LOG="${XDG_CACHE_HOME:-$HOME/.cache}/hometube-install.log"
 
+VERBOSE=no
+FORCE_BUILD=no
 WORK=""
-NOTES=()
+NOTES_FILE=""
+SUDO_PID=""
+FAMILY=""
+LOCAL_SOURCE=""
+SOURCE=""
+PREBUILT_BIN=""
+PREBUILT_ICON=""
 
-say()  { printf '\n\033[1;31m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
-note() { NOTES+=("$*"); printf 'Note: %s\n' "$*"; }
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_RED=$'\033[1;31m'
+    C_GREEN=$'\033[1;32m'
+    C_YELLOW=$'\033[1;33m'
+    C_BOLD=$'\033[1m'
+    C_RESET=$'\033[0m'
+else
+    C_RED=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_BOLD=""
+    C_RESET=""
+fi
+
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+    E_RED=$'\033[1;31m'
+    E_RESET=$'\033[0m'
+else
+    E_RED=""
+    E_RESET=""
+fi
+
+say()  { printf '\n%s==>%s %s%s%s\n' "$C_RED" "$C_RESET" "$C_BOLD" "$*" "$C_RESET"; }
+note() {
+    if [ -n "$NOTES_FILE" ]; then
+        printf '%s\n' "$*" >>"$NOTES_FILE"
+    fi
+    printf 'Note: %s\n' "$*"
+}
 die()  { printf '\nError: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -26,13 +62,106 @@ usage() {
 Installs or updates HomeTube on Linux.
 
   --no-server   only install the app, without Docker and the Invidious server
+  --build       build from source instead of downloading the ready-made app
+  --verbose, -v show full command output (also saved to the log file)
   --uninstall   remove the app and stop its server; your library is kept
-  --help        show this text
+  --help, -h    show this text
 TEXT
 }
 
+init_log() {
+    mkdir -p "$(dirname "$LOG")"
+    touch "$LOG"
+    chmod 600 "$LOG"
+    printf '=== HomeTube install log (%s) ===\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"$LOG"
+}
+
+start_sudo_keepalive() {
+    (
+        exec </dev/null >/dev/null 2>&1
+        while true; do
+            sudo -n true || exit 0
+            sleep 50
+        done
+    ) &
+    SUDO_PID=$!
+}
+
 cleanup() {
-    if [ -n "$WORK" ]; then rm -rf -- "$WORK"; fi
+    if [ -n "$SUDO_PID" ]; then
+        kill "$SUDO_PID" 2>/dev/null || true
+        wait "$SUDO_PID" 2>/dev/null || true
+        SUDO_PID=""
+    fi
+    if [ -n "$WORK" ]; then
+        rm -rf -- "$WORK"
+    fi
+}
+
+# Run a single step cleanly: quiet with spinner + log file by default, or full output with --verbose.
+# Usage: _run_step <allow_fail: yes|no> <idx> <total> <label> <cmd...>
+_run_step() {
+    local allow_fail="$1" idx="$2" total="$3" label="$4"
+    shift 4
+    local start_s="$SECONDS" rc=0
+
+    if [ "$VERBOSE" = yes ]; then
+        printf '\n==> [%s/%s] %s\n' "$idx" "$total" "$label"
+        printf '\n--- [%s/%s] %s ---\n' "$idx" "$total" "$label" >>"$LOG"
+        set +e
+        ( set -e; "$@" ) 2>&1 | tee -a "$LOG"
+        rc=${PIPESTATUS[0]}
+        set -e
+    else
+        printf '\n--- [%s/%s] %s ---\n' "$idx" "$total" "$label" >>"$LOG"
+        if [ -t 1 ]; then
+            local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
+            local i=0 pid
+            ( set -e; "$@" ) >>"$LOG" 2>&1 &
+            pid=$!
+            while kill -0 "$pid" 2>/dev/null; do
+                printf '\r\033[K%s [%s/%s] %s...' "${frames[i]}" "$idx" "$total" "$label"
+                i=$(( (i + 1) % ${#frames[@]} ))
+                sleep 0.1
+            done
+            set +e
+            wait "$pid"
+            rc=$?
+            set -e
+            printf '\r\033[K'
+        else
+            printf '[%s/%s] %s...\n' "$idx" "$total" "$label"
+            set +e
+            ( set -e; "$@" ) >>"$LOG" 2>&1
+            rc=$?
+            set -e
+        fi
+    fi
+
+    local elapsed=$(( SECONDS - start_s ))
+    if [ "$rc" -eq 0 ]; then
+        printf '%s✓%s [%s/%s] %s (%ss)\n' "$C_GREEN" "$C_RESET" "$idx" "$total" "$label" "$elapsed"
+        return 0
+    fi
+
+    if [ "$allow_fail" = yes ]; then
+        printf '%s!%s [%s/%s] %s (%ss)\n' "$C_YELLOW" "$C_RESET" "$idx" "$total" "$label" "$elapsed"
+        return "$rc"
+    fi
+
+    printf '%s✗%s [%s/%s] %s\n' "$E_RED" "$E_RESET" "$idx" "$total" "$label" >&2
+    printf '\nLast 35 lines of %s:\n' "$LOG" >&2
+    tail -n 35 "$LOG" >&2 || true
+    printf '\nFull log: %s\n' "$LOG" >&2
+    exit 1
+}
+
+run_step() {
+    _run_step no "$@"
+}
+
+run_step_optional() {
+    _run_step yes "$@"
 }
 
 # True when version $1 is at least version $2.
@@ -51,6 +180,16 @@ find_family() {
     esac
 }
 
+detect_local_source() {
+    local here="${BASH_SOURCE[0]:-}"
+    if [ -n "$here" ] && [ -f "$here" ]; then
+        here="$(cd "$(dirname "$here")" && pwd)"
+        if grep -qs '^name = "hometube"' "$here/Cargo.toml"; then
+            printf '%s\n' "$here"
+        fi
+    fi
+}
+
 # Installs packages without asking again. Standard input is the script itself when it is
 # piped into bash, so nothing else may read from it.
 packages() {
@@ -62,29 +201,29 @@ packages() {
     esac
 }
 
-install_packages() {
-    say "Installing the packages HomeTube needs"
+install_runtime_packages() {
     case "$FAMILY" in
         arch)
-            packages base-devel curl mpv libglvnd libxkbcommon libxkbcommon-x11 \
+            packages curl tar mpv libglvnd libxkbcommon libxkbcommon-x11 \
                 libxcursor libxi fontconfig wayland \
                 || die "pacman failed. Update your system with 'sudo pacman -Syu', then run this again."
             ;;
         debian)
             sudo apt-get update </dev/null
-            packages build-essential curl ca-certificates tar libegl1 libgl1 \
+            touch "$WORK/apt-updated"
+            packages curl ca-certificates tar libegl1 libgl1 \
                 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxi6 \
                 libfontconfig1 libwayland-client0 libwayland-egl1
             # Ubuntu 22.04 only has the older libmpv1.
             packages libmpv2 || packages libmpv1
             ;;
         fedora)
-            packages gcc gcc-c++ make curl tar mpv-libs libglvnd-egl libglvnd-glx \
+            packages curl tar mpv-libs libglvnd-egl libglvnd-glx \
                 libxkbcommon libxkbcommon-x11 libX11 libX11-xcb libXcursor libXi fontconfig \
                 libwayland-client libwayland-egl
             ;;
         suse)
-            packages gcc gcc-c++ make curl tar libmpv2 libglvnd libxkbcommon0 \
+            packages curl tar libmpv2 libglvnd libxkbcommon0 \
                 libxkbcommon-x11-0 libX11-6 libX11-xcb1 libXcursor1 libXi6 fontconfig \
                 libwayland-client0 libwayland-egl1
             ;;
@@ -96,10 +235,89 @@ install_packages() {
     fi
 }
 
-compose_works() { sudo docker compose version >/dev/null 2>&1; }
+install_build_packages() {
+    case "$FAMILY" in
+        arch)
+            packages base-devel \
+                || die "pacman failed. Update your system with 'sudo pacman -Syu', then run this again."
+            ;;
+        debian)
+            if [ ! -f "$WORK/apt-updated" ]; then
+                sudo apt-get update </dev/null
+                touch "$WORK/apt-updated"
+            fi
+            packages build-essential
+            ;;
+        fedora)
+            packages gcc gcc-c++ make
+            ;;
+        suse)
+            packages gcc gcc-c++ make
+            ;;
+    esac
+}
+
+try_prebuilt() {
+    if [ "$FORCE_BUILD" = yes ]; then
+        echo "Skipping ready-made build (--build requested)."
+        return 1
+    fi
+    if [ "$(uname -m)" != x86_64 ]; then
+        echo "No ready-made build for $(uname -m); building from source."
+        return 1
+    fi
+    if [ -n "$LOCAL_SOURCE" ]; then
+        echo "Running from a local source checkout; building from source."
+        return 1
+    fi
+    if ! have sha256sum; then
+        echo "sha256sum is not available; falling back to source build."
+        return 1
+    fi
+
+    local dir="$WORK/prebuilt"
+    local base="https://github.com/$REPO/releases/latest/download"
+    local archive="hometube-linux-x86_64.tar.gz"
+    local sums="${archive}.sha256"
+
+    rm -rf -- "$dir"
+    mkdir -p "$dir"
+
+    if ! curl -fsSL --retry 2 --max-time 60 -o "$dir/$archive" "$base/$archive" </dev/null; then
+        echo "Could not download $archive; falling back to source build."
+        return 1
+    fi
+    if ! curl -fsSL --retry 2 --max-time 30 -o "$dir/$sums" "$base/$sums" </dev/null; then
+        echo "Could not download $sums; falling back to source build."
+        return 1
+    fi
+    if ! (cd "$dir" && sha256sum -c "$sums") </dev/null; then
+        echo "Checksum check failed for $archive; falling back to source build."
+        return 1
+    fi
+    if ! tar -xzf "$dir/$archive" -C "$dir" </dev/null; then
+        echo "Could not extract $archive; falling back to source build."
+        return 1
+    fi
+    if [ ! -f "$dir/hometube" ] || [ ! -f "$dir/hometube.svg" ]; then
+        echo "Archive is missing expected files; falling back to source build."
+        return 1
+    fi
+    chmod +x "$dir/hometube"
+    if ! "$dir/hometube" --help </dev/null >/dev/null 2>&1; then
+        echo "Downloaded binary did not run on this system; falling back to source build."
+        return 1
+    fi
+
+    PREBUILT_BIN="$dir/hometube"
+    PREBUILT_ICON="$dir/hometube.svg"
+    : >"$WORK/prebuilt.ok"
+    return 0
+}
+
+compose_works() { sudo docker compose version </dev/null >/dev/null 2>&1; }
 
 install_docker() {
-    say "Setting up Docker"
     if ! have docker; then
         case "$FAMILY" in
             arch | suse) packages docker docker-compose ;;
@@ -126,50 +344,46 @@ install_docker() {
     local me
     me="$(id -un)"
     if ! id -nG "$me" | tr ' ' '\n' | grep -qx docker; then
-        sudo groupadd -f docker
-        sudo usermod -aG docker "$me"
+        sudo groupadd -f docker </dev/null
+        sudo usermod -aG docker "$me" </dev/null
         note "You were added to the 'docker' group so HomeTube can start and stop its server. Log out and in once for it to count everywhere."
     fi
 }
 
 get_source() {
-    local here="${BASH_SOURCE[0]:-}"
-    if [ -n "$here" ] && [ -f "$here" ]; then
-        here="$(cd "$(dirname "$here")" && pwd)"
-        if grep -qs '^name = "hometube"' "$here/Cargo.toml"; then
-            SOURCE="$here"
-            return
-        fi
-    fi
-    say "Downloading HomeTube"
-    SOURCE="$WORK/source"
+    rm -rf -- "$SOURCE"
     mkdir -p "$SOURCE"
-    curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" \
+    curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" </dev/null \
         | tar -xz -C "$SOURCE" --strip-components=1
 }
 
 build() {
     local cargo=cargo version=""
     if have cargo && have rustc; then
-        version="$(cd "$SOURCE" && rustc --version 2>/dev/null | cut -d' ' -f2)" || version=""
+        version="$(cd "$SOURCE" && rustc --version </dev/null 2>/dev/null | cut -d' ' -f2)" || version=""
     fi
     if [ -z "$version" ] || ! at_least "$version" "$RUST_NEEDED"; then
-        say "Getting a temporary copy of Rust (removed again afterwards)"
+        echo "Getting a temporary copy of Rust (removed again afterwards)"
         export RUSTUP_HOME="$WORK/rustup" CARGO_HOME="$WORK/cargo"
-        curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$WORK/rustup-init.sh"
+        curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$WORK/rustup-init.sh" </dev/null
         sh "$WORK/rustup-init.sh" -y --quiet --no-modify-path --profile minimal \
             --default-toolchain stable </dev/null
         cargo="$CARGO_HOME/bin/cargo"
         export PATH="$CARGO_HOME/bin:$PATH" RUSTUP_TOOLCHAIN=stable
     fi
-    say "Building HomeTube (this takes a few minutes)"
+    echo "Building HomeTube (this takes a few minutes)"
     (cd "$SOURCE" && "$cargo" build --release --locked --target-dir "$WORK/target" </dev/null)
 }
 
 install_app() {
-    say "Installing the app"
-    sudo install -Dm755 "$WORK/target/release/hometube" "$BIN"
-    sudo install -Dm644 "$SOURCE/assets/hometube.svg" "$ICON"
+    local bin="$WORK/target/release/hometube"
+    local icon="$SOURCE/assets/hometube.svg"
+    if [ -n "$PREBUILT_BIN" ]; then
+        bin="$PREBUILT_BIN"
+        icon="$PREBUILT_ICON"
+    fi
+    sudo install -Dm755 "$bin" "$BIN" </dev/null
+    sudo install -Dm644 "$icon" "$ICON" </dev/null
     cat >"$WORK/hometube.desktop" <<TEXT
 [Desktop Entry]
 Type=Application
@@ -181,25 +395,24 @@ Terminal=false
 Categories=AudioVideo;Video;Player;
 StartupWMClass=hometube
 TEXT
-    sudo install -Dm644 "$WORK/hometube.desktop" "$DESKTOP"
+    sudo install -Dm644 "$WORK/hometube.desktop" "$DESKTOP" </dev/null
     if have update-desktop-database; then
-        sudo update-desktop-database "$(dirname "$DESKTOP")" >/dev/null 2>&1 || true
+        sudo update-desktop-database "$(dirname "$DESKTOP")" </dev/null >/dev/null 2>&1 || true
     fi
 }
 
-answers() { curl -fsS --max-time 5 "$STATS" >/dev/null 2>&1; }
+answers() { curl -fsS --max-time 5 "$STATS" </dev/null >/dev/null 2>&1; }
 
 start_server() {
-    say "Starting the Invidious server"
     local dir
-    dir="$("$BIN" --server-files)" || { note "The server's setup file couldn't be written."; return; }
+    dir="$("$BIN" --server-files </dev/null)" || { note "The server's setup file couldn't be written."; return 0; }
     if ! sudo docker compose -f "$dir/docker-compose.yml" up -d --pull always </dev/null; then
         note "The server didn't start. Open HomeTube and press Start to try again."
-        return
+        return 0
     fi
     printf 'Waiting for it to answer'
     for _ in $(seq 60); do
-        if answers; then echo " - ready."; return; fi
+        if answers; then echo " - ready."; return 0; fi
         printf '.'
         sleep 2
     done
@@ -207,24 +420,48 @@ start_server() {
     note "The server is still starting. If HomeTube can't reach it in a few minutes, look at its messages in the app."
 }
 
-uninstall() {
+stop_server_if_present() {
     local file="${XDG_DATA_HOME:-$HOME/.local/share}/hometube/invidious/docker-compose.yml"
     if [ -f "$file" ] && have docker; then
-        say "Stopping the server"
         sudo docker compose -f "$file" down </dev/null || note "The server couldn't be stopped."
     fi
-    say "Removing the app"
-    sudo rm -f -- "$BIN" "$DESKTOP" "$ICON"
-    echo "HomeTube is removed. Docker, other packages and your library (${file%/invidious/*}) were kept."
+}
+
+remove_app_files() {
+    sudo rm -f -- "$BIN" "$DESKTOP" "$ICON" </dev/null
+}
+
+print_notes() {
+    if [ -n "$NOTES_FILE" ] && [ -s "$NOTES_FILE" ]; then
+        printf '\nWorth knowing:\n'
+        while IFS= read -r line; do
+            printf '  - %s\n' "$line"
+        done <"$NOTES_FILE"
+    fi
+}
+
+uninstall() {
+    local file="${XDG_DATA_HOME:-$HOME/.local/share}/hometube/invidious/docker-compose.yml"
+    local total=1 idx=1
+    if [ -f "$file" ] && have docker; then
+        total=2
+        run_step "$idx" "$total" "Stopping the Invidious server" stop_server_if_present
+        idx=$((idx + 1))
+    fi
+    run_step "$idx" "$total" "Removing HomeTube" remove_app_files
+    print_notes
+    printf '\nHomeTube is removed. Docker, other packages and your library (%s) were kept.\n' "${file%/invidious/*}"
 }
 
 main() {
     local server=yes remove=no
     while [ $# -gt 0 ]; do
         case "$1" in
-            --no-server) server=no ;;
-            --uninstall) remove=yes ;;
-            --help | -h) usage; exit 0 ;;
+            --no-server)   server=no ;;
+            --build)       FORCE_BUILD=yes ;;
+            --verbose | -v) VERBOSE=yes ;;
+            --uninstall)   remove=yes ;;
+            --help | -h)   usage; exit 0 ;;
             *) usage >&2; die "Unknown option $1" ;;
         esac
         shift
@@ -235,7 +472,14 @@ main() {
     have sudo || die "sudo is needed to install packages."
 
     if [ "$remove" = yes ]; then
-        sudo -v || die "sudo didn't accept that."
+        sudo -v </dev/null || die "sudo didn't accept that."
+        mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
+        init_log
+        WORK="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/hometube-install.XXXXXX")"
+        NOTES_FILE="$WORK/notes"
+        : >"$NOTES_FILE"
+        trap cleanup EXIT
+        start_sudo_keepalive
         uninstall
         exit 0
     fi
@@ -248,25 +492,87 @@ main() {
     [ "$FAMILY" != unknown ] || die "This script knows Arch, Debian, Ubuntu, Fedora, openSUSE and systems based on them. For others, see 'Build it yourself' in the README."
 
     echo "This installs HomeTube, the packages it needs and (unless you chose --no-server) Docker with an Invidious server."
-    sudo -v || die "sudo didn't accept that."
+    sudo -v </dev/null || die "sudo didn't accept that."
 
     # Not /tmp, which is often too small for a build.
     mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
+    init_log
     WORK="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/hometube-install.XXXXXX")"
+    NOTES_FILE="$WORK/notes"
+    : >"$NOTES_FILE"
     trap cleanup EXIT
+    start_sudo_keepalive
 
-    install_packages
-    get_source
-    build
-    install_app
-    if [ "$server" = yes ] && install_docker; then
-        start_server
+    LOCAL_SOURCE="$(detect_local_source || true)"
+    if [ -n "$LOCAL_SOURCE" ]; then
+        SOURCE="$LOCAL_SOURCE"
+    else
+        SOURCE="$WORK/source"
+    fi
+
+    local server_steps=0
+    if [ "$server" = yes ]; then
+        server_steps=2
+    fi
+
+    local can_try_prebuilt=yes
+    if [ "$FORCE_BUILD" = yes ] || [ "$(uname -m)" != x86_64 ] || [ -n "$LOCAL_SOURCE" ]; then
+        can_try_prebuilt=no
+    fi
+
+    local idx=1 total
+    if [ "$can_try_prebuilt" = yes ]; then
+        total=$(( 3 + server_steps ))
+    elif [ -n "$LOCAL_SOURCE" ]; then
+        total=$(( 4 + server_steps ))
+    else
+        total=$(( 5 + server_steps ))
+    fi
+
+    run_step "$idx" "$total" "Installing runtime packages" install_runtime_packages
+    idx=$((idx + 1))
+
+    local used_prebuilt=no
+    if [ "$can_try_prebuilt" = yes ]; then
+        if run_step_optional "$idx" "$total" "Downloading ready-made HomeTube" try_prebuilt; then
+            if [ -f "$WORK/prebuilt.ok" ]; then
+                PREBUILT_BIN="$WORK/prebuilt/hometube"
+                PREBUILT_ICON="$WORK/prebuilt/hometube.svg"
+                used_prebuilt=yes
+            fi
+        fi
+        idx=$((idx + 1))
+        if [ "$used_prebuilt" = no ]; then
+            echo "Ready-made build unavailable — building from source instead."
+            total=$(( 6 + server_steps ))
+        fi
+    fi
+
+    if [ "$used_prebuilt" = no ]; then
+        run_step "$idx" "$total" "Installing build tools" install_build_packages
+        idx=$((idx + 1))
+        if [ -z "$LOCAL_SOURCE" ]; then
+            run_step "$idx" "$total" "Downloading HomeTube source" get_source
+            idx=$((idx + 1))
+        fi
+        run_step "$idx" "$total" "Building HomeTube (this takes a few minutes)" build
+        idx=$((idx + 1))
+    fi
+
+    run_step "$idx" "$total" "Installing HomeTube" install_app
+    idx=$((idx + 1))
+
+    if [ "$server" = yes ]; then
+        if run_step_optional "$idx" "$total" "Setting up Docker" install_docker; then
+            idx=$((idx + 1))
+            run_step "$idx" "$total" "Starting Invidious server" start_server
+        fi
     fi
 
     say "Done. Open HomeTube from your app menu, or run: hometube"
-    if [ ${#NOTES[@]} -gt 0 ]; then
-        printf '\nWorth knowing:\n'
-        printf '  - %s\n' "${NOTES[@]}"
+    print_notes
+    if [ "$VERBOSE" = no ]; then
+        printf '\nLog saved to: %s\n' "$LOG"
     fi
 }
 
