@@ -60,7 +60,7 @@ const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
-const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 6;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 
 type Handle = *mut c_void;
 pub type GetProcAddress = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
@@ -90,6 +90,7 @@ struct Fns {
     render_update: unsafe extern "C" fn(Handle) -> u64,
     render: unsafe extern "C" fn(Handle, *mut RenderParam) -> c_int,
     render_free: unsafe extern "C" fn(Handle),
+    add_stream: crate::stream::AddFn,
 }
 
 fn load_fns() -> Result<Fns, String> {
@@ -136,6 +137,7 @@ fn load_fns_uncached() -> Result<Fns, String> {
             render_update: sym!(b"mpv_render_context_update\0"),
             render: sym!(b"mpv_render_context_render\0"),
             render_free: sym!(b"mpv_render_context_free\0"),
+            add_stream: sym!(b"mpv_stream_cb_add_ro\0"),
         });
     }
     Err("The video engine (mpv) isn't installed on this computer. Install the \"mpv\" package and start the app again.".into())
@@ -184,6 +186,9 @@ struct Shared {
     wake_cv: Condvar,
     gl_dirty: AtomicBool,
     live: AtomicBool,
+    /// Whether its tab is the one on screen. The others play on without drawing.
+    shown: AtomicBool,
+    proxy: Mutex<String>,
     ctx: Context,
     quit: AtomicBool,
 }
@@ -203,7 +208,9 @@ unsafe extern "C" fn on_render_update(data: *mut c_void) {
 unsafe extern "C" fn on_gl_render_update(data: *mut c_void) {
     let shared = unsafe { &*(data as *const Shared) };
     shared.gl_dirty.store(true, Ordering::Release);
-    shared.ctx.request_repaint();
+    if shared.shown.load(Ordering::Relaxed) {
+        shared.ctx.request_repaint();
+    }
 }
 
 unsafe extern "C" fn gl_proc_trampoline(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
@@ -343,6 +350,7 @@ impl Player {
             unsafe { (fns.terminate)(handle) };
             return Err("The video engine didn't start.".into());
         }
+        unsafe { crate::stream::teach(fns.add_stream, handle) };
 
         let shared = Arc::new(Shared {
             status: Mutex::new(Status::default()),
@@ -353,6 +361,8 @@ impl Player {
             wake_cv: Condvar::new(),
             gl_dirty: AtomicBool::new(false),
             live: AtomicBool::new(false),
+            shown: AtomicBool::new(true),
+            proxy: Mutex::default(),
             ctx: ctx.clone(),
             quit: AtomicBool::new(false),
         });
@@ -562,7 +572,16 @@ impl Player {
             };
             return;
         }
-        self.load_inner(url, audio, start, audio_only);
+        // Lists of pieces have addresses of their own in them, which the engine follows itself.
+        let plain = |u: &str| u.contains("/videoplayback") && !u.contains(".m3u8");
+        if plain(url) && audio.is_none_or(plain) {
+            let proxy = self.shared.proxy.lock().unwrap().clone();
+            let url = crate::stream::name(url, &proxy);
+            let audio = audio.map(|a| crate::stream::name(a, &proxy));
+            self.load_inner(&url, audio.as_deref(), start, audio_only);
+        } else {
+            self.load_inner(url, audio, start, audio_only);
+        }
     }
 
     pub fn load_file(&self, path: &Path, start: f64, audio_only: bool) {
@@ -641,6 +660,7 @@ impl Player {
     pub fn set_proxy(&self, proxy: &str) {
         let normalized = crate::api::normalize_proxy_url(proxy);
         self.set("http-proxy", &normalized);
+        *self.shared.proxy.lock().unwrap() = proxy.into();
     }
 
     pub fn set_speed(&self, speed: f32) {
@@ -720,6 +740,15 @@ impl Player {
         let s = path.to_string_lossy().to_string();
         self.run(&["screenshot-to-file", &s, "subtitles"], false);
         Ok(())
+    }
+
+    /// Whether its picture is on screen. Without one it plays on, but nothing is drawn for it.
+    pub fn set_shown(&self, on: bool) {
+        self.shared.shown.store(on, Ordering::SeqCst);
+        if on {
+            self.shared.gl_dirty.store(true, Ordering::Release);
+            self.shared.poke();
+        }
     }
 
     /// Tells the engine how many pixels the picture covers right now.
@@ -1134,6 +1163,11 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
         }
         let new_picture = unsafe { (fns.render_update)(render) } & 1 != 0;
         have_video |= new_picture;
+        if !shared.shown.load(Ordering::SeqCst) {
+            // Drawn afresh as soon as it is looked at again.
+            last = [0, 0];
+            continue;
+        }
         let [w, h] = *shared.want.lock().unwrap();
         if !new_picture && !(have_video && [w, h] != last) {
             if !shared.status.lock().unwrap().loaded && buf.capacity() > 0 {

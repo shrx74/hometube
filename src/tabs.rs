@@ -1,0 +1,913 @@
+//! Tabs, as in a browser: each has its own pages, history and video.
+//!
+//! The tab on screen lives in the fields of `App`, where every page expects it. Its place in
+//! `App::tabs` stays empty meanwhile; `exchange` moves a tab between the two.
+
+use crate::app::{App, Entry};
+use crate::motion;
+use crate::mpv::Player;
+use crate::store::Store;
+use crate::theme::*;
+use crate::watch::{PendingCaption, Screen, Watch};
+use crate::widgets::*;
+use crate::api::Video;
+use eframe::egui::{self, pos2, vec2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder};
+use egui_material_icons::icons::*;
+use egui_material_icons::MaterialIcon;
+
+/// Height of the row of tabs.
+pub const STRIP: f32 = 40.0;
+/// Videos that stay loaded, so going back to one is instant. Older ones load again.
+const PLAYERS: usize = 3;
+/// Closed tabs that can be opened again.
+const CLOSED: usize = 10;
+const WIDEST: f32 = 220.0;
+const NARROWEST: f32 = 72.0;
+/// A pinned tab is only its picture.
+const PIN: f32 = 44.0;
+
+/// A video for a tab that nobody has looked at yet.
+pub struct Waiting {
+    pub video: Video,
+    pub queue: Vec<Video>,
+    pub title: String,
+    pub start: Option<f64>,
+    /// Comes back paused: it was on screen when HomeTube was closed.
+    pub quiet: bool,
+}
+
+#[derive(Default)]
+pub struct Tab {
+    pub id: u64,
+    /// Kept small at the start of the row.
+    pub pinned: bool,
+    /// Its page is asked for once somebody looks at it.
+    unread: bool,
+    /// The tab it was opened from; its next ones line up behind it.
+    from: Option<u64>,
+    /// When it was last looked at; higher is later.
+    used: u64,
+    /// What to call it until its page has loaded.
+    hint: String,
+    pub waiting: Option<Waiting>,
+    pub past: Vec<Entry>,
+    pub future: Vec<Entry>,
+    pub now: Entry,
+    pub watch: Option<Watch>,
+    pub engine: Option<Player>,
+    pub screen: Screen,
+    caption_due: Option<PendingCaption>,
+    query: String,
+    playlist_search: String,
+    playlist_sort: usize,
+    transcript_find: String,
+}
+
+impl Tab {
+    /// One that was open when HomeTube was closed. Nothing is loaded for it yet.
+    pub fn from_last_time(
+        id: u64,
+        pinned: bool,
+        hint: String,
+        query: String,
+        now: Entry,
+        waiting: Option<Waiting>,
+    ) -> Self {
+        Self { id, pinned, unread: true, hint, query, now, waiting, ..Default::default() }
+    }
+
+    /// Takes its player away, remembering where the video was.
+    fn release(&mut self) -> Option<Player> {
+        let e = self.engine.take()?;
+        if let Some(w) = &mut self.watch {
+            w.doze(&e.status());
+        }
+        self.screen.blank();
+        self.caption_due = None;
+        e.stop();
+        e.set_shown(false);
+        Some(e)
+    }
+}
+
+/// Which tab gives up its player: one that needs none, else the one looked at longest ago.
+/// Each is (place, has a video, last looked at).
+fn least_needed(tabs: impl Iterator<Item = (usize, bool, u64)>) -> Option<usize> {
+    tabs.min_by_key(|(_, video, used)| (*video, *used)).map(|t| t.0)
+}
+
+/// Where a tab opened from `here` goes: behind the ones opened from it before.
+fn place_after(here: usize, id: u64, openers: &[Option<u64>]) -> usize {
+    here + 1
+        + openers
+            .iter()
+            .skip(here + 1)
+            .take_while(|from| **from == Some(id))
+            .count()
+}
+
+/// The tab to show once number `closed` of `count` is gone: the next one, else the one before.
+fn neighbour(closed: usize, count: usize) -> usize {
+    if closed + 1 < count {
+        closed + 1
+    } else {
+        closed.saturating_sub(1)
+    }
+}
+
+/// How wide each tab is when `count` of them share `room`.
+fn tab_width(room: f32, count: usize) -> f32 {
+    (room / count.max(1) as f32).clamp(NARROWEST, WIDEST)
+}
+
+/// Where the tabs are in their row: first the pinned ones, then the others.
+#[derive(Clone, Copy)]
+struct Layout {
+    pins: usize,
+    count: usize,
+    wide: f32,
+}
+
+impl Layout {
+    fn new(room: f32, pins: usize, count: usize) -> Self {
+        let wide = tab_width(room - pins as f32 * PIN, count - pins);
+        Self { pins, count, wide }
+    }
+
+    /// Where tab `i` begins; `count` gives the end of the last one.
+    fn left(&self, i: usize) -> f32 {
+        let pins = i.min(self.pins);
+        pins as f32 * PIN + (i - pins) as f32 * self.wide
+    }
+
+    fn width(&self, i: usize) -> f32 {
+        if i < self.pins { PIN } else { self.wide }
+    }
+
+    /// The place for tab `i` while its middle is dragged to `x`. Pinned tabs stay among themselves.
+    fn place(&self, i: usize, x: f32) -> usize {
+        if i < self.pins {
+            ((x / PIN).max(0.0) as usize).min(self.pins - 1)
+        } else {
+            let n = ((x - self.left(self.pins)) / self.wide).max(0.0) as usize;
+            (self.pins + n).min(self.count - 1)
+        }
+    }
+}
+
+/// The icon and name of a tab.
+fn label(store: &Store, now: &Entry, video: Option<&Video>, hint: &str) -> (MaterialIcon, String) {
+    let or = |name: &str, other: &str| {
+        let name = if name.is_empty() { hint } else { name };
+        if name.is_empty() { other } else { name }.to_string()
+    };
+    match now.route.as_ref().unwrap_or(&Route::Home) {
+        Route::Home => (ICON_HOME.outlined(), "Home".into()),
+        Route::Shorts => (ICON_BOLT.outlined(), "Shorts".into()),
+        Route::Subscriptions => (ICON_SUBSCRIPTIONS.outlined(), "Subscriptions".into()),
+        Route::Search(q) => (ICON_SEARCH, q.clone()),
+        Route::Watch(id) => {
+            let known = video.filter(|v| v.id == *id).map_or("", |v| v.title.as_str());
+            (ICON_PLAY_ARROW.outlined(), or(known, "Video"))
+        }
+        Route::Channel(id) => {
+            let known = now.channel.ready().map(|c| c.name.as_str()).unwrap_or("");
+            let sub = store.data.subs.iter().find(|s| s.id == *id);
+            let known = if known.is_empty() { sub.map_or("", |s| &s.name) } else { known };
+            (ICON_PERSON.outlined(), or(known, "Channel"))
+        }
+        Route::Playlist(_) => {
+            let known = now.playlist.ready().map_or("", |p| p.title.as_str());
+            (ICON_PLAYLIST_PLAY, or(known, "Playlist"))
+        }
+        Route::List(id) => {
+            let known = store.data.lists.iter().find(|l| l.id == *id);
+            (ICON_PLAYLIST_PLAY, or(known.map_or("", |l| &l.name), "Playlist"))
+        }
+        Route::History => (ICON_HISTORY, "History".into()),
+        Route::You => (ICON_ACCOUNT_CIRCLE.outlined(), "You".into()),
+        Route::Playlists => (ICON_PLAYLIST_PLAY, "Playlists".into()),
+        Route::Later => (ICON_SCHEDULE.outlined(), "Watch later".into()),
+        Route::Liked => (ICON_THUMB_UP.outlined(), "Liked videos".into()),
+        Route::Topic(i) => {
+            let t = &crate::pages::TOPICS[*i];
+            (t.icon.outlined(), t.name.into())
+        }
+        Route::Settings => (ICON_SETTINGS.outlined(), "Settings".into()),
+        Route::Server => (ICON_DNS.outlined(), "Video server".into()),
+        Route::Downloads => (ICON_DOWNLOAD, "Downloads".into()),
+        Route::Stats => (ICON_BAR_CHART.outlined(), "Stats".into()),
+    }
+}
+
+/// The channel picture for a pinned tab.
+fn tab_face(store: &Store, now: &Entry, video: Option<&Video>) -> Option<String> {
+    let (known, id) = match now.route.as_ref()? {
+        Route::Watch(id) => {
+            let v = video.filter(|v| v.id == *id)?;
+            (v.avatar.clone(), &v.author_id)
+        }
+        Route::Channel(id) => {
+            (now.channel.ready().map(|c| c.avatar.clone()).unwrap_or_default(), id)
+        }
+        _ => return None,
+    };
+    let known = if known.is_empty() { store.known_avatar(id) } else { known };
+    Some(face_key(&known, id)).filter(|k| !k.is_empty())
+}
+
+/// What the right mouse button offers on a tab.
+fn tab_menu(tab: &egui::Response, pinned: bool, pal: &Pal) -> Option<fn(u64) -> Act> {
+    let mut chosen: Option<fn(u64) -> Act> = None;
+    egui::Popup::context_menu(tab).frame(menu_frame(pal)).width(200.0).show(|ui| {
+        ui.set_width(200.0);
+        if menu_item(ui, Some(ICON_REFRESH), "Refresh", pal) {
+            chosen = Some(Act::RefreshTab);
+        }
+        let (ic, name) = if pinned { (ICON_KEEP_OFF, "Unpin") } else { (ICON_KEEP, "Pin") };
+        if menu_item(ui, Some(ic), name, pal) {
+            chosen = Some(Act::PinTab);
+        }
+        if menu_item(ui, Some(ICON_CLOSE), "Close", pal) {
+            chosen = Some(Act::CloseTab);
+        }
+    });
+    chosen
+}
+
+impl App {
+    /// Swaps what is on screen with what is kept in place `i`.
+    fn exchange(&mut self, i: usize) {
+        use std::mem::swap;
+        let t = &mut self.tabs[i];
+        swap(&mut self.past, &mut t.past);
+        swap(&mut self.future, &mut t.future);
+        swap(&mut self.now, &mut t.now);
+        swap(&mut self.watch, &mut t.watch);
+        swap(&mut self.engine, &mut t.engine);
+        swap(&mut self.screen, &mut t.screen);
+        swap(&mut self.caption_due, &mut t.caption_due);
+        swap(&mut self.query, &mut t.query);
+        swap(&mut self.playlist_search, &mut t.playlist_search);
+        swap(&mut self.playlist_sort, &mut t.playlist_sort);
+        swap(&mut self.transcript_find, &mut t.transcript_find);
+    }
+
+    pub fn new_tab_id(&mut self) -> u64 {
+        self.tab_ids += 1;
+        self.tab_ids
+    }
+
+    /// The first tab, when the app starts.
+    pub fn first_tab(&mut self) {
+        let id = self.new_tab_id();
+        self.tabs = vec![Tab { id, ..Default::default() }];
+        self.here = 0;
+        self.stage = id;
+    }
+
+    /// Does something as if tab `i` were the one on screen, then puts everything back.
+    pub fn in_tab<R>(
+        &mut self,
+        ctx: &egui::Context,
+        i: usize,
+        work: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if i == self.here || i >= self.tabs.len() {
+            return work(self);
+        }
+        let mine = std::mem::take(&mut self.acts);
+        let (here, behind) = (self.here, self.behind);
+        self.exchange(here);
+        self.exchange(i);
+        (self.here, self.behind) = (i, true);
+        let out = work(self);
+        // Carrying one out can ask for another, such as opening the next video.
+        while !self.acts.is_empty() {
+            self.carry_out(ctx);
+        }
+        self.exchange(i);
+        self.exchange(here);
+        (self.here, self.behind) = (here, behind);
+        self.acts = mine;
+        out
+    }
+
+    /// The place of the tab whose video plays, or played last.
+    pub fn stage_at(&self) -> usize {
+        self.tabs
+            .iter()
+            .position(|t| t.id == self.stage)
+            .unwrap_or(self.here)
+    }
+
+    pub fn on_stage(&self) -> bool {
+        self.stage_at() == self.here
+    }
+
+    /// Like `in_tab`, for the tab whose video plays.
+    pub fn with_stage<R>(&mut self, ctx: &egui::Context, work: impl FnOnce(&mut Self) -> R) -> R {
+        self.in_tab(ctx, self.stage_at(), work)
+    }
+
+    /// Only one video plays at a time: this tab's from now on, so the others pause.
+    pub fn hold_others(&mut self) {
+        self.stage = self.tabs[self.here].id;
+        for t in &mut self.tabs {
+            if let Some(w) = &mut t.watch {
+                w.hold(t.engine.as_ref());
+            }
+        }
+    }
+
+    /// A player that is there already, once there are as many as there should be. Nothing means
+    /// a new one can be made.
+    pub fn free_player(&mut self) -> Option<Player> {
+        if let Some(p) = self.spare.pop() {
+            return Some(p);
+        }
+        let busy: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.engine.is_some())
+            .map(|(i, t)| (i, t.watch.is_some(), t.used))
+            .collect();
+        if busy.len() < PLAYERS {
+            return None;
+        }
+        self.tabs[least_needed(busy.into_iter())?].release()
+    }
+
+    // ------------------------------------------------------------ opening, changing, closing
+
+    /// Shows the tab with this name-number.
+    pub fn select_tab(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(to) = self.tabs.iter().position(|t| t.id == id) else { return };
+        if to == self.here {
+            return;
+        }
+        self.look_away(ctx);
+        // A short stops when you look away, as when leaving its page.
+        if self.route() == Route::Shorts {
+            if let Some(w) = &mut self.watch {
+                w.hold(self.engine.as_ref());
+            }
+        }
+        self.exchange(self.here);
+        self.look_at(ctx, to);
+    }
+
+    /// Before another tab comes on screen.
+    fn look_away(&mut self, ctx: &egui::Context) {
+        if self.fullscreen || self.popout.is_some() {
+            self.toggle_fullscreen(ctx);
+        }
+        self.preview.stop();
+        self.swipe.cancel();
+        self.playlist_drag = None;
+        self.drawer = false;
+        self.search_open = false;
+        self.screen.menu = None;
+        self.screen.drag = None;
+        if let Some(e) = &self.engine {
+            e.set_shown(false);
+        }
+        // Typing goes on in the new tab, not in a field of the old one.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
+
+    /// Brings the tab in place `to` on screen, when nothing is there.
+    pub fn look_at(&mut self, ctx: &egui::Context, to: usize) {
+        self.here = to;
+        self.exchange(to);
+        self.uses += 1;
+        self.tabs[to].used = self.uses;
+        self.asked_query = self.query.clone();
+        if let Some(e) = &self.engine {
+            e.set_shown(true);
+        }
+        if std::mem::take(&mut self.tabs[to].unread) {
+            self.now = self.entry_for(self.route());
+        }
+        match self.tabs[to].waiting.take() {
+            Some(w) => {
+                self.open_video(ctx, w.video, w.queue, w.title, w.start);
+                if let Some(v) = self.watch.as_mut().filter(|_| w.quiet) {
+                    v.begin_paused = true;
+                }
+            }
+            None => self.arrived(ctx),
+        }
+        self.pick_up_video(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Opens an empty tab at the end and shows it.
+    pub fn new_tab(&mut self, ctx: &egui::Context) {
+        let route = self.landing();
+        let (id, now) = (self.new_tab_id(), self.entry_for(route));
+        self.tabs.push(Tab { id, now, ..Default::default() });
+        self.select_tab(ctx, id);
+    }
+
+    /// Opens a page or video in a tab of its own, without leaving this one.
+    pub fn open_behind(&mut self, ctx: &egui::Context, act: Act, hint: String) {
+        let (route, waiting) = match act {
+            Act::Go(route) => (route, None),
+            Act::Play { video, queue, title, start } => (
+                Route::Watch(video.id.clone()),
+                Some(Waiting { video, queue, title, start, quiet: false }),
+            ),
+            other => return self.acts.push(other),
+        };
+        if let Some(w) = &waiting {
+            let via = self.store.data.settings.through_server;
+            self.ahead.ask(ctx, &self.api, &w.video.id, via);
+        }
+        let query = match &route {
+            Route::Search(q) => q.clone(),
+            _ => String::new(),
+        };
+        let (id, now) = (self.new_tab_id(), self.entry_for(route));
+        let me = self.tabs[self.here].id;
+        let openers: Vec<_> = self.tabs.iter().map(|t| t.from).collect();
+        let tab = Tab { id, from: Some(me), hint, waiting, now, query, ..Default::default() };
+        // Never between the pinned ones.
+        let behind = self.here.max(self.pins().saturating_sub(1));
+        self.tabs.insert(place_after(behind, me, &openers), tab);
+        if self.fullscreen || self.popout.is_some() {
+            self.toast("Opened in a new tab");
+        }
+    }
+
+    pub fn close_tab(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == id) else { return };
+        if at == self.here {
+            self.look_away(ctx);
+            self.exchange(at);
+            if self.tabs.len() == 1 {
+                // The window stays, with a fresh tab in it.
+                let route = self.landing();
+                let (id, now) = (self.new_tab_id(), self.entry_for(route));
+                self.tabs.push(Tab { id, now, ..Default::default() });
+            }
+            self.put_aside(at);
+            let next = neighbour(at, self.tabs.len() + 1);
+            self.look_at(ctx, if next > at { next - 1 } else { next });
+        } else {
+            self.put_aside(at);
+            if at < self.here {
+                self.here -= 1;
+            }
+        }
+    }
+
+    /// Moves a tab that isn't on screen to the closed ones.
+    fn put_aside(&mut self, at: usize) {
+        let mut tab = self.tabs.remove(at);
+        // Opened again, it goes on if it was playing.
+        if tab.id == self.stage {
+            if let Some(w) = &mut tab.watch {
+                w.hold(tab.engine.as_ref());
+            }
+        }
+        self.spare.extend(tab.release());
+        for e in tab.past.iter_mut().chain(&mut tab.future).chain([&mut tab.now]) {
+            if let Some(f) = &mut e.feed {
+                f.cancel();
+            }
+        }
+        self.closed.push((at, tab));
+        if self.closed.len() > CLOSED {
+            self.closed.remove(0);
+        }
+    }
+
+    /// Brings back the tab that was closed last, where it was.
+    pub fn reopen_tab(&mut self, ctx: &egui::Context) {
+        let Some((at, tab)) = self.closed.pop() else { return };
+        let (pins, id) = (self.pins(), tab.id);
+        let at = if tab.pinned { at.min(pins) } else { at.clamp(pins, self.tabs.len()) };
+        self.tabs.insert(at, tab);
+        if at <= self.here {
+            self.here += 1;
+        }
+        self.select_tab(ctx, id);
+    }
+
+    /// The tab `by` places further, round and round.
+    pub fn step_tab(&mut self, ctx: &egui::Context, by: isize) {
+        let n = self.tabs.len() as isize;
+        let to = (self.here as isize + by).rem_euclid(n) as usize;
+        self.select_tab(ctx, self.tabs[to].id);
+    }
+
+    /// Ctrl+1 to Ctrl+8 are the first tabs, Ctrl+9 is the last, as in browsers.
+    pub fn tab_number(&mut self, ctx: &egui::Context, n: usize) {
+        let to = if n == 9 { self.tabs.len() } else { n };
+        if let Some(id) = to.checked_sub(1).and_then(|i| self.tabs.get(i)).map(|t| t.id) {
+            self.select_tab(ctx, id);
+        }
+    }
+
+    /// What tab `i` is called.
+    pub fn tab_name(&self, i: usize) -> String {
+        self.tab_label(i).1
+    }
+
+    fn tab_label(&self, i: usize) -> (MaterialIcon, String) {
+        let t = &self.tabs[i];
+        let (now, w) = if i == self.here { (&self.now, &self.watch) } else { (&t.now, &t.watch) };
+        let v = w.as_ref().map(|w| &w.video);
+        label(&self.store, now, v.or(t.waiting.as_ref().map(|w| &w.video)), &t.hint)
+    }
+
+    fn pins(&self) -> usize {
+        self.tabs.iter().filter(|t| t.pinned).count()
+    }
+
+    /// Pins a tab to the start of the row, or lets it go again.
+    pub fn pin_tab(&mut self, id: u64) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == id) else { return };
+        self.tabs[at].pinned ^= true;
+        // Behind the last pinned one, either way.
+        let to = self.tabs.iter().filter(|t| t.pinned && t.id != id).count();
+        self.move_tab(at, to);
+        self.strip_seen.0 = usize::MAX;
+    }
+
+    /// Loads a tab again, without going to it.
+    pub fn refresh_tab(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == id) else { return };
+        if at == self.here {
+            self.refresh_page(ctx);
+            return;
+        }
+        let t = &mut self.tabs[at];
+        let plays = t.engine.as_ref().map(|e| e.status()).is_some_and(|s| s.loaded && !s.paused);
+        let shows = matches!(t.now.route, Some(Route::Watch(_)));
+        if !shows || (plays && t.id == self.stage) {
+            if !t.unread {
+                self.in_tab(ctx, at, |app| app.refresh_page(ctx));
+            }
+            return;
+        }
+        // A video that rests is asked about now and opens again once somebody looks at it.
+        if let Some(w) = t.watch.take() {
+            let start = Some(w.place(t.engine.as_ref()));
+            t.release();
+            t.waiting = Some(Waiting {
+                video: w.video,
+                queue: w.queue,
+                title: w.queue_title,
+                start,
+                quiet: false,
+            });
+        }
+        if let Some(w) = &t.waiting {
+            let via = self.store.data.settings.through_server;
+            self.ahead.forget(&w.video.id);
+            self.ahead.ask(ctx, &self.api, &w.video.id, via);
+        }
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize) {
+        let here = self.tabs[self.here].id;
+        let t = self.tabs.remove(from);
+        self.tabs.insert(to.min(self.tabs.len()), t);
+        self.here = self.tabs.iter().position(|t| t.id == here).unwrap_or(0);
+    }
+
+    /// Leaves only the tab on screen: another profile's tabs are nobody else's business.
+    pub fn only_this_tab(&mut self) {
+        let mut i = self.tabs.len();
+        while i > 0 {
+            i -= 1;
+            if i != self.here {
+                let mut t = self.tabs.remove(i);
+                self.spare.extend(t.release());
+                if i < self.here {
+                    self.here -= 1;
+                }
+            }
+        }
+        self.closed.clear();
+        self.stage = self.tabs[self.here].id;
+    }
+
+    /// Takes everything away, also what is on screen; other tabs have to come next.
+    pub fn clear_tabs(&mut self, ctx: &egui::Context) {
+        self.look_away(ctx);
+        self.exchange(self.here);
+        for mut t in std::mem::take(&mut self.tabs) {
+            self.spare.extend(t.release());
+        }
+        self.closed.clear();
+        self.here = 0;
+    }
+
+    /// Goes through the pages of all tabs, except the one that is on screen now. The change
+    /// returns false for a page that has to go; a tab that shows such a page goes Home.
+    pub fn change_pages(&mut self, change: impl Fn(&mut Self, &mut Entry) -> bool) {
+        let all = |app: &mut Self, list: &mut Vec<Entry>| {
+            let mut kept = std::mem::take(list);
+            kept.retain_mut(|e| change(app, e));
+            *list = kept;
+        };
+        let mut mine = (std::mem::take(&mut self.past), std::mem::take(&mut self.future));
+        all(self, &mut mine.0);
+        all(self, &mut mine.1);
+        (self.past, self.future) = mine;
+        let mut tabs = std::mem::take(&mut self.tabs);
+        let mut closed = std::mem::take(&mut self.closed);
+        let rest = tabs
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| *i != self.here)
+            .map(|(_, t)| t)
+            .chain(closed.iter_mut().map(|(_, t)| t));
+        let rest: Vec<_> = rest.collect();
+        for t in rest {
+            all(self, &mut t.past);
+            all(self, &mut t.future);
+            let mut now = vec![std::mem::take(&mut t.now)];
+            all(self, &mut now);
+            t.now = match now.pop() {
+                Some(e) => e,
+                None => {
+                    self.spare.extend(t.release());
+                    t.watch = None;
+                    self.entry_for(Route::Home)
+                }
+            };
+        }
+        self.tabs = tabs;
+        self.closed = closed;
+    }
+
+    /// Lets go of every player, also those of tabs in the background.
+    pub fn drop_players(&mut self) {
+        self.engine = None;
+        self.spare.clear();
+        for t in &mut self.tabs {
+            t.engine = None;
+        }
+    }
+
+    /// Closes a video wherever it is open, before its file is deleted.
+    pub fn close_everywhere(&mut self, ctx: &egui::Context, video: &str) {
+        for i in 0..self.tabs.len() {
+            self.in_tab(ctx, i, |app| {
+                if app.watch.as_ref().is_some_and(|w| w.video.id == video) {
+                    app.close_video();
+                    app.acts.push(Act::Go(Route::Downloads));
+                }
+            });
+            // Not looked at yet, so there is nothing to close in it.
+            let t = &mut self.tabs[i];
+            if t.waiting.as_ref().is_some_and(|w| w.video.id == video) {
+                t.waiting = None;
+                t.now.route = Some(Route::Downloads);
+            }
+        }
+        self.closed
+            .retain(|(_, t)| t.watch.as_ref().is_none_or(|w| w.video.id != video));
+    }
+
+    // ------------------------------------------------------------ the row of tabs
+
+    pub fn tab_strip(&mut self, ui: &mut Ui, bar: Rect) {
+        let pal = self.pal;
+        let ctx = ui.ctx().clone();
+        self.no_swipe_rects.push(bar);
+        let back = mix(pal.bg, pal.text, 0.07);
+        ui.painter().rect_filled(bar, 0, back);
+
+        let n = self.tabs.len();
+        let row = Rect::from_min_max(
+            pos2(bar.left() + 8.0, bar.top() + 5.0),
+            pos2(bar.right() - 44.0, bar.bottom()),
+        );
+        let lay = Layout::new(row.width(), self.pins(), n);
+        let most = (lay.left(n) - row.width()).max(0.0);
+        // Many tabs: the wheel moves the row, and the tab on screen is always brought into view.
+        if ui.rect_contains_pointer(bar) {
+            let d = ui.input(|i| i.smooth_scroll_delta);
+            self.strip_at -= d.x + d.y;
+        }
+        let seen = (self.here, n);
+        if self.strip_seen != seen {
+            self.strip_seen = seen;
+            let (left, w) = (lay.left(self.here), lay.width(self.here));
+            self.strip_at = self.strip_at.clamp((left + w - row.width()).max(0.0).min(left), left);
+        }
+        self.strip_at = self.strip_at.clamp(0.0, most);
+
+        let playing = {
+            let i = self.stage_at();
+            let e = if i == self.here { &self.engine } else { &self.tabs[i].engine };
+            let s = e.as_ref().map(|e| e.status()).unwrap_or_default();
+            (s.loaded && !s.paused && !s.ended).then_some(i)
+        };
+        let muted = self.store.data.settings.muted;
+
+        let mut c = ui.new_child(UiBuilder::new().max_rect(row).id_salt("tabs"));
+        c.set_clip_rect(row.intersect(ui.clip_rect()));
+        let pointer = ctx.pointer_interact_pos();
+        let mut acts = Vec::new();
+        let mut moved = None;
+        // The one being dragged is drawn last, above the others.
+        let held = self.tab_drag.map(|d| d.0);
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|i| Some(self.tabs[*i].id) == held);
+        for i in order {
+            let id = self.tabs[i].id;
+            let (w, pinned) = (lay.width(i), i < lay.pins);
+            let begin = row.left() - self.strip_at;
+            let key = Id::unique(("tab", id));
+            let left = match self.tab_drag.zip(pointer).filter(|(d, _)| d.0 == id) {
+                Some(((_, grab), p)) => {
+                    let x = (p.x - grab).clamp(row.left(), row.right() - w);
+                    let to = lay.place(i, x + w / 2.0 - begin);
+                    if to != i {
+                        moved = Some((i, to));
+                    }
+                    // Once let go, it glides from here to its place.
+                    motion::hold(&ctx, key, x - begin);
+                    x
+                }
+                None => begin + motion::glide(&ctx, key, lay.left(i)),
+            };
+            let r = Rect::from_min_size(pos2(left, row.top()), vec2(w, row.height()));
+            let resp = c.interact(r, key, Sense::click_and_drag());
+            let on = i == self.here;
+            let over = c.rect_contains_pointer(r) && self.tab_drag.is_none();
+            let lit = motion::hover(&c, key, over && !on);
+            let shape = r.shrink2(vec2(1.0, 0.0));
+            let top = CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
+            if on {
+                c.painter().rect_filled(shape, top, pal.bg);
+            } else {
+                let ink = if held == Some(id) { pal.fill } else { pal.fill_hover.gamma_multiply(lit * 0.7) };
+                c.painter().rect_filled(shape.with_max_y(r.bottom() - 4.0), 10, ink);
+                // A thin line between two quiet tabs.
+                if i + 1 < n && i + 1 != self.here && lit == 0.0 {
+                    c.painter().vline(
+                        r.right(),
+                        (r.top() + 9.0)..=(r.bottom() - 11.0),
+                        Stroke::new(1.0, pal.line),
+                    );
+                }
+            }
+
+            let (ic, name) = self.tab_label(i);
+            let menu = tab_menu(&resp, pinned, &pal);
+            let ink = if on { pal.text } else { pal.sub };
+            let mid = r.center().y - 1.0;
+            let sounds = playing == Some(i);
+            let (ic, tint) = match (sounds, muted) {
+                (true, true) => (ICON_VOLUME_OFF, pal.text),
+                (true, false) => (ICON_VOLUME_UP, pal.text),
+                _ => (ic, ink),
+            };
+            if pinned {
+                let at = pos2(r.center().x, mid);
+                let whose = {
+                    let t = &self.tabs[i];
+                    let (now, w) = if on { (&self.now, &self.watch) } else { (&t.now, &t.watch) };
+                    let v = w.as_ref().map(|w| &w.video);
+                    tab_face(&self.store, now, v.or(t.waiting.as_ref().map(|w| &w.video)))
+                };
+                match whose.and_then(|k| self.img.get(&k, 200)) {
+                    Some(face) => {
+                        picture(&c, Rect::from_center_size(at, vec2(22.0, 22.0)), &face, round(11.0));
+                        if sounds {
+                            let at = at + vec2(9.0, 8.0);
+                            c.painter().circle_filled(at, 7.5, if on { pal.bg } else { back });
+                            icon(c.painter(), at, ic, 12.0, tint);
+                        }
+                    }
+                    None => icon(c.painter(), at, ic, 19.0, tint),
+                }
+            } else {
+                icon(c.painter(), pos2(r.left() + 20.0, mid), ic, 18.0, tint);
+            }
+            // Narrow tabs keep their cross for the one on screen, so a press can't close by accident.
+            let cross = !pinned && (on || (over && w > 110.0));
+            let room = w - 34.0 - if cross { 32.0 } else { 10.0 };
+            if room > 14.0 {
+                let font = if on { medium(13.0) } else { regular(13.0) };
+                text(c.painter(), pos2(r.left() + 34.0, mid - 9.0), &name, spec(font, ink, room, 1, 18.0));
+            }
+            let at = pos2(r.right() - 18.0, mid);
+            let cross_at = Rect::from_center_size(at, vec2(24.0, 24.0));
+            // A press on the cross also reaches the tab below it, which can be dragged.
+            let from = ctx.input(|i| i.pointer.press_origin());
+            let on_cross = cross && from.is_some_and(|p| cross_at.contains(p));
+            let closed = cross && {
+                let b = hit(&c, cross_at, ("tab-x", id));
+                let t = motion::hover(&c, b.id, b.hovered());
+                c.painter().circle_filled(at, 11.0, pal.fill_hover.gamma_multiply(t));
+                icon(c.painter(), at, ICON_CLOSE, 16.0, mix(pal.sub, pal.text, t));
+                b.clicked()
+            };
+            if let Some(act) = menu {
+                acts.push(act(id));
+            }
+            if closed || (resp.middle_clicked() && !pinned) {
+                acts.push(Act::CloseTab(id));
+            } else if resp.is_pointer_button_down_on()
+                && ctx.input(|i| i.pointer.primary_pressed())
+                && !on
+                && !on_cross
+            {
+                // On the press, not the release: that is how browsers feel quick.
+                acts.push(Act::ShowTab(id));
+            }
+            if resp.drag_started_by(egui::PointerButton::Primary) && !on_cross {
+                self.tab_drag = Some((id, from.unwrap_or(r.min).x - r.left()));
+            }
+            if resp.drag_stopped() {
+                self.tab_drag = None;
+            }
+            if self.tab_drag.is_none() {
+                resp.on_hover_text(name);
+            }
+        }
+        if let Some((from, to)) = moved {
+            self.move_tab(from, to);
+            self.strip_seen.0 = self.here;
+            ctx.request_repaint();
+        }
+        if self.tab_drag.is_some() && !ctx.input(|i| i.pointer.any_down()) {
+            self.tab_drag = None;
+        }
+
+        let at = pos2((row.left() + lay.left(n)).min(row.right()) + 20.0, bar.center().y + 1.0);
+        let b = hit(ui, Rect::from_center_size(at, vec2(32.0, 32.0)), "tab-new");
+        let t = motion::hover(ui, b.id, b.hovered());
+        ui.painter().circle_filled(at, 15.0, pal.fill_hover.gamma_multiply(t));
+        icon(ui.painter(), at, ICON_ADD, 20.0, pal.text);
+        if b.on_hover_text("New tab").clicked() {
+            acts.push(Act::NewTab);
+        }
+        self.acts.append(&mut acts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tab_that_needs_its_player_least_gives_it_up() {
+        // Without a video first, whenever it was looked at.
+        let tabs = [(0, true, 1), (1, false, 9), (2, true, 3)];
+        assert_eq!(least_needed(tabs.into_iter()), Some(1));
+        let tabs = [(0, true, 7), (3, true, 2), (4, true, 5)];
+        assert_eq!(least_needed(tabs.into_iter()), Some(3));
+        assert_eq!(least_needed([].into_iter()), None);
+    }
+
+    #[test]
+    fn new_tabs_line_up_behind_the_one_they_came_from() {
+        let from = |ids: &[u64]| ids.iter().map(|i| (*i > 0).then_some(*i)).collect::<Vec<_>>();
+        assert_eq!(place_after(0, 1, &from(&[0])), 1);
+        // Two were opened from tab 1 already, then comes one of somebody else.
+        assert_eq!(place_after(0, 1, &from(&[0, 1, 1, 7])), 3);
+        assert_eq!(place_after(1, 2, &from(&[0, 0, 0])), 2);
+    }
+
+    #[test]
+    fn closing_shows_the_next_tab_or_the_last_one() {
+        assert_eq!(neighbour(0, 3), 1);
+        assert_eq!(neighbour(2, 3), 1);
+        assert_eq!(neighbour(0, 1), 0);
+    }
+
+    #[test]
+    fn tabs_share_the_room_within_limits() {
+        assert_eq!(tab_width(1000.0, 2), WIDEST);
+        assert_eq!(tab_width(1000.0, 10), 100.0);
+        assert_eq!(tab_width(1000.0, 50), NARROWEST);
+    }
+
+    #[test]
+    fn pinned_tabs_are_small_and_keep_to_themselves() {
+        let lay = Layout::new(1000.0, 2, 5);
+        assert_eq!((lay.left(0), lay.left(1), lay.left(2)), (0.0, PIN, 2.0 * PIN));
+        assert_eq!((lay.width(1), lay.width(2)), (PIN, WIDEST));
+        assert_eq!(lay.left(5), 2.0 * PIN + 3.0 * WIDEST);
+        assert_eq!(lay.place(0, 900.0), 1);
+        assert_eq!(lay.place(4, -20.0), 2);
+        assert_eq!(lay.place(2, 2.0 * PIN + 1.5 * WIDEST), 3);
+        assert_eq!(lay.place(2, 5000.0), 4);
+        // All pinned.
+        assert_eq!(Layout::new(1000.0, 3, 3).left(3), 3.0 * PIN);
+    }
+}

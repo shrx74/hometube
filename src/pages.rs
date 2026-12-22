@@ -763,12 +763,10 @@ impl App {
                                 g,
                                 pal.sub,
                             );
-                            if resp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                app.acts.push(Act::Go(Route::Channel(s.id.clone())));
-                            }
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            link(&resp, &pal, &mut app.acts, &s.name, || {
+                                Act::Go(Route::Channel(s.id.clone()))
+                            });
                         }
                     });
                 });
@@ -951,10 +949,9 @@ impl App {
                         let cx = &mut cx!(app);
                         match item {
                             Item::Video(v) => {
-                                if !cx.store.is_blocked_video(v)
-                                    && video_row(ui, cx, v, pic_w, None, true).clicked()
-                                {
-                                    cx.acts.push(play(v));
+                                if !cx.store.is_blocked_video(v) {
+                                    let r = video_row(ui, cx, v, pic_w, None, true);
+                                    link(&r, &pal, cx.acts, &v.title, || play(v));
                                 }
                             }
                             Item::Channel(ch) => {
@@ -1113,7 +1110,7 @@ impl App {
             )
             .y;
             let btn_y = r.top() + 84.0 + dh + if dh > 0.0 { 12.0 } else { 0.0 };
-            let mut bx = tx
+            let bx = tx
                 + subscribe_button(
                     ui,
                     &mut cx!(app),
@@ -1135,7 +1132,6 @@ impl App {
                     Tone::Soft,
                     &pal,
                 );
-                bx = pr.rect.right() + 8.0;
                 let profs: Vec<(String, String, bool)> = app
                     .store
                     .data
@@ -1169,24 +1165,6 @@ impl App {
                 if let Some(pid) = toggle_pid {
                     app.store.toggle_sub_in_profile(&pid, &ch.id);
                     app.sub_feed = Load::Idle;
-                }
-            }
-            if app.store.data.settings.sponsor_block {
-                let allowed = app.store.is_sponsor_allowed(&ch.id);
-                let label = if allowed {
-                    "Sponsor parts kept"
-                } else {
-                    "Keep sponsor parts"
-                };
-                let ic = ICON_SHIELD.outlined();
-                let pressed = if bx + pill_width(ui, true, label) <= x + width {
-                    pill(ui, pos2(bx, btn_y), Some(ic), label, Tone::Soft, &pal)
-                } else {
-                    icon_button(ui, pos2(bx + 18.0, btn_y + 18.0), ic, &pal, label)
-                };
-                if pressed.clicked() {
-                    app.acts
-                        .push(Act::ToggleSponsorAllow(ch.id.clone(), ch.name.clone()));
                 }
             }
 
@@ -1690,14 +1668,25 @@ impl App {
                 } else {
                     Vec::new()
                 };
-                let notes_w = ui.available_width() - 40.0 - 176.0 - 8.0;
-                let notes_h = if notes.is_empty() {
+                let notes_w = ui.available_width() - 40.0 - 172.0 - 8.0;
+                // Several are folded into one line, which fits beside the picture. A search
+                // that found one of them shows them.
+                let many = notes.len() > 1;
+                let fold = egui::Id::unique(("notes-open", &v.id));
+                let found = !q.is_empty() && notes.iter().any(|n| n.text.to_lowercase().contains(&q));
+                let open = many && (found || ui.ctx().data(|d| d.get_temp(fold)).unwrap_or(false));
+                let notes_h = match notes.len() {
+                    0 => 0.0,
+                    1 => crate::notes::height(ui, &notes, notes_w, 3, &pal),
+                    _ if open => crate::notes::height(ui, &notes, notes_w, 3, &pal) + 12.0,
+                    _ => 0.0,
+                };
+                let extra = if many { notes_h } else { (notes_h - 30.0).max(0.0) };
+                let extra = if notes.is_empty() {
                     0.0
                 } else {
-                    crate::notes::height(ui, &notes, notes_w, 3, &pal) + 6.0
+                    crate::motion::glide(ui.ctx(), fold, extra)
                 };
-                // Beside the picture there is room below two lines of text.
-                let extra = (notes_h - 30.0).max(0.0);
                 let (r, _) = ui
                     .allocate_exact_size(vec2(ui.available_width(), 106.0 + extra), Sense::hover());
                 list_rect = Some(match list_rect {
@@ -1742,13 +1731,13 @@ impl App {
                     };
                     icon(
                         ui.painter(),
-                        pos2(r.left() + 12.0, r.center().y),
+                        pos2(r.left() + 12.0, r.top() + 53.0),
                         ICON_DRAG_INDICATOR,
                         18.0,
                         ic_color,
                     );
                     ui.painter().text(
-                        pos2(r.left() + 29.0, r.center().y),
+                        pos2(r.left() + 29.0, r.top() + 53.0),
                         egui::Align2::CENTER_CENTER,
                         i + 1,
                         regular(12.0),
@@ -1756,7 +1745,7 @@ impl App {
                     );
                 } else {
                     ui.painter().text(
-                        pos2(r.left() + 20.0, r.center().y),
+                        pos2(r.left() + 20.0, r.top() + 53.0),
                         egui::Align2::CENTER_CENTER,
                         i + 1,
                         regular(14.0),
@@ -1768,16 +1757,30 @@ impl App {
                         .max_rect(Rect::from_min_max(r.min + vec2(40.0, 8.0), r.max))
                         .id_salt(("list-row", i)),
                 );
-                let pressed = video_row(&mut row, &mut cx!(app), v, 160.0, mine, false).clicked();
+                let pressed = video_row(&mut row, &mut cx!(app), v, 160.0, mine, false);
                 if !notes.is_empty() {
-                    let at = pos2(r.left() + 40.0 + 168.0, r.bottom() - 4.0 - notes_h + 6.0);
-                    if let Some(p) = crate::notes::rows(ui, &notes, at, notes_w, 3, &pal) {
+                    // In line with the title, and with the lower edge of the picture.
+                    let x = r.left() + 40.0 + 176.0;
+                    let mut at = pos2(x - 4.0, r.top() + 72.0);
+                    if many {
+                        let line = pos2(x, r.top() + 98.0 - crate::notes::FOLD);
+                        if crate::notes::fold_line(ui, &v.id, &notes, line, notes_w - 12.0, open, &pal) {
+                            ui.ctx().data_mut(|d| d.insert_temp(fold, !open));
+                        }
+                        at.y = r.top() + 104.0;
+                    }
+                    let mut c = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("list-notes", i)));
+                    c.set_clip_rect(r.intersect(ui.clip_rect()));
+                    // While it folds they are still there, until the row is small again.
+                    let shows = !many || extra > 1.0;
+                    let pressed = shows.then(|| crate::notes::rows(&c, &notes, at, notes_w, 3, &pal)).flatten();
+                    if let Some(p) = pressed {
                         app.note_pressed(v, p);
                         continue;
                     }
                 }
-                if pressed && !dragging_here {
-                    app.acts.push(Act::Play {
+                if !dragging_here {
+                    link(&pressed, &pal, &mut app.acts, &v.title, || Act::Play {
                         video: v.clone(),
                         queue: shown.clone(),
                         title: title.into(),
@@ -1948,9 +1951,8 @@ impl App {
                 ui.scope(|ui| {
                     ui.set_max_width(width);
                     let cx = &mut cx!(app);
-                    if video_row(ui, cx, &h.video, 246.0, Some("history"), true).clicked() {
-                        cx.acts.push(play(&h.video));
-                    }
+                    let r = video_row(ui, cx, &h.video, 246.0, Some("history"), true);
+                    link(&r, &pal, cx.acts, &h.video.title, || play(&h.video));
                 });
             }
         });
@@ -2131,7 +2133,7 @@ impl App {
                 .first()
                 .map(|v| thumb_url(&self.api.base(), &v.id))
                 .unwrap_or_default();
-            if playlist_card(
+            let r = playlist_card(
                 ui,
                 &mut cx!(self),
                 c,
@@ -2139,11 +2141,8 @@ impl App {
                 &pic,
                 l.videos.len() as i64,
                 "View full playlist",
-            )
-            .clicked()
-            {
-                self.acts.push(Act::Go(Route::List(l.id.clone())));
-            }
+            );
+            link(&r, &self.pal, &mut self.acts, &l.name, || Act::Go(Route::List(l.id.clone())));
         }
     }
 
@@ -2990,9 +2989,7 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx, c: &Channel, pic_w: f32) {
             avatar: c.avatar.clone(),
         },
     );
-    if resp.clicked() {
-        cx.acts.push(Act::Go(Route::Channel(c.id.clone())));
-    }
+    link(&resp, &pal, cx.acts, &c.name, || Act::Go(Route::Channel(c.id.clone())));
 }
 
 fn playlist_row(ui: &mut Ui, cx: &mut Cx, p: &Playlist, pic_w: f32) {
@@ -3037,9 +3034,7 @@ fn playlist_row(ui: &mut Ui, cx: &mut Cx, p: &Playlist, pic_w: f32) {
         )
         .y;
     }
-    if resp.clicked() {
-        cx.acts.push(Act::Go(Route::Playlist(p.id.clone())));
-    }
+    link(&resp, &pal, cx.acts, &p.title, || Act::Go(Route::Playlist(p.id.clone())));
 }
 
 fn about_channel(ui: &mut Ui, cx: &mut Cx, c: &Channel) {

@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ahead;
+mod alerts;
 mod api;
 mod app;
 mod chat;
@@ -10,12 +12,14 @@ mod downloads;
 mod downloads_ui;
 mod images;
 mod import;
+mod kept;
 mod keys;
 mod live;
 mod lock;
 mod motion;
 mod mpv;
 mod notes;
+mod one;
 mod pages;
 mod preview;
 mod profile;
@@ -26,7 +30,9 @@ mod server;
 mod settings_ui;
 mod sponsor;
 mod store;
+mod stream;
 mod subtitles;
+mod tabs;
 mod theme;
 mod stats;
 mod stats_ui;
@@ -74,7 +80,10 @@ fn main() -> eframe::Result {
     let mut renderer: Option<String> = None;
     let mut server_files = false;
     let mut args = std::env::args().skip(1);
+    // Started only to open something, not to try another setting.
+    let mut plain = true;
     while let Some(a) = args.next() {
+        plain &= matches!(a.as_str(), "--open" | "--data-dir") || !a.starts_with("--");
         match a.as_str() {
             "--help" | "-h" => {
                 println!("{HELP}");
@@ -101,7 +110,15 @@ fn main() -> eframe::Result {
                             (n + 2, format!("down {at}")),
                             (n + 4, format!("up {at}")),
                         ]),
-                        None => opts.steps.push((n, what.into())),
+                        // "middle-click 5 5", "ctrl-click 5 5", "drag 5 5 90 5".
+                        None => match what.split_once("click ") {
+                            Some((how, at)) => opts.steps.extend([
+                                (n, format!("move {at}")),
+                                (n + 2, format!("{how}down {at}")),
+                                (n + 4, format!("{how}up {at}")),
+                            ]),
+                            None => opts.steps.push((n, what.into())),
+                        },
                     }
                 }
             }
@@ -146,6 +163,12 @@ fn main() -> eframe::Result {
     opts.steps.sort_by_key(|s| s.0);
     let checking = opts.screenshot.is_some();
     opts.silent = checking;
+    if plain {
+        let dir = opts.data_dir.clone().unwrap_or_else(store::default_dir);
+        if one::hand_over(&dir, opts.open.as_deref()) {
+            return Ok(());
+        }
+    }
 
     // Open at the size it had last time, unless told otherwise.
     let mut maximized = false;

@@ -11,20 +11,56 @@ use std::time::{Duration, Instant};
 /// Where people make their own application, which Discord needs to know what to call this.
 pub const PORTAL: &str = "https://discord.com/developers/applications";
 
+/// HomeTube's own application there, so nobody has to make one. Not a secret: Discord shows it.
+const APP: &str = "1584960985687392358";
+
+/// The application to use: the one built in, or the person's own.
+pub fn app_id(own: &str) -> &str {
+    if own.is_empty() { APP } else { own }
+}
+
 /// Discord takes about one change every four seconds.
 const PACE: Duration = Duration::from_secs(4);
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
 
-/// What friends get to see.
+/// What friends get to see. Whatever is empty is left out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     pub title: String,
     pub channel: String,
-    /// When the video began and will end, in seconds since 1970; nothing for livestreams' end.
-    pub start: i64,
+    /// When the video began and will end, in seconds since 1970; livestreams have no end.
+    pub start: Option<i64>,
     pub end: Option<i64>,
+    /// The video's picture and the channel's.
     pub picture: String,
+    pub face: String,
+    /// The video and the channel, where everybody can open them.
     pub link: String,
+    pub channel_link: String,
+}
+
+impl Activity {
+    /// The clock wobbles a little; only a jump is worth telling.
+    fn same(&self, b: &Self) -> bool {
+        let near = |x: Option<i64>, y: Option<i64>| match (x, y) {
+            (Some(x), Some(y)) => (x - y).abs() <= 3,
+            _ => x == y,
+        };
+        near(self.start, b.start)
+            && near(self.end, b.end)
+            && Self { start: b.start, end: b.end, ..self.clone() } == *b
+    }
+}
+
+/// Where everybody can see a channel's picture. Never the address of the person's own server,
+/// which passes the same pictures on.
+pub fn public_face(url: &str) -> String {
+    const HOME: &str = "https://yt3.ggpht.com/";
+    if let Some((_, rest)) = url.split_once("/ggpht/") {
+        return format!("{HOME}{rest}");
+    }
+    let known = [HOME, "https://yt3.googleusercontent.com/"];
+    if known.iter().any(|h| url.starts_with(h)) { url.into() } else { String::new() }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,16 +120,9 @@ impl Discord {
             self.app = app.into();
             self.shown = None;
         }
-        // The clock wobbles a little; only a jump is worth telling.
         let same = match (&self.shown, &now) {
-            (None, None) => true,
-            (Some(a), Some(b)) => {
-                (a.start - b.start).abs() <= 3
-                    && a.end.is_some() == b.end.is_some()
-                    && a.end.zip(b.end).is_none_or(|(x, y)| (x - y).abs() <= 3)
-                    && Activity { start: b.start, end: b.end, ..a.clone() } == *b
-            }
-            _ => false,
+            (Some(a), Some(b)) => a.same(b),
+            (a, b) => a.is_none() && b.is_none(),
         };
         if same {
             return;
@@ -225,23 +254,38 @@ fn fit(s: &str) -> String {
 fn message(a: Option<&Activity>, nonce: u64) -> Value {
     let activity = a.map_or(Value::Null, |a| {
         let mut v = json!({
-            // 3 is "Watching".
+            // 3 is "Watching"; 2 puts the title behind it instead of the name of the app.
             "type": 3,
+            "status_display_type": 2,
             "details": fit(&a.title),
-            "timestamps": {"start": a.start},
             "instance": false,
         });
-        if let Some(end) = a.end {
-            v["timestamps"]["end"] = json!(end);
+        // Discord counts in thousandths of a second.
+        for (name, at) in [("start", a.start), ("end", a.end)] {
+            if let Some(at) = at {
+                v["timestamps"][name] = json!(at * 1000);
+            }
         }
         if !a.channel.is_empty() {
             v["state"] = json!(fit(&a.channel));
         }
-        if !a.picture.is_empty() {
-            v["assets"] = json!({"large_image": a.picture, "large_text": fit(&a.title)});
+        // The channel's picture sits in the corner of the video's, or takes its place.
+        let (large, small) = if a.picture.is_empty() { (&a.face, &a.picture) } else { (&a.picture, &a.face) };
+        if !large.is_empty() {
+            v["assets"]["large_image"] = json!(large);
+        }
+        if !small.is_empty() {
+            v["assets"]["small_image"] = json!(small);
+            if !a.channel.is_empty() {
+                v["assets"]["small_text"] = json!(fit(&a.channel));
+            }
         }
         if !a.link.is_empty() {
-            v["buttons"] = json!([{"label": "Watch on YouTube", "url": a.link}]);
+            v["details_url"] = json!(a.link);
+            v["buttons"] = json!([{"label": "Watch on Invidious", "url": a.link}]);
+        }
+        if !a.channel_link.is_empty() && !a.channel.is_empty() {
+            v["state_url"] = json!(a.channel_link);
         }
         v
     });
@@ -306,7 +350,16 @@ fn run(rx: &Receiver<Option<Activity>>, id: &str, state: &Mutex<State>, places: 
         let Some(p) = &mut pipe else { continue };
         nonce += 1;
         sent = Some(Instant::now());
-        match tell(p, wanted.as_ref(), nonce) {
+        let told_all = tell(p, wanted.as_ref(), nonce).and_then(|taken| match &wanted {
+            // Not every client knows all of it; the title alone always works.
+            Some(a) if !taken => {
+                nonce += 1;
+                let plain = Activity { title: a.title.clone(), ..Default::default() };
+                tell(p, Some(&plain), nonce).map(|_| ())
+            }
+            _ => Ok(()),
+        });
+        match told_all {
             Ok(()) => told = true,
             // Discord was closed or restarted.
             Err(_) => {
@@ -321,23 +374,26 @@ fn run(rx: &Receiver<Option<Activity>>, id: &str, state: &Mutex<State>, places: 
     }
 }
 
-fn tell(p: &mut Pipe, a: Option<&Activity>, nonce: u64) -> std::io::Result<()> {
+/// False when Discord didn't like it.
+fn tell(p: &mut Pipe, a: Option<&Activity>, nonce: u64) -> std::io::Result<bool> {
     send(p, 1, &message(a, nonce))?;
     // Read answers up to ours, so they don't pile up.
     for _ in 0..20 {
         match receive(p) {
-            Ok((1, v)) if v["nonce"].as_str() == Some(nonce.to_string().as_str()) => return Ok(()),
+            Ok((1, v)) if v["nonce"].as_str() == Some(nonce.to_string().as_str()) => {
+                return Ok(v["evt"] != "ERROR")
+            }
             Ok((2, _)) => return Err(std::io::ErrorKind::ConnectionAborted.into()),
             Ok((3, v)) => send(p, 4, &v)?,
             Ok(_) => {}
             // Some clients don't answer; that is fine.
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                return Ok(())
+                return Ok(true)
             }
             Err(e) => return Err(e),
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(all(test, unix))]
@@ -351,10 +407,12 @@ mod tests {
         Activity {
             title: title.into(),
             channel: "Pine & Paper".into(),
-            start: 1000,
+            start: Some(1000),
             end: Some(1600),
             picture: "https://i.ytimg.com/vi/x/mqdefault.jpg".into(),
-            link: "https://www.youtube.com/watch?v=x".into(),
+            face: "https://yt3.ggpht.com/abc=s88".into(),
+            link: "https://redirect.invidious.io/watch?v=x".into(),
+            channel_link: "https://redirect.invidious.io/channel/y".into(),
         }
     }
 
@@ -403,9 +461,55 @@ mod tests {
         assert_eq!(got.len(), 2, "one note for the last video, one to take it off: {got:?}");
         assert_eq!(got[0]["details"], "Second");
         assert_eq!(got[0]["type"], 3);
-        assert_eq!(got[0]["timestamps"], json!({"start": 1000, "end": 1600}));
+        assert_eq!(got[0]["timestamps"], json!({"start": 1_000_000, "end": 1_600_000}));
+        assert_eq!(got[0]["state"], "Pine & Paper");
+        assert_eq!(got[0]["assets"]["small_image"], "https://yt3.ggpht.com/abc=s88");
+        assert_eq!(got[0]["buttons"][0]["url"], "https://redirect.invidious.io/watch?v=x");
         assert!(got[1].is_null());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A client that doesn't know the newer details still gets the title.
+    #[test]
+    fn what_a_client_refuses_is_left_out() {
+        let dir = folder("plain");
+        let l = UnixListener::bind(dir.join("discord-ipc-0")).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            receive(&mut c).unwrap();
+            send(&mut c, 1, &json!({"evt": "READY", "data": {"user": {"username": "sam"}}})).unwrap();
+            let (_, a) = receive(&mut c).unwrap();
+            send(&mut c, 1, &json!({"evt": "ERROR", "nonce": a["nonce"]})).unwrap();
+            let (_, b) = receive(&mut c).unwrap();
+            send(&mut c, 1, &json!({"evt": null, "nonce": b["nonce"]})).unwrap();
+            b["args"]["activity"].clone()
+        });
+        let (tx, rx) = channel();
+        let state = Arc::new(Mutex::new(State::Waiting));
+        let places = places_in(std::slice::from_ref(&dir));
+        let worker = std::thread::spawn(move || run(&rx, ID, &state, &places));
+        tx.send(Some(activity("First"))).unwrap();
+        let got = server.join().unwrap();
+        assert_eq!(got.as_object().unwrap().len(), 4, "only the title: {got}");
+        assert_eq!(got["details"], "First");
+        drop(tx);
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_what_is_switched_on_is_told_and_never_the_own_server() {
+        let plain = message(Some(&Activity { title: "T1".into(), ..Default::default() }), 1);
+        assert_eq!(plain["args"]["activity"].as_object().unwrap().len(), 4);
+        let faced = Activity { picture: String::new(), ..activity("T1") };
+        let m = message(Some(&faced), 1);
+        assert_eq!(m["args"]["activity"]["assets"], json!({"large_image": faced.face}));
+        assert_eq!(public_face("http://192.168.1.5:3000/ggpht/ab-c=s88"), "https://yt3.ggpht.com/ab-c=s88");
+        assert_eq!(public_face("https://yt3.ggpht.com/ab"), "https://yt3.ggpht.com/ab");
+        assert_eq!(public_face("http://192.168.1.5:3000/other/ab"), "");
+        let later = Activity { start: Some(1002), end: Some(1602), ..activity("T1") };
+        assert!(activity("T1").same(&later));
+        assert!(!activity("T1").same(&Activity { start: Some(1010), ..later }));
     }
 
     #[test]
@@ -429,5 +533,7 @@ mod tests {
         assert_eq!(fit("A").chars().count(), 2);
         assert_eq!(fit(&"x".repeat(500)).len(), 128);
         assert!(is_app_id(ID) && !is_app_id("12a") && !is_app_id(""));
+        assert!(is_app_id(app_id("")), "the one built in");
+        assert_eq!(app_id(ID), ID);
     }
 }

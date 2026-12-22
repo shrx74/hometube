@@ -14,7 +14,7 @@ use eframe::egui::{
 use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Route {
     Home,
     Shorts,
@@ -42,6 +42,14 @@ pub enum Act {
     /// Shrink to (or come back from) the small always-on-top player.
     PopOut,
     Go(Route),
+    /// Open that page or video in a tab of its own; the name shows until it has loaded.
+    InTab(Box<Act>, String),
+    NewTab,
+    ShowTab(u64),
+    CloseTab(u64),
+    RefreshTab(u64),
+    /// Pins it to the start of the row, or lets it go.
+    PinTab(u64),
     Play {
         video: Video,
         queue: Vec<Video>,
@@ -386,6 +394,88 @@ pub fn dropdown(button: &Response, width: f32, pal: &Pal, content: impl FnOnce(&
         });
 }
 
+/// Copies a link to a video for Invidious or YouTube, or where the file is if it has neither.
+fn share_items(ui: &mut Ui, id: &str, start: i64, pal: &Pal, acts: &mut Vec<Act>) -> bool {
+    let choices = match (crate::downloads::real_id(id), crate::downloads::local_path(id)) {
+        (Some(id), _) => crate::util::share_links(id, start)
+            .map(|(site, link)| (format!("Copy {site} link"), link))
+            .to_vec(),
+        (None, Some(p)) => vec![("Copy file path".into(), p.display().to_string())],
+        _ => Vec::new(),
+    };
+    let mut done = false;
+    for (label, what) in choices {
+        if menu_item(ui, Some(ICON_LINK.outlined()), &label, pal) {
+            acts.push(Act::Copy(what));
+            done = true;
+        }
+    }
+    done
+}
+
+/// The menu of a Share button. `at` is how far the video is, if a link can start there.
+pub fn share_menu(button: &Response, id: &str, at: Option<f64>, pal: &Pal, acts: &mut Vec<Act>) {
+    const W: f32 = 250.0;
+    let at = at.filter(|t| *t >= 1.0 && crate::downloads::real_id(id).is_some());
+    let key = button.id.with(("share-at", id));
+    egui::Popup::menu(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(menu_frame(pal))
+        .width(W)
+        .gap(4.0)
+        .show(|ui| {
+            ui.set_opacity(motion::appear(ui.ctx(), button.id.with("menu"), 0.14));
+            ui.set_width(W);
+            let mut on = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(false);
+            let start = at.filter(|_| on).unwrap_or(0.0) as i64;
+            if share_items(ui, id, start, pal, acts) {
+                ui.close();
+            }
+            let Some(t) = at else { return };
+            let (div, _) = ui.allocate_exact_size(vec2(W, 9.0), Sense::hover());
+            let line = (div.left() + 12.0)..=(div.right() - 12.0);
+            ui.painter().hline(line, div.center().y, Stroke::new(1.0, pal.line));
+            let (row, r) = ui.allocate_exact_size(vec2(W, 36.0), Sense::click());
+            let r = r.on_hover_cursor(CursorIcon::PointingHand);
+            let over = motion::hover(ui, r.id, r.hovered());
+            let back = pal.fill_hover.gamma_multiply(over);
+            ui.painter().rect_filled(row.shrink2(vec2(6.0, 0.0)), round(8.0), back);
+            text(
+                ui.painter(),
+                pos2(row.left() + 16.0, row.center().y - 10.0),
+                &format!("Start at {}", crate::util::clock(t)),
+                spec(regular(14.0), pal.text, W - 88.0, 1, 20.0),
+            );
+            let switch = Rect::from_center_size(pos2(row.right() - 36.0, row.center().y), vec2(40.0, 22.0));
+            if r.clicked() {
+                on = !on;
+                ui.ctx().data_mut(|d| d.insert_temp(key, on));
+            }
+            paint_switch(ui, switch, on, r.id.with("switch"), over, pal);
+        });
+}
+
+/// Makes something a link: a click goes there, and like in a browser the middle button, Ctrl or
+/// the right-click menu opens it in a new tab. `name` is for the tab, until its page has loaded.
+pub fn link(r: &Response, pal: &Pal, acts: &mut Vec<Act>, name: &str, act: impl FnOnce() -> Act) {
+    let mut chosen = false;
+    egui::Popup::context_menu(r)
+        .frame(menu_frame(pal))
+        .width(220.0)
+        .show(|ui| {
+            ui.set_width(220.0);
+            chosen = menu_item(ui, Some(ICON_TAB.outlined()), "Open in new tab", pal);
+        });
+    let ctrl = r.ctx.input(|i| i.modifiers.command);
+    if chosen || r.middle_clicked() || (r.clicked() && ctrl) {
+        acts.push(Act::InTab(Box::new(act()), name.into()));
+    } else if r.clicked() {
+        acts.push(act());
+    }
+}
+
+const SAVE_W: f32 = 340.0;
+
 /// Reusable "Save to…" popover anchored to `button`, with Watch later, custom playlists,
 /// and inline playlist creation.
 pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
@@ -413,16 +503,16 @@ pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
     egui::Popup::menu(button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(menu_frame(&pal))
-        .width(270.0)
+        .width(SAVE_W)
         .gap(4.0)
         .show(|ui| {
             let ctx = ui.ctx().clone();
             // Read first: asking egui for anything inside `data_mut` waits for itself forever.
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|d| d.insert_temp(pass_id, pass));
-            ui.set_width(270.0);
+            ui.set_width(SAVE_W);
 
-            let (hdr, _) = ui.allocate_exact_size(vec2(270.0, 28.0), Sense::hover());
+            let (hdr, _) = ui.allocate_exact_size(vec2(SAVE_W, 28.0), Sense::hover());
             text(
                 ui.painter(),
                 pos2(hdr.left() + 16.0, hdr.center().y - 9.0),
@@ -504,22 +594,35 @@ pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
                     });
             }
 
-            let (div, _) = ui.allocate_exact_size(vec2(270.0, 9.0), Sense::hover());
+            let (div, _) = ui.allocate_exact_size(vec2(SAVE_W, 9.0), Sense::hover());
             ui.painter().hline(
                 (div.left() + 12.0)..=(div.right() - 12.0),
                 div.center().y,
                 Stroke::new(1.0, pal.line),
             );
 
-            let label = if notes == 0 {
-                "Add a note".to_string()
-            } else {
-                format!("Add a note ({notes} so far)")
+            // Notes are written right here, one after the other.
+            let (nr, _) = ui.allocate_exact_size(vec2(SAVE_W, 32.0 + crate::notes::LINE + 8.0), Sense::hover());
+            let label = match notes {
+                0 => "Notes".to_string(),
+                n => format!("Notes · {n} saved"),
             };
-            if menu_item(ui, Some(ICON_STICKY_NOTE_2.outlined()), &label, &pal) {
-                cx.acts.push(Act::Note(v.clone()));
-                ui.close();
+            text(
+                ui.painter(),
+                nr.min + vec2(16.0, 6.0),
+                &label,
+                spec(medium(13.0), pal.sub, SAVE_W - 32.0, 1, 18.0),
+            );
+            let at = nr.min + vec2(12.0, 30.0);
+            if let Some((when, words)) = crate::notes::compose(ui, &v.id, "save", at, SAVE_W - 24.0, &pal) {
+                cx.store.add_note(v, when, &words);
             }
+            let (div, _) = ui.allocate_exact_size(vec2(SAVE_W, 9.0), Sense::hover());
+            ui.painter().hline(
+                (div.left() + 12.0)..=(div.right() - 12.0),
+                div.center().y,
+                Stroke::new(1.0, pal.line),
+            );
             let (mut creating, mut draft, mut focus): (bool, String, bool) = ctx
                 .data(|d| d.get_temp(inline_id))
                 .unwrap_or((false, String::new(), false));
@@ -535,7 +638,7 @@ pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut draft)
                             .hint_text("Playlist name")
-                            .desired_width(172.0),
+                            .desired_width(SAVE_W - 98.0),
                     );
                     if focus {
                         edit.request_focus();
@@ -857,6 +960,9 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
     let own = &crate::downloads::online(v);
     let file = crate::downloads::local_path(&v.id);
     dropdown(&r, 250.0, &pal, |ui| {
+        if menu_item(ui, Some(ICON_TAB.outlined()), "Open in new tab", &pal) {
+            cx.acts.push(Act::InTab(Box::new(play(v)), v.title.clone()));
+        }
         if menu_item(ui, Some(ICON_QUEUE_MUSIC.outlined()), "Add to queue", &pal) {
             cx.acts.push(Act::Enqueue(v.clone()));
         }
@@ -906,9 +1012,7 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
             cx.acts
                 .push(Act::Download(vec![v.clone()], String::new()));
         }
-        if menu_item(ui, Some(ICON_LINK.outlined()), "Copy link", &pal) {
-            cx.acts.push(Act::Copy(crate::downloads::address(&v.id)));
-        }
+        share_items(ui, &v.id, 0, &pal, cx.acts);
         let v = shown;
         let watched = cx.store.is_watched(&v.id);
         if menu_item(
@@ -986,8 +1090,8 @@ fn channel_name(ui: &Ui, cx: &mut Cx, pos: Pos2, v: &Video, size: f32, width: f3
     if v.verified {
         verified(ui, pos2(rect.right() + 11.0, rect.center().y), cx.pal.sub);
     }
-    if r.clicked() && !v.author_id.is_empty() {
-        cx.acts.push(Act::Go(Route::Channel(v.author_id.clone())));
+    if !v.author_id.is_empty() {
+        link(&r, &cx.pal, cx.acts, &v.author, || Act::Go(Route::Channel(v.author_id.clone())));
     }
     rect.width() + if v.verified { 20.0 } else { 0.0 }
 }
@@ -1023,8 +1127,9 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
         let at = Rect::from_min_size(pos2(x, top), Vec2::splat(36.0));
         let known = face_of(cx, v);
         face(ui, cx, at, &known, &v.author);
-        if !v.author_id.is_empty() && hit(ui, at, ("face", &v.id)).clicked() {
-            cx.acts.push(Act::Go(Route::Channel(v.author_id.clone())));
+        if !v.author_id.is_empty() {
+            let r = hit(ui, at, ("face", &v.id));
+            link(&r, &cx.pal, cx.acts, &v.author, || Act::Go(Route::Channel(v.author_id.clone())));
         }
         x += 44.0;
     }
@@ -1066,8 +1171,8 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
     let save_hit = save_btn
         .as_ref()
         .is_some_and(|b| b.clicked() || b.hovered());
-    if r.clicked() && !save_hit {
-        cx.acts.push(play(v));
+    if !save_hit {
+        link(&r, &cx.pal, cx.acts, &v.title, || play(v));
     }
 }
 
@@ -1230,9 +1335,8 @@ pub fn grid(ui: &mut Ui, cx: &mut Cx, items: &[Item], waiting: usize, with_face:
 }
 
 pub fn playlist_item(ui: &Ui, cx: &mut Cx, rect: Rect, p: &Playlist) {
-    if playlist_card(ui, cx, rect, &p.title, &p.thumb, p.count, &p.author).clicked() {
-        cx.acts.push(Act::Go(Route::Playlist(p.id.clone())));
-    }
+    let r = playlist_card(ui, cx, rect, &p.title, &p.thumb, p.count, &p.author);
+    link(&r, &cx.pal, cx.acts, &p.title, || Act::Go(Route::Playlist(p.id.clone())));
 }
 
 fn channel_tile(ui: &Ui, cx: &mut Cx, rect: Rect, c: &Channel) {
@@ -1250,9 +1354,7 @@ fn channel_tile(ui: &Ui, cx: &mut Cx, rect: Rect, c: &Channel) {
         medium(16.0),
         cx.pal.text,
     );
-    if r.clicked() {
-        cx.acts.push(Act::Go(Route::Channel(c.id.clone())));
-    }
+    link(&r, &cx.pal, cx.acts, &c.name, || Act::Go(Route::Channel(c.id.clone())));
 }
 
 /// Draws a growing list as a grid, asking for more near its end.
@@ -1349,21 +1451,33 @@ pub fn spinner(ui: &Ui, center: Pos2, radius: f32, color: Color32) {
     ui.ctx().request_repaint();
 }
 
+/// "Subscribe", and once that is done a menu for notifications and for leaving.
 pub fn subscribe_button(ui: &Ui, cx: &mut Cx, pos: Pos2, sub: Sub) -> f32 {
-    let on = cx.store.is_sub(&sub.id);
-    let (ic, label, tone) = if on {
-        (
-            Some(ICON_NOTIFICATIONS.outlined()),
-            "Subscribed",
-            Tone::Soft,
-        )
-    } else {
-        (None, "Subscribe", Tone::Strong)
-    };
-    let r = pill(ui, pos, ic, label, tone, &cx.pal);
-    if r.clicked() && !sub.id.is_empty() {
-        cx.acts.push(Act::Subscribe(sub));
+    let pal = cx.pal;
+    if !cx.store.is_sub(&sub.id) {
+        let r = pill(ui, pos, None, "Subscribe", Tone::Strong, &pal);
+        if r.clicked() && !sub.id.is_empty() {
+            cx.acts.push(Act::Subscribe(sub));
+        }
+        return r.rect.width();
     }
+    let quiet = cx.store.data.alerts.is_quiet(&sub.id);
+    let ic = if quiet { ICON_NOTIFICATIONS_OFF } else { ICON_NOTIFICATIONS };
+    let r = pill(ui, pos, Some(ic.outlined()), "Subscribed", Tone::Soft, &pal);
+    dropdown(&r, 260.0, &pal, |ui| {
+        let (ic, label) = if quiet {
+            (ICON_NOTIFICATIONS, "Turn on notifications")
+        } else {
+            (ICON_NOTIFICATIONS_OFF, "Turn off notifications")
+        };
+        if menu_item(ui, Some(ic.outlined()), label, &pal) {
+            cx.store.data.alerts.set_quiet(&sub.id, !quiet);
+            cx.store.save_alerts();
+        }
+        if menu_item(ui, Some(ICON_PERSON_REMOVE.outlined()), "Unsubscribe", &pal) {
+            cx.acts.push(Act::Subscribe(sub.clone()));
+        }
+    });
     r.rect.width()
 }
 

@@ -122,6 +122,97 @@ pub struct Watch {
     live: Live,
     /// Opened again by itself because the livestream broke off.
     rejoined: bool,
+    /// Paused because a video in another tab took over; goes on when its tab is looked at.
+    pub held: bool,
+    /// Its player went to another tab: where it was, and whether it goes on by itself.
+    asleep: Option<(f64, bool)>,
+    /// Waits for the person once it has loaded.
+    pub begin_paused: bool,
+    /// The answer about the video has been looked at, and what follows from it was done.
+    met: bool,
+    /// The answer was asked for before the video was opened, from the server alone.
+    guessed: bool,
+    /// The addresses being played: the picture (or everything) and the sound.
+    playing: Vec<String>,
+    /// New addresses on their way because the old ones were turned away, the place to go on
+    /// from, and when that last happened.
+    renewal: Option<(Fetch<Details>, f64)>,
+    renewed: Option<f64>,
+    /// Subtitles to fetch once the video itself has begun: (language, may use yt-dlp).
+    sub_later: Option<(String, bool)>,
+    /// The little pictures above the seek bar, also fetched after that.
+    previews_later: Option<String>,
+    /// When its addresses were asked for (seconds since 1970); they run out after some hours.
+    asked_at: i64,
+}
+
+/// How long after new addresses were asked for that may happen again, in seconds.
+const RENEW_AGAIN: f64 = 60.0;
+/// The next video is asked about this many seconds before the end.
+const LOOK_AHEAD: f64 = 40.0;
+
+/// The best of these streams up to `limit` lines high, else the smallest.
+fn fitting<'a>(all: impl Iterator<Item = &'a Quality>, limit: i64) -> Option<&'a Quality> {
+    let mut last = None;
+    for q in all {
+        if q.height <= limit {
+            return Some(q);
+        }
+        last = Some(q);
+    }
+    last
+}
+
+/// A stream's address is used again for this long. YouTube's last about six hours.
+const ADDRESS_GOOD_FOR: i64 = 4 * 3600;
+
+impl Watch {
+    /// Pauses for another tab. Something the person paused stays theirs to start again.
+    pub fn hold(&mut self, player: Option<&Player>) {
+        if self.held || self.asleep.is_some() || self.problem.is_some() {
+            return;
+        }
+        let Some(e) = player.filter(|_| self.started) else {
+            // Not begun yet: that then waits until its tab is looked at.
+            self.held = true;
+            return;
+        };
+        let s = e.status();
+        if s.ended || !s.paused {
+            e.set_paused(true);
+            self.held = true;
+        }
+    }
+
+    /// Remembers its place, so its player can go to another tab.
+    pub fn doze(&mut self, s: &Status) {
+        if self.started && self.asleep.is_none() && self.problem.is_none() {
+            let at = if s.ended {
+                0.0
+            } else if s.loaded {
+                s.pos
+            } else {
+                self.start
+            };
+            self.asleep = Some((at, std::mem::take(&mut self.held) && !s.ended));
+        }
+    }
+
+    /// Where it is, or where it will go on.
+    pub fn place(&self, player: Option<&Player>) -> f64 {
+        if let Some((at, _)) = self.asleep {
+            return at;
+        }
+        match player.map(|p| p.status()) {
+            Some(s) if self.started && s.ended => 0.0,
+            Some(s) if self.started && s.loaded => s.pos,
+            _ => self.start,
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        self.problem.is_some()
+    }
 }
 
 pub struct Screen {
@@ -131,12 +222,22 @@ pub struct Screen {
     pub menu: Option<Menu>,
     pub drag: Option<f64>,
     flash: Option<(MaterialIcon, f64)>,
-    /// Seconds jumped so far, shown under the arrow; quick presses add up.
-    jumped: f64,
     pub looping: bool,
     sponsor_muted: bool,
     /// The subtitles' bottom margin last given to the player (raised above the controls).
     sub_margin: i32,
+}
+
+impl Screen {
+    /// Lets go of the picture when its player goes to another tab.
+    pub fn blank(&mut self) {
+        self.tex = None;
+        self.gl_tex = None;
+        self.menu = None;
+        self.drag = None;
+        self.sponsor_muted = false;
+        self.sub_margin = 22;
+    }
 }
 
 impl Default for Screen {
@@ -148,13 +249,26 @@ impl Default for Screen {
             menu: None,
             drag: None,
             flash: None,
-            jumped: 0.0,
             looping: false,
             sponsor_muted: false,
             sub_margin: 22,
         }
     }
 }
+
+/// Space is held down.
+#[derive(Clone, Copy)]
+pub struct Held {
+    since: f64,
+    /// Long enough for the video to go faster.
+    fast: bool,
+    /// It was paused before, and will be again.
+    paused: bool,
+}
+
+/// Seconds until a press counts as holding.
+const HOLD: f64 = 0.35;
+const FAST: f32 = 2.0;
 
 const WHITE: Color32 = Color32::WHITE;
 
@@ -261,7 +375,13 @@ impl App {
         title: String,
         start: Option<f64>,
     ) {
-        self.preview.stop();
+        if !self.behind {
+            self.preview.stop();
+        }
+        self.hold_others();
+        if self.store.data.alerts.open(&video.id) {
+            self.store.save_alerts();
+        }
         if let Some(e) = &self.engine {
             e.stop();
         }
@@ -276,11 +396,7 @@ impl App {
                 e.set_mute_only(self.store.data.settings.muted);
             }
         }
-        let (api, id, via) = (
-            self.api.clone(),
-            video.id.clone(),
-            self.store.data.settings.through_server,
-        );
+        let id = video.id.clone();
         // A file on this computer plays by itself, with what was written down when it was saved.
         let files = self.downloads.library.items();
         let local_path = downloads::local_path(&video.id).map(|p| p.to_path_buf());
@@ -318,6 +434,7 @@ impl App {
         };
         let queue_at = queue.iter().position(|v| v.id == id).unwrap_or(0);
         let start = start.unwrap_or_else(|| self.store.resume_at(&video));
+        let mut guessed = false;
         let (details, is_local) = if local {
             if !local_allowed {
                 (
@@ -340,97 +457,11 @@ impl App {
                     true,
                 )
             }
-        } else if let Some(d) = self
-            .preview
-            .take_cached_details(&id)
-            .filter(|d| !d.qualities.is_empty() || d.hls.is_some() || d.dash.is_some())
-        {
-            (Load::Ready(d), false)
+        } else if let Some(d) = self.ahead.take(&id) {
+            guessed = true;
+            (d, false)
         } else {
-            let dl = self.downloads.clone();
-            let strict_server_only = self.store.data.settings.strict_server_only;
-            let allow_ytdlp = self.downloads.allowed && !strict_server_only;
-            let on_air = video.live;
-            (
-                Load::start(ctx, move || {
-                    // The server has no addresses for livestreams, so both are asked at once.
-                    let early = (on_air && allow_ytdlp).then(|| {
-                        let (dl, id) = (dl.clone(), id.clone());
-                        std::thread::spawn(move || dl.fetch_ytdlp_details(&id))
-                    });
-                    let ask = |early: Option<std::thread::JoinHandle<_>>| {
-                        early
-                            .and_then(|t| t.join().ok())
-                            .unwrap_or_else(|| dl.fetch_ytdlp_details(&id))
-                    };
-                    match api.details(&id, via) {
-                        Ok(mut d) => {
-                            let empty =
-                                d.qualities.is_empty() && d.hls.is_none() && d.dash.is_none();
-                            if (d.video.live || empty) && !d.video.upcoming {
-                                if allow_ytdlp {
-                                    match ask(early) {
-                                        Ok(yt) => {
-                                            if yt.hls.is_some() {
-                                                d.hls = yt.hls;
-                                            }
-                                            if !yt.qualities.is_empty() {
-                                                d.qualities = yt.qualities;
-                                            }
-                                            if yt.audio.is_some() {
-                                                d.audio = yt.audio;
-                                            }
-                                            if !yt.audio_tracks.is_empty() {
-                                                d.audio_tracks = yt.audio_tracks;
-                                            }
-                                            if yt.video.live {
-                                                d.video.live = true;
-                                            }
-                                            if d.hls.is_some()
-                                                || !d.qualities.is_empty()
-                                                || d.dash.is_some()
-                                            {
-                                                d.problem = None;
-                                            }
-                                        }
-                                        Err(e) => {
-                                            if d.video.live {
-                                                d.problem =
-                                                    Some(format!("Couldn't open this livestream: {e}"));
-                                            }
-                                        }
-                                    }
-                                } else if strict_server_only && empty {
-                                    d.problem = Some(
-                                        "This stream isn't available from your server, and direct YouTube fallback is turned off in Privacy settings."
-                                            .into(),
-                                    );
-                                }
-                            }
-                            Ok(d)
-                        }
-                        Err(server_err) => {
-                            if allow_ytdlp {
-                                match ask(early) {
-                                    Ok(yt) => Ok(yt),
-                                    Err(yt_err) => {
-                                        if server_err.contains("no answer") {
-                                            Err(format!(
-                                                "Couldn't load this video from your server or yt-dlp: {yt_err}"
-                                            ))
-                                        } else {
-                                            Err(server_err)
-                                        }
-                                    }
-                                }
-                            } else {
-                                Err(server_err)
-                            }
-                        }
-                    }
-                }),
-                false,
-            )
+            (self.look_up(ctx, &id, video.live), false)
         };
         self.watch = Some(Watch {
             details,
@@ -441,12 +472,137 @@ impl App {
             queue_at,
             start,
             segments,
+            asked_at: now(),
+            guessed,
             ..Default::default()
         });
     }
 
+    /// Asks the server about a video, and yt-dlp if the server has no stream and that is allowed.
+    fn look_up(&self, ctx: &egui::Context, id: &str, on_air: bool) -> Load<Details> {
+        let (api, id, via) = (
+            self.api.clone(),
+            id.to_string(),
+            self.store.data.settings.through_server,
+        );
+        let dl = self.downloads.clone();
+        let strict_server_only = self.store.data.settings.strict_server_only;
+        let allow_ytdlp = self.downloads.allowed && !strict_server_only;
+        Load::start(ctx, move || {
+                // The server has no addresses for livestreams, so both are asked at once.
+                let early = (on_air && allow_ytdlp).then(|| {
+                    let (dl, id) = (dl.clone(), id.clone());
+                    std::thread::spawn(move || dl.fetch_ytdlp_details(&id))
+                });
+                let ask = |early: Option<std::thread::JoinHandle<_>>| {
+                    early
+                        .and_then(|t| t.join().ok())
+                        .unwrap_or_else(|| dl.fetch_ytdlp_details(&id))
+                };
+                match api.details(&id, via) {
+                    Ok(mut d) => {
+                        let empty =
+                            d.qualities.is_empty() && d.hls.is_none() && d.dash.is_none();
+                        if (d.video.live || empty) && !d.video.upcoming {
+                            if allow_ytdlp {
+                                match ask(early) {
+                                    Ok(yt) => {
+                                        if yt.hls.is_some() {
+                                            d.hls = yt.hls;
+                                        }
+                                        if !yt.qualities.is_empty() {
+                                            d.qualities = yt.qualities;
+                                        }
+                                        if yt.audio.is_some() {
+                                            d.audio = yt.audio;
+                                        }
+                                        if !yt.audio_tracks.is_empty() {
+                                            d.audio_tracks = yt.audio_tracks;
+                                        }
+                                        if yt.video.live {
+                                            d.video.live = true;
+                                        }
+                                        if d.hls.is_some()
+                                            || !d.qualities.is_empty()
+                                            || d.dash.is_some()
+                                        {
+                                            d.problem = None;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        if d.video.live {
+                                            d.problem =
+                                                Some(format!("Couldn't open this livestream: {e}"));
+                                        }
+                                    }
+                                }
+                            } else if strict_server_only && empty {
+                                d.problem = Some(
+                                    "This stream isn't available from your server, and direct YouTube fallback is turned off in Privacy settings."
+                                        .into(),
+                                );
+                            }
+                        }
+                        Ok(d)
+                    }
+                    Err(server_err) => {
+                        if allow_ytdlp {
+                            match ask(early) {
+                                Ok(yt) => Ok(yt),
+                                Err(yt_err) => {
+                                    if server_err.contains("no answer") {
+                                        Err(format!(
+                                            "Couldn't load this video from your server or yt-dlp: {yt_err}"
+                                        ))
+                                    } else {
+                                        Err(server_err)
+                                    }
+                                }
+                            }
+                        } else {
+                            Err(server_err)
+                        }
+                    }
+                }
+            })
+    }
+
+    /// Goes on with this tab's video now that the tab is looked at again.
+    pub fn pick_up_video(&mut self, ctx: &egui::Context) {
+        if self.watch.as_ref().is_none_or(Watch::failed) {
+            return;
+        }
+        self.hold_others();
+        let Some(w) = &mut self.watch else { return };
+        let held = std::mem::take(&mut w.held);
+        if held {
+            // The countdown to the next video starts over.
+            w.ended_at = None;
+        }
+        let Some((at, go_on)) = w.asleep.take() else {
+            let s = self.status();
+            if let Some(e) = self.engine.as_ref().filter(|_| held && !s.ended) {
+                e.set_paused(false);
+            }
+            return;
+        };
+        if now() - w.asked_at > ADDRESS_GOOD_FOR && !w.is_local {
+            if let Some(w) = self.watch.take() {
+                self.open_video(ctx, w.video, w.queue, w.queue_title, Some(at));
+            }
+            return;
+        }
+        w.tried.clear();
+        self.start_stream(ctx, at);
+        if let Some(e) = self.engine.as_ref().filter(|_| !go_on) {
+            e.set_paused(true);
+        }
+    }
+
     pub fn close_video(&mut self) {
-        self.preview.stop();
+        if !self.behind {
+            self.preview.stop();
+        }
         if let Some(e) = &self.engine {
             e.stop();
             e.set_sub_margin(22);
@@ -471,24 +627,35 @@ impl App {
         }
     }
 
+    /// Gives a player everything that is chosen in Settings.
+    fn tune(&self, p: &Player) {
+        let s = &self.store.data.settings;
+        p.set_volume_max(if s.volume_boost { 200 } else { 100 });
+        p.set_volume(s.volume, s.muted);
+        p.set_speed(self.speed_now());
+        p.set_normalize(s.normalize_audio);
+        p.set_subtitle_style(s.caption_size, s.caption_bg, &s.sub_style);
+        p.set_sub_margin(22);
+        p.set_proxy(s.proxy.trim());
+    }
+
     fn ensure_engine(&mut self, ctx: &egui::Context) -> bool {
         if self.engine.is_none() {
+            if let Some(p) = self.free_player() {
+                self.tune(&p);
+                p.set_shown(!self.behind);
+                self.screen.blank();
+                self.engine = Some(p);
+                return true;
+            }
             let fonts = self.sub_cache_dir().with_file_name("fonts");
             // Without it, subtitles still show, in a font the computer has.
             let _ = crate::theme::share_fonts(&fonts);
             match Player::new(ctx, self.opts.silent, self.gl_init.as_ref(), &fonts) {
                 Ok(p) => {
-                    let s = &self.store.data.settings;
-                    p.set_volume_max(if s.volume_boost { 200 } else { 100 });
-                    p.set_volume(s.volume, s.muted);
-                    p.set_speed(s.speed);
-                    p.set_normalize(s.normalize_audio);
-                    p.set_subtitle_style(s.caption_size, s.caption_bg, &s.sub_style);
-                    p.set_sub_margin(22);
+                    self.tune(&p);
+                    p.set_shown(!self.behind);
                     self.screen.sub_margin = 22;
-                    if !s.proxy.trim().is_empty() {
-                        p.set_proxy(&s.proxy);
-                    }
                     self.engine = Some(p);
                 }
                 Err(e) => {
@@ -504,6 +671,7 @@ impl App {
 
     /// Starts the best stream that hasn't failed yet, from `at` seconds.
     fn start_stream(&mut self, ctx: &egui::Context, at: f64) {
+        self.hold_others();
         if !self.ensure_engine(ctx) {
             return;
         }
@@ -515,7 +683,7 @@ impl App {
         let limit = self.store.data.settings.quality;
         let strict_server_only = self.store.data.settings.strict_server_only;
         let allow_ytdlp = self.downloads.allowed && !strict_server_only;
-        let speed = self.store.data.settings.speed;
+        let speed = self.speed_now();
         let sub_cache = self.sub_cache_dir();
         let mut sub_request: Option<(String, bool)> = None;
         {
@@ -524,11 +692,13 @@ impl App {
             };
             let Some(d) = w.details.ready() else { return };
             w.started = true;
+            w.start = at;
             w.ended_at = None;
             engine.set_loop(self.screen.looping && !d.video.live);
             engine.set_live(d.video.live);
             engine.set_speed(if d.video.live { 1.0 } else { speed });
             w.live = Live::default();
+            w.playing.clear();
             let start_at = if d.video.live { 0.0 } else { at };
 
             if !w.is_local && w.audio_track.is_none() && !d.audio_tracks.is_empty() {
@@ -553,6 +723,7 @@ impl App {
                     if let Some(aurl) = chosen_audio.clone().filter(|u| !w.tried.contains(u)) {
                         w.tried.push(aurl.clone());
                         engine.load(&aurl, None, start_at, true);
+                        w.playing = vec![aurl];
                         loaded_stream = true;
                     }
                 }
@@ -563,20 +734,14 @@ impl App {
                         .filter(|q| !w.tried.contains(&q.url))
                         .cloned()
                         .or_else(|| {
-                            let ok: Vec<&Quality> = d
-                                .qualities
-                                .iter()
-                                .filter(|q| !w.tried.contains(&q.url))
-                                .collect();
-                            ok.iter()
-                                .find(|q| q.height <= limit)
-                                .or(ok.last())
-                                .map(|q| (*q).clone())
+                            let left = d.qualities.iter().filter(|q| !w.tried.contains(&q.url));
+                            fitting(left, limit).cloned()
                         });
                     if let Some(q) = wanted {
                         w.tried.push(q.url.clone());
                         let audio = if q.has_audio { None } else { chosen_audio };
                         engine.load(&q.url, audio.as_deref(), start_at, audio_only);
+                        w.playing = std::iter::once(q.url.clone()).chain(audio).collect();
                         w.current = Some(q);
                         loaded_stream = true;
                     } else if let Some(url) = d.hls.clone().filter(|u| !w.tried.contains(u)) {
@@ -614,6 +779,10 @@ impl App {
                 return;
             }
 
+            if w.begin_paused {
+                engine.set_paused(true);
+            }
+
             if w.is_local {
                 if captions_on && !d.captions.is_empty() {
                     let i = w
@@ -647,8 +816,99 @@ impl App {
             }
         }
         if let Some((lang, allow_ytdlp)) = sub_request {
-            self.request_subtitles_with(ctx, &lang, allow_ytdlp);
+            // Those already here cost nothing. Others wait, so the video has the line to itself.
+            let id = self.watch.as_ref().map(|w| w.video.id.clone()).unwrap_or_default();
+            if crate::subtitles::cached_path(&sub_cache, &id, &lang).is_some() {
+                self.request_subtitles_with(ctx, &lang, allow_ytdlp);
+            } else if let Some(w) = &mut self.watch {
+                w.sub_later = Some((lang, allow_ytdlp));
+            }
         }
+    }
+
+    /// What will be useful in a moment is fetched now: the video under the pointer, and the one
+    /// that plays after this.
+    pub fn look_ahead(&mut self, ctx: &egui::Context) {
+        self.ahead.poll();
+        let (via, hover) = {
+            let s = &self.store.data.settings;
+            (s.through_server, s.hover_previews)
+        };
+        let v = self
+            .preview
+            .pointed_at()
+            .filter(|_| !self.scroller.moving() && !self.swipe.active() && self.dialog.is_none())
+            .map(|v| v.id.clone());
+        let pressed = ctx.input(|i| i.pointer.primary_down());
+        if self.ahead.over(ctx, v.as_deref(), pressed) {
+            if let Some(id) = v {
+                self.ahead.ask(ctx, &self.api, &id, via);
+                if pressed || hover {
+                    self.open_early(&id);
+                }
+            }
+        }
+        let s = self.status();
+        let ending = s.loaded && !s.paused && s.dur > 0.0 && s.dur - s.pos < LOOK_AHEAD;
+        let plays_on = self.store.data.settings.autoplay
+            || self.watch.as_ref().is_some_and(|w| !w.queue.is_empty());
+        if ending && plays_on && self.watch.as_ref().is_some_and(|w| !w.video.live) {
+            if let Some(next) = self.up_next() {
+                self.ahead.ask(ctx, &self.api, &next.id, via);
+                if s.dur - s.pos < 8.0 {
+                    self.open_early(&next.id);
+                }
+            }
+        }
+    }
+
+    /// Fetches the beginning of the streams that would be played if this video were opened.
+    fn open_early(&self, id: &str) {
+        let s = &self.store.data.settings;
+        let Some(d) = self.ahead.known(id).filter(|d| !d.video.live) else { return };
+        let sound = select_audio_track(&d.audio_tracks, &s.audio_lang)
+            .and_then(|i| d.audio_tracks.get(i))
+            .map(|t| &t.url)
+            .or(d.audio.as_ref());
+        let picture = fitting(d.qualities.iter(), s.quality).filter(|_| !s.audio_only);
+        let whole = picture.is_some_and(|q| q.has_audio);
+        for url in picture.map(|q| &q.url).into_iter().chain(sound.filter(|_| !whole)) {
+            crate::stream::early(url, s.proxy.trim());
+        }
+    }
+
+    /// Asks for new addresses because these don't work (any more), to go on at `at`.
+    fn renew(&mut self, ctx: &egui::Context, at: f64) {
+        let via = self.store.data.settings.through_server;
+        let now = self.clock();
+        let Some(w) = &mut self.watch else { return };
+        self.ahead.forget(&w.video.id);
+        let (api, id) = (self.api.clone(), w.video.id.clone());
+        w.renewed = Some(now);
+        w.renewal = Some((Fetch::run(ctx, move || api.details_anew(&id, via)), at));
+    }
+
+    /// Puts new addresses in place of the old ones, once they are here.
+    fn take_renewal(&mut self, ctx: &egui::Context) {
+        let Some(w) = &mut self.watch else { return };
+        let Some((got, at)) = w.renewal.as_ref().and_then(|(f, at)| Some((f.take()?, *at))) else {
+            return;
+        };
+        w.renewal = None;
+        if let (Ok(new), Load::Ready(d)) = (got, &mut w.details) {
+            if !new.qualities.is_empty() {
+                let label = w.current.take().map(|q| q.label);
+                w.current = new.qualities.iter().find(|q| Some(&q.label) == label.as_ref()).cloned();
+                if new.audio_tracks.len() != d.audio_tracks.len() {
+                    w.audio_track = None;
+                }
+                (d.qualities, d.audio, d.audio_tracks) = (new.qualities, new.audio, new.audio_tracks);
+                d.dash = new.dash;
+                w.tried.clear();
+                w.asked_at = now();
+            }
+        }
+        self.start_stream(ctx, at);
     }
 
     /// Opens the transcript beside the video (reading the subtitles already here, or fetching
@@ -1190,6 +1450,9 @@ impl App {
 
     pub fn toggle_pause(&mut self) {
         let s = self.status();
+        if s.paused || s.ended {
+            self.hold_others();
+        }
         let Some(e) = &self.engine else { return };
         if s.ended && self.watch.as_ref().is_some_and(|w| w.video.live) {
             if let Some(w) = &mut self.watch {
@@ -1225,17 +1488,7 @@ impl App {
         if self.engine.is_some() && s.dur > 0.0 {
             let to = s.pos + by;
             self.seek_to(if is_live { to } else { to.clamp(0.0, (s.dur - 0.2).max(0.0)) });
-            let going = self.screen.flash.is_some_and(|(_, at)| self.clock() - at < 0.8)
-                && self.screen.jumped * by > 0.0;
-            self.screen.jumped = if going { self.screen.jumped + by } else { by };
-            self.screen.flash = Some((
-                if by > 0.0 {
-                    ICON_FAST_FORWARD
-                } else {
-                    ICON_FAST_REWIND
-                },
-                self.clock(),
-            ));
+            // With the pointer on the video, the bar comes up and shows where it went.
             self.screen.moved = self.clock();
         }
     }
@@ -1272,8 +1525,14 @@ impl App {
         let s = &mut self.store.data.settings;
         s.volume = volume.clamp(0.0, s.max_volume());
         s.muted = muted;
+        let (volume, muted) = (s.volume, s.muted);
         if let Some(e) = &self.engine {
-            e.set_volume(s.volume, s.muted || self.screen.sponsor_muted);
+            e.set_volume(volume, muted || self.screen.sponsor_muted);
+        }
+        for t in &self.tabs {
+            if let Some(e) = &t.engine {
+                e.set_volume(volume, muted || t.screen.sponsor_muted);
+            }
         }
         self.store.touch();
     }
@@ -1282,10 +1541,76 @@ impl App {
         let clamped = ((speed.clamp(0.25, 4.0)) * 20.0).round() / 20.0;
         self.store.data.settings.speed = clamped;
         self.store.touch();
+        self.usual_speed();
+    }
+
+    /// How fast the video goes right now.
+    fn speed_now(&self) -> f32 {
+        let usual = self.store.data.settings.speed.max(0.1);
+        if self.held.is_some_and(|h| h.fast) { usual.max(FAST) } else { usual }
+    }
+
+    /// Space goes down: let go soon, it is play or pause; held, the video goes faster meanwhile.
+    pub fn hold_down(&mut self) {
+        if self.held.is_none() {
+            self.held = Some(Held { since: self.clock(), fast: false, paused: false });
+        }
+    }
+
+    pub fn tend_hold(&mut self, ctx: &egui::Context, elsewhere: bool) {
+        let Some(h) = self.held else { return };
+        let (down, here) = ctx.input(|i| (i.key_down(egui::Key::Space), i.focused));
+        let gone = elsewhere || !here || self.watch.is_none();
+        if gone || !down {
+            self.held = None;
+            if h.fast {
+                self.usual_speed();
+                if let Some(e) = self.engine.as_ref().filter(|_| h.paused) {
+                    e.set_paused(true);
+                }
+            } else if !gone {
+                self.toggle_pause();
+            }
+            return;
+        }
+        if h.fast {
+            return;
+        }
+        let left = HOLD - (self.clock() - h.since);
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            return;
+        }
+        let s = self.status();
+        // There is nothing to hurry to in a livestream.
+        let live = self.watch.as_ref().is_some_and(|w| w.video.live);
+        if live || !s.loaded || s.ended {
+            return;
+        }
+        if s.paused {
+            self.hold_others();
+        }
+        self.held = Some(Held { fast: true, paused: s.paused, ..h });
+        if let Some(e) = &self.engine {
+            e.set_speed(self.speed_now());
+            e.set_paused(false);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Gives every player the chosen speed.
+    fn usual_speed(&self) {
+        let clamped = self.store.data.settings.speed;
         // For a livestream, `tend_live` decides when it counts.
         let live = self.watch.as_ref().is_some_and(|w| w.video.live);
         if let Some(e) = self.engine.as_ref().filter(|_| !live) {
             e.set_speed(clamped);
+        }
+        for t in &self.tabs {
+            let live = t.watch.as_ref().is_some_and(|w| w.video.live);
+            if let Some(e) = t.engine.as_ref().filter(|_| !live) {
+                e.set_speed(clamped);
+            }
         }
     }
 
@@ -1374,8 +1699,23 @@ impl App {
         let mut begin = None;
         let mut apply_sub: Option<(std::path::PathBuf, String)> = None;
         let mut sub_err: Option<String> = None;
+        // An answer from the server alone that is no use: ask the long way round.
         if let Some(w) = &mut self.watch {
-            if w.details.poll() {
+            if w.guessed && w.details.poll() && w.details.ready().is_none_or(|d| d.qualities.is_empty()) {
+                let (id, on_air) = (w.video.id.clone(), w.video.live);
+                w.guessed = false;
+                let again = self.look_up(ctx, &id, on_air);
+                if let Some(w) = &mut self.watch {
+                    w.details = again;
+                }
+            }
+        }
+        self.take_renewal(ctx);
+        if let Some(w) = &mut self.watch {
+            w.details.poll();
+            // Also when the answer was there from the start.
+            if !w.met && !matches!(w.details, Load::Idle | Load::Busy(_)) {
+                w.met = true;
                 match &w.details {
                     Load::Ready(d) => {
                         let old = std::mem::take(&mut w.video);
@@ -1403,10 +1743,7 @@ impl App {
                                 *q = w.video.clone();
                             }
                         }
-                        if let Some(url) = d.storyboard.clone() {
-                            let api = self.api.clone();
-                            w.previews = Load::start(ctx, move || api.previews(&url));
-                        }
+                        w.previews_later = d.storyboard.clone();
                         self.store.saw(&w.video, w.start);
                         if w.video.live && w.chat.is_none() {
                             w.chat = Some(LiveChat::new(&w.video.id));
@@ -1464,6 +1801,19 @@ impl App {
         let s = self.status();
         self.tend_live(ctx, &s, now);
         let s = self.status();
+        // The video comes first. What only goes with it waits until it plays, or can't.
+        let mut subs = None;
+        if let Some(w) = self.watch.as_mut().filter(|w| s.loaded || w.problem.is_some()) {
+            w.begin_paused = false;
+            if let Some(url) = w.previews_later.take() {
+                let api = self.api.clone();
+                w.previews = Load::start(ctx, move || api.previews(&url));
+            }
+            subs = w.sub_later.take();
+        }
+        if let Some((lang, allow_ytdlp)) = subs {
+            self.request_subtitles_with(ctx, &lang, allow_ytdlp);
+        }
         let short = self.route() == Route::Shorts;
         if let Some((path, label)) = apply_sub {
             if s.loaded {
@@ -1489,9 +1839,29 @@ impl App {
         }
         let mut retry = false;
         let mut next = false;
+        let mut renew = false;
         if let Some(w) = &mut self.watch {
-            if w.started && s.error.is_some() && w.problem.is_none() {
-                if w.tried.len() < 4 || w.is_local {
+            // A stream that broke off looks as if the video had ended.
+            let cut = s.ended
+                && !w.video.live
+                && s.dur - s.pos > 3.0
+                && w.playing.iter().any(|u| crate::stream::lost(u));
+            let may = !w.is_local
+                && !w.video.live
+                && w.details.ready().is_some_and(|d| !d.qualities.is_empty())
+                && w.renewed.is_none_or(|t| now - t > RENEW_AGAIN);
+            if w.renewal.is_some() {
+            } else if cut && w.started && w.problem.is_none() {
+                if may {
+                    renew = true;
+                } else {
+                    w.problem = Some("The connection to this video was lost. Try again in a moment.".into());
+                }
+            } else if w.started && s.error.is_some() && w.problem.is_none() {
+                let refused = w.playing.iter().any(|u| crate::stream::refused(u));
+                if may && (refused || w.tried.len() >= 4) {
+                    renew = true;
+                } else if w.tried.len() < 4 || w.is_local {
                     retry = true;
                 } else {
                     w.problem = Some(if w.video.live {
@@ -1505,7 +1875,7 @@ impl App {
                 let pos = if s.ended { 0.0 } else { s.pos };
                 self.store.set_pos(&w.video.id, pos);
             }
-            if s.ended && !w.stay && !self.screen.looping {
+            if s.ended && !w.stay && !self.screen.looping && !cut {
                 let began = *w.ended_at.get_or_insert(now);
                 if self.store.data.settings.autoplay || !w.queue.is_empty() {
                     ctx.request_repaint();
@@ -1515,7 +1885,8 @@ impl App {
                 w.ended_at = None;
             }
         }
-        match self.sleep {
+        // The timer is for the video that is playing, whichever tab it is in.
+        match self.sleep.filter(|_| self.on_stage()) {
             Some(Sleep::At(at)) if now >= at => {
                 self.sleep = None;
                 if s.loaded && !s.paused && !s.ended {
@@ -1536,8 +1907,15 @@ impl App {
             }
             _ => {}
         }
-        if retry {
-            self.start_stream(ctx, s.pos);
+        if renew || retry {
+            // One that never began has no place yet, except where it was meant to begin.
+            let from = self.watch.as_ref().map_or(0.0, |w| w.start);
+            let at = if s.loaded { s.pos } else { from };
+            if renew {
+                self.renew(ctx, at);
+            } else {
+                self.start_stream(ctx, at);
+            }
         }
         self.skip_segments(ctx, &s, now);
         if next {
@@ -1554,6 +1932,7 @@ impl App {
             .watch
             .as_ref()
             .is_some_and(|w| self.store.is_sponsor_allowed(&w.video.author_id));
+        let speed = self.speed_now() as f64;
         let st = &self.store.data.settings;
         let user_muted = st.muted;
         let Some(w) = &mut self.watch else { return };
@@ -1611,7 +1990,7 @@ impl App {
                 .filter(|&i| wanted(i) && all[i].from > s.pos)
                 .map(|i| all[i].from - s.pos)
                 .reduce(f64::min);
-            if let Some(d) = next.map(|d| d / st.speed.max(0.1) as f64) {
+            if let Some(d) = next.map(|d| d / speed) {
                 if d < 1.0 {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(d));
                 }
@@ -1786,21 +2165,9 @@ impl App {
             spinner(ui, rect.center(), 26.0, WHITE);
         }
         if let Some((ic, at)) = self.screen.flash {
-            let jump = ic.codepoint == ICON_FAST_FORWARD.codepoint
-                || ic.codepoint == ICON_FAST_REWIND.codepoint;
-            let t = ((now - at) / if jump { 0.8 } else { 0.5 }) as f32;
+            let t = ((now - at) / 0.5) as f32;
             if t < 1.0 {
                 let a = 1.0 - t;
-                if jump {
-                    let words = format!("{:+.0} s", self.screen.jumped);
-                    ui.painter().text(
-                        rect.center() + vec2(0.0, 60.0),
-                        Align2::CENTER_CENTER,
-                        words,
-                        medium(16.0),
-                        Color32::from_white_alpha((255.0 * a) as u8),
-                    );
-                }
                 let r = 30.0 + 14.0 * t;
                 ui.painter().circle_filled(
                     rect.center(),
@@ -1818,6 +2185,14 @@ impl App {
             } else {
                 self.screen.flash = None;
             }
+        }
+        if self.held.is_some_and(|h| h.fast) && mode != Mode::Mini {
+            // Small and out of the way, for as long as the key is down.
+            let note = Rect::from_center_size(rect.center_top() + vec2(0.0, 32.0), vec2(62.0, 28.0));
+            ui.painter().rect_filled(note, round(14.0), Color32::from_black_alpha(150));
+            let mid = note.center();
+            ui.painter().text(mid - vec2(9.0, 0.0), Align2::CENTER_CENTER, "2x", medium(13.0), WHITE);
+            icon(ui.painter(), mid + vec2(12.0, 0.0), ICON_FAST_FORWARD, 17.0, WHITE);
         }
         if w.ended_at.is_some() && !w.stay && mode != Mode::Short {
             self.up_next_card(ui, rect, now, mode);
@@ -3149,8 +3524,10 @@ impl App {
         let nw = g.size().x + if v.verified { 20.0 } else { 0.0 };
         let block = nw.max(sg.size().x);
         let who = Rect::from_min_size(area.min, vec2(52.0 + block, 40.0));
-        if hit(ui, who, "owner").clicked() && !v.author_id.is_empty() {
-            cx.acts.push(Act::Go(Route::Channel(v.author_id.clone())));
+        if !v.author_id.is_empty() {
+            link(&hit(ui, who, "owner"), &pal, cx.acts, &v.author, || {
+                Act::Go(Route::Channel(v.author_id.clone()))
+            });
         }
         if v.verified {
             verified(ui, pos2(nx + g.size().x + 11.0, area.top() + 11.0), pal.sub);
@@ -3194,7 +3571,6 @@ impl App {
             cx.acts.push(Act::Like(own.clone()));
         }
         x += like_w + 8.0;
-        let link = downloads::address(&v.id);
         let r = pill(
             ui,
             pos2(x, y),
@@ -3203,20 +3579,8 @@ impl App {
             Tone::Soft,
             &pal,
         );
-        dropdown(&r, 240.0, &pal, |ui| {
-            if menu_item(ui, Some(ICON_LINK.outlined()), "Copy link", &pal) {
-                cx.acts.push(Act::Copy(link.clone()));
-            }
-            if menu_item(
-                ui,
-                Some(ICON_SCHEDULE.outlined()),
-                "Copy link at this time",
-                &pal,
-            ) {
-                let t = self.engine.as_ref().map(|e| e.status().pos).unwrap_or(0.0);
-                cx.acts.push(Act::Copy(format!("{link}?t={}", t as i64)));
-            }
-        });
+        let at = self.engine.as_ref().filter(|_| !v.live).map(|e| e.status().pos);
+        crate::widgets::share_menu(&r, &v.id, at, &pal, cx.acts);
         x += share_w + 8.0;
         if show_dl {
             let at = file.clone().or(copy.as_ref().map(|c| c.path.clone()));
@@ -3573,14 +3937,13 @@ impl App {
             }
             ui.add_space(h + 16.0);
         }
-        let mut clicked = None;
+        let mut clicked = Vec::new();
+        let pal = cx.pal;
         for v in related
             .iter()
             .filter(|v| w.related_filter == 0 || v.author == who)
         {
-            if side_row(ui, cx, v).clicked() {
-                clicked = Some(play(v));
-            }
+            link(&side_row(ui, cx, v), &pal, &mut clicked, &v.title, || play(v));
         }
         cx.acts.extend(clicked);
     }
@@ -3782,7 +4145,15 @@ impl App {
                             btn_hit = true;
                         }
                     }
-                    if resp.clicked() && !btn_hit {
+                    if resp.middle_clicked() {
+                        let act = Act::Play {
+                            video: v.clone(),
+                            queue: w.queue.clone(),
+                            title: w.queue_title.clone(),
+                            start: None,
+                        };
+                        cx.acts.push(Act::InTab(Box::new(act), v.title.clone()));
+                    } else if resp.clicked() && !btn_hit {
                         chosen = Some(v.clone());
                     }
                 }
@@ -3835,7 +4206,8 @@ impl App {
                 Fetch::run(&ctx, move || api.comments(&id, newest, token.as_deref()))
             }
         };
-        if !w.comments_asked {
+        let begun = self.engine.as_ref().is_none_or(|e| e.status().loaded);
+        if !w.comments_asked && (begun || w.problem.is_some()) {
             w.comments_asked = true;
             w.comment_busy = Some(ask(None));
         }
@@ -3979,7 +4351,7 @@ impl App {
         }
 
         let (end, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
-        if w.comment_busy.is_some() {
+        if w.comment_busy.is_some() || !w.comments_asked {
             spinner(ui, end.center(), 14.0, pal.sub);
         } else if w.comments.is_empty() {
             let msg = w
@@ -4126,7 +4498,7 @@ impl App {
         let saved = self.store.is_saved_anywhere(&shown.id);
         let buttons = [
             (ICON_OPEN_IN_FULL, "Full page".to_string(), 0),
-            (ICON_SHARE.outlined(), "Copy link".into(), 1),
+            (ICON_SHARE.outlined(), "Share".into(), 1),
             (
                 if saved {
                     ICON_BOOKMARK
@@ -4170,12 +4542,13 @@ impl App {
                 regular(12.0),
                 pal.text,
             );
-            if what == 2 {
+            if what == 1 {
+                crate::widgets::share_menu(&r, &shown.id, None, &pal, &mut self.acts);
+            } else if what == 2 {
                 crate::widgets::save_to_menu(&r, &mut cx!(self), &shown);
             } else if r.clicked() {
                 self.acts.push(match what {
                     0 => Act::Go(Route::Watch(shown.id.clone())),
-                    1 => Act::Copy(format!("https://youtu.be/{}", shown.id)),
                     _ => Act::Like(shown.clone()),
                 });
             }
@@ -4389,8 +4762,10 @@ fn comment_row(
     } else {
         ui.painter().galley(name.min, g, ink);
     }
-    if hit(ui, name.union(at), ("by", salt)).clicked() && !c.author_id.is_empty() {
-        cx.acts.push(Act::Go(Route::Channel(c.author_id.clone())));
+    if !c.author_id.is_empty() {
+        link(&hit(ui, name.union(at), ("by", salt)), &pal, cx.acts, &c.author, || {
+            Act::Go(Route::Channel(c.author_id.clone()))
+        });
     }
     let mut nx = name.right() + 6.0;
     if c.verified {

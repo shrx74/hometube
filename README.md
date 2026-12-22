@@ -69,21 +69,33 @@ The Windows version is new and has had little testing on real computers. Please
 
 ## Worth knowing
 
+- **Tabs** work as in a browser: middle-click, Ctrl+click or "Open in new tab" opens a video,
+  channel or playlist in the background. One video plays at a time, and it goes on while you look
+  at other pages. `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+Tab` and `Ctrl+1` to `9` do what you
+  expect. Right-click a tab to refresh or pin it. Your tabs come back the next time you open
+  HomeTube, each profile with its own (Settings › General), and links open in the window that is
+  already there.
 - **Livestreams** play close to live. You can go back in a stream and return with the **Live** button.
 - **Shorts**: turn on **Block Shorts** (Settings › General) to remove them from the whole app,
   subscriptions included.
-- **Watch later** keeps notes. Press `B` while watching, or choose "Save with a note" from a video's
-  menu. A note can belong to a moment; click its time to jump there.
+- **Notifications** only tell about videos that came out after you subscribed. In the bell you can
+  clear them and choose which channels tell you; the **Subscribed** button does the same.
+- **Watch later** keeps notes, as many as you like per video. Write them in the **Save** menu, under
+  the video, or press `B`. The time beside a note is the moment you are at; click it to make the
+  note about the whole video instead. Click a saved time to jump there.
 - **Stats** count watch time, channels, Shorts and scrolling, on your computer only. Turn them off,
   delete them, or set daily limits and break reminders in Settings › Focus.
+- Hold `Space` to watch at double speed until you let go; a short press plays or pauses.
 - **Shortcuts**, jump lengths and the entries of the side menu can be changed in Settings.
 - **Password** (Settings › Privacy): HomeTube asks for it when it opens and keeps your library
   encrypted (XChaCha20-Poly1305, with a key made from your password by Argon2id). Nobody can open
   the library without it, so don't lose it. Downloaded videos, the list of downloads, and the names
   and pictures of profiles are not encrypted, and neither are backups you export.
-- **Discord** (Settings › General, off by default): shows what you watch, also through Vesktop. It
-  needs a free application of your own from <https://discord.com/developers/applications>. Name it
-  HomeTube and paste its Application ID.
+- **Discord** (Settings › General, off by default): your profile shows what you watch, also through
+  Vesktop: the title, and if you like the thumbnail, the channel, the time and a button that opens
+  the video on Invidious.
+- **Sharing** gives an Invidious or a YouTube link, also starting where you are. Invidious links go
+  through `redirect.invidious.io`, where friends pick a public server, since yours is only at home.
 
 ## Update
 

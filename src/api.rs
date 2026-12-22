@@ -889,16 +889,26 @@ impl Api {
     }
 
     pub fn details(&self, id: &str, through_server: bool) -> Result<Details, String> {
+        self.details_of(id, through_server, false)
+    }
+
+    /// Asks YouTube again, for when the addresses the server remembers don't work.
+    pub fn details_anew(&self, id: &str, through_server: bool) -> Result<Details, String> {
+        self.details_of(id, through_server, true)
+    }
+
+    fn details_of(&self, id: &str, through_server: bool, anew: bool) -> Result<Details, String> {
         if !crate::util::is_id(id) {
             return Err("Invalid video ID.".into());
         }
-        let (v, base) = self.get_with_base(
-            &format!(
-                "videos/{id}{}",
-                if through_server { "?local=true" } else { "" }
-            ),
-            45,
-        )?;
+        // The server keeps its answers for some minutes, but not those for a given country.
+        let how = match (through_server, anew) {
+            (true, true) => "?local=true&region=US",
+            (true, false) => "?local=true",
+            (false, true) => "?region=US",
+            (false, false) => "",
+        };
+        let (v, base) = self.get_with_base(&format!("videos/{id}{how}"), 45)?;
         let mut d = details(&v, &base);
         if !crate::util::is_id(&d.video.id) {
             d.video.id = id.to_string();

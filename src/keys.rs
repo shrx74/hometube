@@ -36,6 +36,11 @@ pub enum Do {
     Refresh,
     Stats,
     Lock,
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    NextTab,
+    PreviousTab,
 }
 
 pub struct Def {
@@ -57,9 +62,9 @@ const fn def(
     Def { does, id, label, group, usual }
 }
 
-pub const GROUPS: [&str; 4] = ["Playback", "Sound & subtitles", "View", "Getting around"];
+pub const GROUPS: [&str; 5] = ["Playback", "Sound & subtitles", "View", "Getting around", "Tabs"];
 
-pub const ALL: [Def; 31] = [
+pub const ALL: [Def; 36] = [
     def(Do::Pause, "pause", "Play / pause", GROUPS[0], &["Space", "K"]),
     def(Do::BackSmall, "back-small", "Small jump back", GROUPS[0], &["Left"]),
     def(Do::ForwardSmall, "forward-small", "Small jump forward", GROUPS[0], &["Right"]),
@@ -91,6 +96,11 @@ pub const ALL: [Def; 31] = [
     def(Do::Refresh, "refresh", "Refresh the page", GROUPS[3], &["Ctrl+R", "F5"]),
     def(Do::Stats, "stats", "Stats", GROUPS[3], &[]),
     def(Do::Lock, "lock", "Lock HomeTube", GROUPS[3], &["Ctrl+L"]),
+    def(Do::NewTab, "new-tab", "New tab", GROUPS[4], &["Ctrl+T"]),
+    def(Do::CloseTab, "close-tab", "Close the tab", GROUPS[4], &["Ctrl+W"]),
+    def(Do::ReopenTab, "reopen-tab", "Reopen the last closed tab", GROUPS[4], &["Ctrl+Shift+T"]),
+    def(Do::NextTab, "next-tab", "Next tab", GROUPS[4], &["Ctrl+Tab", "Ctrl+PageDown"]),
+    def(Do::PreviousTab, "previous-tab", "Previous tab", GROUPS[4], &["Ctrl+Shift+Tab", "Ctrl+PageUp"]),
 ];
 
 pub type Own = BTreeMap<String, Vec<String>>;
@@ -179,14 +189,25 @@ pub fn while_typing(key: Key, m: Modifiers) -> bool {
 pub fn fixed(key: Key, m: Modifiers) -> bool {
     use Key::*;
     if m.ctrl || m.command {
-        // Size of everything, and what text fields need.
-        return matches!(key, Plus | Equals | Minus | Num0 | A | C | V | X | Z | Y);
+        // Size of everything, tabs by number, and what text fields need.
+        return matches!(key, Plus | Equals | Minus | Num0 | A | C | V | X | Z | Y)
+            || tab_number(key, m).is_some();
     }
     matches!(
         key,
         Escape | Tab | Enter | Backspace | Delete | PageUp | PageDown
             | Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9
     )
+}
+
+/// Ctrl+1 to Ctrl+9 go to a tab.
+pub fn tab_number(key: Key, m: Modifiers) -> Option<usize> {
+    use Key::*;
+    let n = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+    ((m.ctrl || m.command) && !m.alt && !m.shift)
+        .then(|| n.iter().position(|k| *k == key))
+        .flatten()
+        .map(|i| i + 1)
 }
 
 /// Gives `combo` to `id`, in place of `old` or as another one. Returns what it did before.
@@ -258,6 +279,15 @@ mod tests {
                 assert!(!fixed(key, m), "{combo}");
             }
         }
+    }
+
+    #[test]
+    fn numbers_go_to_tabs_only_with_ctrl() {
+        assert_eq!(tab_number(Key::Num1, Modifiers::CTRL), Some(1));
+        assert_eq!(tab_number(Key::Num9, Modifiers::CTRL), Some(9));
+        assert_eq!(tab_number(Key::Num0, Modifiers::CTRL), None);
+        assert_eq!(tab_number(Key::Num1, NONE), None);
+        assert!(fixed(Key::Num3, Modifiers::CTRL));
     }
 
     #[test]

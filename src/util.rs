@@ -177,6 +177,27 @@ pub fn is_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Invidious' own page for links that work for everybody: whoever opens one picks a public
+/// server there. The person's own server is usually only reachable at home.
+pub const INVIDIOUS: &str = "https://redirect.invidious.io";
+
+/// The addresses to share a video by, starting at a second if that isn't 0.
+pub fn share_links(id: &str, start: i64) -> [(&'static str, String); 2] {
+    let at = |sign: char| if start > 0 { format!("{sign}t={start}") } else { String::new() };
+    [
+        ("Invidious", format!("{INVIDIOUS}/watch?v={id}{}", at('&'))),
+        ("YouTube", format!("https://youtu.be/{id}{}", at('?'))),
+    ]
+}
+
+/// Whether an address is one of a public Invidious server, going by its name.
+fn is_invidious(host: &str) -> bool {
+    host.ends_with(".invidious.io")
+        || host.starts_with("invidious.")
+        || host.starts_with("inv.")
+        || host == "yewtu.be"
+}
+
 /// Understands pasted video, playlist and channel addresses.
 pub fn parse_link(text: &str) -> Option<Link> {
     let text = text.trim();
@@ -203,9 +224,12 @@ pub fn parse_link(text: &str) -> Option<Link> {
     if host == "youtu.be" {
         return is_id(first).then(|| Link::Video(first.into(), start));
     }
-    if !host.ends_with("youtube.com") && !host.ends_with("youtube-nocookie.com") {
+    let there = is_invidious(host);
+    if !there && !host.ends_with("youtube.com") && !host.ends_with("youtube-nocookie.com") {
         return None;
     }
+    // Names are looked up by their address on YouTube.
+    let named = || Link::Named(if there { format!("https://www.youtube.com/{first}") } else { url.into() });
     if let Some(v) = param(query, "v").filter(|v| is_id(v)) {
         return Some(Link::Video(v.into(), start));
     }
@@ -218,8 +242,8 @@ pub fn parse_link(text: &str) -> Option<Link> {
             Some(Link::Video(id.into(), start))
         }
         ("channel", Some(id)) => Some(Link::Channel(id.into())),
-        ("c" | "user", Some(_)) => Some(Link::Named(url.into())),
-        (name, _) if name.starts_with('@') => Some(Link::Named(url.into())),
+        ("c" | "user", Some(_)) => Some(named()),
+        (name, _) if name.starts_with('@') => Some(named()),
         _ => None,
     }
 }
@@ -352,6 +376,15 @@ mod tests {
             parse_link("https://www.youtube.com/@someone"),
             Some(Link::Named(_))
         ));
+        for (_, link) in share_links(id, 42) {
+            assert_eq!(parse_link(&link), v(42.0), "{link}");
+        }
+        assert_eq!(share_links(id, 0)[0].1, format!("https://redirect.invidious.io/watch?v={id}"));
+        assert_eq!(parse_link(&format!("https://inv.nadeko.net/watch?v={id}")), v(0.0));
+        assert_eq!(
+            parse_link("https://yewtu.be/@someone"),
+            Some(Link::Named("https://www.youtube.com/@someone".into()))
+        );
         assert_eq!(parse_link("funny cats"), None);
         assert_eq!(parse_link("https://example.org/watch?v=aqz-KE-bpKQ"), None);
     }

@@ -2375,15 +2375,6 @@ pub fn online(v: &Video) -> Video {
     v
 }
 
-/// What to share or open elsewhere: a link, or the file itself.
-pub fn address(id: &str) -> String {
-    match (local_path(id), real_id(id)) {
-        (Some(p), None) => p.display().to_string(),
-        (_, Some(id)) => format!("https://youtu.be/{id}"),
-        _ => String::new(),
-    }
-}
-
 /// Everything the watch page needs to play a file, without asking any server.
 pub fn local_details(item: Option<&Item>, video: &Video, related: Vec<Video>) -> Result<Details, String> {
     let path = local_path(&video.id).ok_or("That isn't a file.")?;
@@ -3116,7 +3107,6 @@ mod tests {
         assert_eq!(real_id(f), Some("jNQXAC9IVRw"));
         assert_eq!(real_id("file:/v/[jNQXAC9IVRw]/holiday.mp4"), None);
         assert_eq!(real_id("file:/v/broken [jNQXAC9IVRw"), None);
-        assert_eq!(address(f), "https://youtu.be/jNQXAC9IVRw");
         assert_eq!(title_from(Path::new("/v/Zoo [jNQXAC9IVRw].mp4")), "Zoo");
         assert_eq!(title_from(Path::new("/v/Trip [2024].mp4")), "Trip [2024]");
     }

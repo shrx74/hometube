@@ -236,7 +236,7 @@ impl App {
                         if theme_changed {
                             self.set_theme(ui.ctx(), s.resolved_theme_id(), s.accent, false);
                         }
-                        self.settings_changed(&before);
+                        self.settings_changed(ui.ctx(), &before);
                     }
                     if let Some(v) = speed_pick {
                         self.set_speed(v);
@@ -591,9 +591,10 @@ impl App {
                 ui,
                 &pal,
                 &mut [
+                    ("Reopen tabs from last time", "", &mut s.keep_tabs),
                     ("Block Shorts", "", &mut s.no_shorts),
                     ("Suggest from watch history", "", &mut s.home_history),
-                    ("Alerts for new videos", "", &mut s.notify_new),
+                    ("Notifications for new videos", "", &mut s.notify_new),
                     ("Tell me about new versions", "", &mut s.update_check),
                 ],
             );
@@ -622,24 +623,52 @@ impl App {
     }
 
     fn discord_card(&mut self, ui: &mut Ui, s: &mut Settings) {
-        use crate::discord::{is_app_id, State, PORTAL};
+        use crate::discord::{app_id, is_app_id, State, PORTAL};
         let pal = self.pal;
         panel_card(ui, &pal, "Discord", "tab-discord", |ui| {
-            toggle_row(
-                ui,
-                "Show what I watch on Discord",
-                "Works with Discord, Vesktop and Vencord on this computer",
-                &mut s.discord,
-                &pal,
-            );
+            let ready = is_app_id(app_id(&s.discord_app));
+            let state = self.discord.state();
+            let about = match &state {
+                _ if !s.discord || !ready => "Your profile says \u{201c}Watching\u{201d} and the title of the video".into(),
+                State::Waiting => "Shows once a video plays".into(),
+                State::NoDiscord => "Discord isn't running. HomeTube keeps looking.".into(),
+                State::On(name) => format!("Connected as {name}"),
+                State::Refused(why) => format!("Discord said: {why}"),
+            };
+            toggle_row(ui, "Show what I watch on Discord", &about, &mut s.discord, &pal);
             if !s.discord {
                 return;
+            }
+            if ready && !matches!(state, State::Refused(_)) {
+                toggle_grid(
+                    ui,
+                    &pal,
+                    &mut [
+                        ("Thumbnail", "The picture of the video", &mut s.discord_picture),
+                        ("Channel", "Its name and picture", &mut s.discord_channel),
+                        ("Time", "How far the video is", &mut s.discord_time),
+                        ("Invidious links", "A button that opens the video there", &mut s.discord_link),
+                    ],
+                );
+                return;
+            }
+            // Discord shows nothing from an app it doesn't know, so that is needed once.
+            if action_row(
+                ui,
+                "One step is left, once",
+                "Press New Application there, call it HomeTube, and copy the Application ID it shows",
+                &[(Some(ICON_OPEN_IN_NEW), "Open Discord's page", Tone::Soft)],
+                &pal,
+            )[0]
+                .clicked()
+            {
+                self.acts.push(Act::Browser(PORTAL.to_string()));
             }
             let mut typed = std::mem::take(&mut self.discord_input);
             if saved_field_row(
                 ui,
                 "Application ID",
-                "Tells Discord what to call this app",
+                "Paste it here",
                 "18 or 19 digits",
                 &mut typed,
                 &s.discord_app,
@@ -653,35 +682,6 @@ impl App {
                 }
             }
             self.discord_input = typed;
-            let status = if !is_app_id(&s.discord_app) {
-                "Make an application there, name it HomeTube, and copy its Application ID here. It's free.".to_string()
-            } else {
-                match self.discord.state() {
-                    State::Waiting => "Connects when a video plays".into(),
-                    State::NoDiscord => "Discord isn't running. HomeTube keeps looking.".into(),
-                    State::On(name) => format!("Connected as {name}"),
-                    State::Refused(why) => format!("Discord said: {why}"),
-                }
-            };
-            if action_row(
-                ui,
-                "Discord's developer page",
-                &status,
-                &[(Some(ICON_OPEN_IN_NEW), "Open", Tone::Soft)],
-                &pal,
-            )[0]
-                .clicked()
-            {
-                self.acts.push(Act::Browser(PORTAL.to_string()));
-            }
-            toggle_grid(
-                ui,
-                &pal,
-                &mut [
-                    ("Title and channel", "Otherwise only that you're watching", &mut s.discord_title),
-                    ("Button to the video", "A link to it on YouTube", &mut s.discord_link),
-                ],
-            );
         });
     }
 

@@ -53,6 +53,11 @@ pub fn glide(ctx: &Context, id: Id, target: f32) -> f32 {
     ctx.animate_value_with_time(id.with("glide"), target, secs)
 }
 
+/// Something is held in place `at`; let go, it glides on from there.
+pub fn hold(ctx: &Context, id: Id, at: f32) {
+    ctx.animate_value_with_time(id.with("glide"), at, 0.0);
+}
+
 /// Lets a window or menu grow the last bit into place; `t` is how far it is, from `appear`.
 pub fn grow_in(ctx: &Context, shown: &egui::Response, from: Pos2, t: f32) {
     let size = 0.95 + 0.05 * t;

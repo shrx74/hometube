@@ -1,0 +1,614 @@
+//! Feeds the video engine. Servers start sending a small piece of a file many times faster than
+//! the whole of it, so this asks for pieces, a few ahead of what is needed. It can also begin
+//! before the engine asks: the picture and the sound then come at the same time, where the
+//! engine by itself would only ask for the sound once it has the picture.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const PIECE: u64 = 1 << 20;
+/// Pieces asked for at once, counting the one being read.
+const AHEAD: u64 = 3;
+/// How long a piece is tried for while a video plays, so that a short loss of the network
+/// only makes it wait. A file that doesn't even begin gets less, as there may be another one.
+const PATIENCE: Duration = Duration::from_secs(40);
+/// When nothing has come for this long, the same is asked again beside it: now and then one
+/// request takes seconds while the next is answered at once.
+const SLOW: Duration = Duration::from_millis(450);
+const FIRST_TRIES: u32 = 2;
+/// Read this much in one go and it is playing, not looking for a place to start.
+const STEADY: u64 = 256 << 10;
+/// Addresses kept for the engine to open, and for asking what became of them.
+const KEPT: usize = 60;
+/// How many files opened early may wait for someone to press play.
+const EARLY: usize = 6;
+const PROTOCOL: &CStr = c"hometube";
+const LOADING_FAILED: c_int = -13;
+
+#[derive(Default)]
+struct Piece {
+    /// Where in the piece the data begins: after a jump, what lies before isn't needed.
+    from: u64,
+    data: Vec<u8>,
+    done: bool,
+    /// Tells it from an earlier one with the same number.
+    mark: u64,
+    /// Which of the requests for it was answered first; the other one gives way.
+    by: Option<bool>,
+}
+
+#[derive(Default)]
+struct State {
+    pieces: BTreeMap<u64, Piece>,
+    size: Option<u64>,
+    /// The piece being read; those far from it are let go.
+    at: u64,
+    marks: u64,
+    failed: bool,
+    closed: bool,
+}
+
+struct Source {
+    id: u64,
+    url: String,
+    proxy: String,
+    state: Mutex<State>,
+    news: Condvar,
+    /// The server said this address is no good (any more), so trying again is pointless.
+    refused: AtomicBool,
+    /// It stopped coming before its end.
+    lost: AtomicBool,
+    taken: AtomicBool,
+}
+
+fn known() -> &'static Mutex<VecDeque<Arc<Source>>> {
+    static KNOWN: OnceLock<Mutex<VecDeque<Arc<Source>>>> = OnceLock::new();
+    KNOWN.get_or_init(Default::default)
+}
+
+fn agent(proxy: &str) -> ureq::Agent {
+    static LAST: OnceLock<Mutex<BTreeMap<String, ureq::Agent>>> = OnceLock::new();
+    let mut all = LAST.get_or_init(Default::default).lock().unwrap();
+    all.entry(proxy.to_string())
+        .or_insert_with(|| {
+            let proxy = crate::api::validate_proxy(proxy).ok().flatten();
+            ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(5)))
+                .timeout_recv_response(Some(Duration::from_secs(6)))
+                .timeout_recv_body(Some(Duration::from_secs(25)))
+                .http_status_as_error(false)
+                .proxy(proxy)
+                .build()
+                .into()
+        })
+        .clone()
+}
+
+/// The whole size out of "bytes 0-99/1234".
+fn whole_size(range: &str) -> Option<u64> {
+    range.rsplit_once('/')?.1.trim().parse().ok()
+}
+
+enum Trouble {
+    Refused,
+    Again,
+}
+
+impl Source {
+    fn new(url: &str, proxy: &str) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let proxy = if crate::api::is_loopback_url(url) { "" } else { proxy };
+        let s = Arc::new(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            url: url.into(),
+            proxy: proxy.into(),
+            state: Default::default(),
+            news: Condvar::new(),
+            refused: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
+            taken: AtomicBool::new(false),
+        });
+        let mut all = known().lock().unwrap();
+        all.push_back(s.clone());
+        while all.len() > KEPT {
+            if let Some(old) = all.pop_front() {
+                if !old.taken.load(Ordering::SeqCst) {
+                    old.close();
+                }
+            }
+        }
+        // Opened early, but something else was played.
+        let early: Vec<_> = all
+            .iter()
+            .filter(|s| !s.taken.load(Ordering::SeqCst) && !s.state.lock().unwrap().closed)
+            .cloned()
+            .collect();
+        for old in early.iter().take(early.len().saturating_sub(EARLY)) {
+            old.close();
+        }
+        s
+    }
+
+    fn close(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.closed = true;
+        st.pieces.clear();
+        self.news.notify_all();
+    }
+
+    /// Asks for the pieces from byte `pos` on that aren't here yet and lets go of the others.
+    fn want(self: &Arc<Self>, st: &mut State, pos: u64, ahead: u64) {
+        let (at, off) = (pos / PIECE, pos % PIECE);
+        st.at = at;
+        let last = st.size.map_or(at + ahead, |s| s.div_ceil(PIECE));
+        st.pieces
+            .retain(|n, p| *n + 1 >= at && *n < at + AHEAD + 1 && (*n != at || p.from <= off));
+        for n in at..(at + ahead).min(last.max(at + 1)) {
+            if st.pieces.contains_key(&n) {
+                continue;
+            }
+            st.marks += 1;
+            let (mark, from) = (st.marks, if n == at { off } else { 0 });
+            st.pieces.insert(n, Piece { from, mark, ..Default::default() });
+            let me = self.clone();
+            std::thread::spawn(move || me.fetch(n, mark, false));
+            if n == at && ahead == 1 {
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(SLOW);
+                    me.fetch(n, mark, true);
+                });
+            }
+        }
+    }
+
+    fn fetch(&self, n: u64, mark: u64, second: bool) {
+        let began = Instant::now();
+        let mut turn = 0;
+        loop {
+            match self.fetch_once(n, mark, second) {
+                Ok(()) => return,
+                Err(Trouble::Refused) if second => return,
+                Err(Trouble::Refused) => {
+                    self.refused.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Err(Trouble::Again) => {}
+            }
+            // The second one only counts once it was the first to be answered.
+            let st = self.state.lock().unwrap();
+            if second && st.pieces.get(&n).is_none_or(|p| p.mark != mark || p.by != Some(true)) {
+                return;
+            }
+            drop(st);
+            turn += 1;
+            let begun = self.state.lock().unwrap().size.is_some();
+            if if begun { began.elapsed() > PATIENCE } else { turn >= FIRST_TRIES } {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100 << turn.min(5)));
+        }
+        let mut st = self.state.lock().unwrap();
+        if st.pieces.get(&n).is_some_and(|p| p.mark == mark && p.by.is_none_or(|b| b == second)) {
+            st.pieces.remove(&n);
+            // One that was only asked for ahead of time is asked for again when it is needed.
+            if n == st.at {
+                st.failed = true;
+                self.lost.store(true, Ordering::SeqCst);
+            }
+        }
+        self.news.notify_all();
+    }
+
+    fn fetch_once(&self, n: u64, mark: u64, second: bool) -> Result<(), Trouble> {
+        // A second try goes on where the first one broke off.
+        let have = {
+            let st = self.state.lock().unwrap();
+            match st.pieces.get(&n) {
+                Some(p) if p.mark == mark && p.by.is_none_or(|b| b == second) => {
+                    p.from + p.data.len() as u64
+                }
+                _ => return Ok(()),
+            }
+        };
+        let (from, end) = (n * PIECE + have, (n + 1) * PIECE);
+        if from >= end {
+            return Ok(());
+        }
+        let resp = agent(&self.proxy)
+            .get(&self.url)
+            .header("Range", format!("bytes={from}-{}", end - 1))
+            .call()
+            .map_err(|_| Trouble::Again)?;
+        let code = resp.status().as_u16();
+        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
+        let size = match code {
+            206 => header("content-range").and_then(whole_size),
+            200 => header("content-length").and_then(|v| v.trim().parse().ok()),
+            // Past the end of the file.
+            416 => Some(from),
+            400..=499 => return Err(Trouble::Refused),
+            _ => return Err(Trouble::Again),
+        };
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.size.is_none() {
+                st.size = size;
+            }
+            match st.pieces.get_mut(&n) {
+                Some(p) if p.mark == mark && p.by.is_none_or(|b| b == second) => p.by = Some(second),
+                _ => return Ok(()),
+            }
+            if code == 416 {
+                if let Some(p) = st.pieces.get_mut(&n).filter(|p| p.mark == mark) {
+                    p.done = true;
+                }
+                self.news.notify_all();
+                return Ok(());
+            }
+            self.news.notify_all();
+        }
+        let mut body = resp.into_body().into_reader();
+        // A server that doesn't know pieces sends everything from the start.
+        let mut skip = if code == 200 { from } else { 0 };
+        let mut left = end - from;
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            let most = if skip > 0 { skip } else { left }.min(buf.len() as u64) as usize;
+            let got = if most == 0 { 0 } else { body.read(&mut buf[..most]).map_err(|_| Trouble::Again)? };
+            if skip > 0 && got > 0 {
+                skip -= got as u64;
+                continue;
+            }
+            let mut st = self.state.lock().unwrap();
+            let size = st.size;
+            let Some(p) = st.pieces.get_mut(&n).filter(|p| p.mark == mark) else {
+                return Ok(());
+            };
+            p.data.extend_from_slice(&buf[..got]);
+            left -= got as u64;
+            if got == 0 {
+                let here = n * PIECE + p.from + p.data.len() as u64;
+                if left > 0 && size.is_some_and(|s| here < s) {
+                    return Err(Trouble::Again);
+                }
+                p.done = true;
+                if size.is_none() && left > 0 {
+                    st.size = Some(here);
+                }
+                self.news.notify_all();
+                return Ok(());
+            }
+            self.news.notify_all();
+        }
+    }
+}
+
+/// Begins to fetch a file, because it is about to be played.
+pub fn early(url: &str, proxy: &str) {
+    drop(open(url, proxy));
+}
+
+fn open(url: &str, proxy: &str) -> Arc<Source> {
+    let found = known()
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|s| s.url == url && !s.taken.load(Ordering::SeqCst))
+        .filter(|s| {
+            let st = s.state.lock().unwrap();
+            !st.closed && !st.failed
+        })
+        .cloned();
+    found.unwrap_or_else(|| {
+        let s = Source::new(url, proxy);
+        s.want(&mut s.state.lock().unwrap(), 0, 1);
+        s
+    })
+}
+
+/// The name under which the engine can open this address. Fetching begins at once.
+pub fn name(url: &str, proxy: &str) -> String {
+    let s = open(url, proxy);
+    s.taken.store(true, Ordering::SeqCst);
+    format!("{}://{}", PROTOCOL.to_str().unwrap_or("hometube"), s.id)
+}
+
+fn last(url: &str) -> Option<Arc<Source>> {
+    known().lock().unwrap().iter().rev().find(|s| s.url == url).cloned()
+}
+
+/// True when the server turned this address away, so only a new one can help.
+pub fn refused(url: &str) -> bool {
+    last(url).is_some_and(|s| s.refused.load(Ordering::SeqCst))
+}
+
+/// True when this file stopped coming half way.
+pub fn lost(url: &str) -> bool {
+    last(url).is_some_and(|s| s.lost.load(Ordering::SeqCst))
+}
+
+// ---------------------------------------------------------------- the engine's side
+
+#[repr(C)]
+pub struct Info {
+    cookie: *mut c_void,
+    read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, u64) -> i64>,
+    seek: Option<unsafe extern "C" fn(*mut c_void, i64) -> i64>,
+    size: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
+    close: Option<unsafe extern "C" fn(*mut c_void)>,
+    cancel: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+
+pub type OpenFn = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut Info) -> c_int;
+pub type AddFn =
+    unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void, OpenFn) -> c_int;
+
+struct Reader {
+    from: Arc<Source>,
+    pos: AtomicU64,
+    /// How much was read since the last jump.
+    run: AtomicU64,
+    /// The engine gave up on it, for example because another video was opened.
+    stop: AtomicBool,
+}
+
+impl Reader {
+    /// Copies what is there at the current place, waiting for the first of it. 0 is the end.
+    fn read(&self, out: &mut [u8]) -> Option<usize> {
+        let s = &self.from;
+        let pos = self.pos.load(Ordering::SeqCst);
+        let (n, off) = (pos / PIECE, (pos % PIECE) as usize);
+        let mut st = s.state.lock().unwrap();
+        loop {
+            if self.stop.load(Ordering::SeqCst) || st.closed {
+                return None;
+            }
+            if st.size.is_some_and(|size| pos >= size) || out.is_empty() {
+                return Some(0);
+            }
+            if st.failed {
+                // The next read may try again; the engine decides whether there is one.
+                st.failed = false;
+                return None;
+            }
+            let steady = self.run.load(Ordering::SeqCst) >= STEADY;
+            s.want(&mut st, pos, if steady { AHEAD } else { 1 });
+            if let Some(p) = st.pieces.get(&n) {
+                let off = off - p.from as usize;
+                let there = p.data.len().saturating_sub(off).min(out.len());
+                if there > 0 {
+                    self.run.fetch_add(there as u64, Ordering::SeqCst);
+                    out[..there].copy_from_slice(&p.data[off..off + there]);
+                    self.pos.store(pos + there as u64, Ordering::SeqCst);
+                    return Some(there);
+                }
+                if p.done {
+                    return Some(0);
+                }
+            }
+            st = s.news.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
+        }
+    }
+
+    /// Waits until the server has answered. False if it won't.
+    fn ready(&self) -> bool {
+        let s = &self.from;
+        let mut st = s.state.lock().unwrap();
+        loop {
+            if st.failed || st.closed || self.stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            if st.size.is_some() || st.pieces.values().any(|p| !p.data.is_empty() || p.done) {
+                return true;
+            }
+            st = s.news.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
+        }
+    }
+}
+
+unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) -> c_int {
+    let id = unsafe { CStr::from_ptr(uri) }
+        .to_str()
+        .ok()
+        .and_then(|u| u.rsplit_once('/'))
+        .and_then(|(_, n)| n.parse::<u64>().ok());
+    let from = known().lock().unwrap().iter().find(|s| Some(s.id) == id).cloned();
+    let Some(mut from) = from else { return LOADING_FAILED };
+    if from.state.lock().unwrap().closed {
+        // Opened before and let go, as when a video repeats.
+        from = Source::new(&from.url.clone(), &from.proxy.clone());
+        from.taken.store(true, Ordering::SeqCst);
+        from.want(&mut from.state.lock().unwrap(), 0, 1);
+    }
+    let r = Reader { from, pos: AtomicU64::new(0), run: AtomicU64::new(0), stop: AtomicBool::new(false) };
+    if !r.ready() {
+        r.from.close();
+        return LOADING_FAILED;
+    }
+    unsafe {
+        *info = Info {
+            cookie: Box::into_raw(Box::new(r)) as *mut c_void,
+            read: Some(on_read),
+            seek: Some(on_seek),
+            size: Some(on_size),
+            close: Some(on_close),
+            cancel: Some(on_cancel),
+        };
+    }
+    0
+}
+
+unsafe extern "C" fn on_read(r: *mut c_void, buf: *mut c_char, n: u64) -> i64 {
+    let r = unsafe { &*(r as *const Reader) };
+    let out = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, n as usize) };
+    r.read(out).map_or(-1, |n| n as i64)
+}
+
+unsafe extern "C" fn on_seek(r: *mut c_void, to: i64) -> i64 {
+    let r = unsafe { &*(r as *const Reader) };
+    r.pos.store(to.max(0) as u64, Ordering::SeqCst);
+    r.run.store(0, Ordering::SeqCst);
+    to.max(0)
+}
+
+unsafe extern "C" fn on_size(r: *mut c_void) -> i64 {
+    let r = unsafe { &*(r as *const Reader) };
+    let size = r.from.state.lock().unwrap().size;
+    size.map_or(-1, |s| s as i64)
+}
+
+unsafe extern "C" fn on_cancel(r: *mut c_void) {
+    let r = unsafe { &*(r as *const Reader) };
+    r.stop.store(true, Ordering::SeqCst);
+    let _st = r.from.state.lock().unwrap();
+    r.from.news.notify_all();
+}
+
+unsafe extern "C" fn on_close(r: *mut c_void) {
+    let r = unsafe { Box::from_raw(r as *mut Reader) };
+    r.from.close();
+}
+
+/// Teaches an engine to open the names that `name` gives out.
+///
+/// # Safety
+/// `add` has to be `mpv_stream_cb_add_ro` and `handle` an engine that is running.
+pub unsafe fn teach(add: AddFn, handle: *mut c_void) {
+    unsafe { add(handle, PROTOCOL.as_ptr(), std::ptr::null_mut(), on_open) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    /// Serves `data`; the first `bad` requests break off half way, and "/gone" is refused.
+    fn serve(data: Vec<u8>, bad: usize, ranges: bool) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (i, c) in l.incoming().enumerate() {
+                let (mut c, data) = (c.unwrap(), data.clone());
+                std::thread::spawn(move || {
+                    let mut lines = BufReader::new(c.try_clone().unwrap()).lines();
+                    let first = lines.next().unwrap().unwrap();
+                    let mut range = None;
+                    for l in lines.map_while(Result::ok).take_while(|l| !l.is_empty()) {
+                        if let Some(r) = l.to_lowercase().strip_prefix("range: bytes=") {
+                            let (a, b) = r.split_once('-').unwrap();
+                            range = Some((a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
+                        }
+                    }
+                    if first.contains("/gone") {
+                        let _ = c.write_all(b"HTTP/1.1 403 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                    let (a, b) = range.filter(|_| ranges).unwrap_or((0, data.len() - 1));
+                    let b = b.min(data.len() - 1);
+                    let head = if ranges {
+                        format!("206 Partial\r\nContent-Range: bytes {a}-{b}/{}", data.len())
+                    } else {
+                        "200 OK".into()
+                    };
+                    let part = &data[a..=b];
+                    let _ = write!(c, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", part.len());
+                    let _ = c.write_all(if i < bad { &part[..part.len() / 2] } else { part });
+                });
+            }
+        });
+        at
+    }
+
+    fn reader(url: &str) -> Reader {
+        let from = open(url, "");
+        from.taken.store(true, Ordering::SeqCst);
+        Reader { from, pos: AtomicU64::new(0), run: AtomicU64::new(0), stop: AtomicBool::new(false) }
+    }
+
+    fn all(r: &Reader) -> Vec<u8> {
+        let (mut out, mut buf) = (Vec::new(), vec![0; 100_000]);
+        while let Some(n @ 1..) = r.read(&mut buf) {
+            out.extend_from_slice(&buf[..n]);
+        }
+        out
+    }
+
+    fn sample() -> Vec<u8> {
+        (0..PIECE as usize * 5 / 2).map(|i| (i * 7 + i / 251) as u8).collect()
+    }
+
+    #[test]
+    fn a_file_comes_whole_even_when_the_line_drops() {
+        let data = sample();
+        for (bad, ranges) in [(0, true), (2, true), (0, false)] {
+            let r = reader(&format!("{}/a", serve(data.clone(), bad, ranges)));
+            assert!(r.ready());
+            assert!(all(&r) == data, "{bad} {ranges}");
+        }
+    }
+
+    #[test]
+    fn jumps_land_where_they_should() {
+        let data = sample();
+        let r = reader(&format!("{}/b", serve(data.clone(), 0, true)));
+        for at in [2_000_000usize, 5, 1_048_570, data.len() - 3, data.len()] {
+            unsafe { on_seek(&r as *const Reader as *mut c_void, at as i64) };
+            let mut buf = [0; 3];
+            let mut got = Vec::new();
+            while got.len() < 3 {
+                match r.read(&mut buf) {
+                    Some(n @ 1..) => got.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let end = (at + got.len()).min(data.len());
+            assert_eq!(got, data[at..end], "{at}");
+            assert_eq!(got.is_empty(), at == data.len());
+        }
+    }
+
+    #[test]
+    fn a_refused_address_says_so_and_a_cancelled_one_lets_go() {
+        let base = serve(sample(), 0, true);
+        let url = format!("{base}/gone");
+        assert!(!reader(&url).ready());
+        assert!(refused(&url) && lost(&url));
+        let r = reader(&format!("{base}/c"));
+        r.stop.store(true, Ordering::SeqCst);
+        assert_eq!(r.read(&mut [0; 10]), None);
+    }
+
+    #[test]
+    fn a_request_that_hangs_is_asked_again() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/slow", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            for (i, c) in l.incoming().enumerate() {
+                let mut c = c.unwrap();
+                if i == 0 {
+                    kept.push(c);
+                    continue;
+                }
+                let _ = c.read(&mut [0; 2000]);
+                let _ = c.write_all(b"HTTP/1.1 206 P\r\nContent-Range: bytes 0-2/3\r\nContent-Length: 3\r\n\r\nabc");
+            }
+        });
+        let began = Instant::now();
+        assert_eq!(all(&reader(&url)), b"abc");
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn sizes_are_read_from_ranges() {
+        assert_eq!(whole_size("bytes 0-99/1234"), Some(1234));
+        assert_eq!(whole_size("bytes 0-99/*"), None);
+    }
+}

@@ -680,9 +680,7 @@ impl App {
                     let gap = if long > 0.0 { 2.0 } else { 0.0 };
                     bar(wide(long) + gap, wide(*short) - gap, true, orange);
                 }
-                if resp.clicked() {
-                    self.acts.push(Act::Go(Route::Channel(id.clone())));
-                }
+                link(&resp, &pal, &mut self.acts, name, || Act::Go(Route::Channel(id.clone())));
             }
         });
     }

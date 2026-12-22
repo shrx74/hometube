@@ -283,6 +283,10 @@ pub struct Root {
     gl: Option<GlInit>,
     dir: PathBuf,
     state: State,
+    /// Hears when HomeTube is started once more.
+    window: Option<crate::one::Window>,
+    /// What was asked for that way while the password page was up.
+    asked: Vec<Option<String>>,
 }
 
 impl Root {
@@ -301,7 +305,13 @@ impl Root {
             let alone = (!opts.read_only()).then(|| Alone::share(&dir)).flatten();
             State::Open(Box::new(App::new(ctx, gl.clone(), opts.clone(), None, alone)))
         };
-        Self { opts, gl, dir, state }
+        let window = (!opts.read_only())
+            .then(|| {
+                let ctx = ctx.clone();
+                crate::one::Window::listen(&dir, move || ctx.request_repaint())
+            })
+            .flatten();
+        Self { opts, gl, dir, state, window, asked: Vec::new() }
     }
 
     fn lock(&mut self, ctx: &egui::Context) {
@@ -314,6 +324,26 @@ impl Root {
         self.opts.open = None;
         self.state = State::Locked(Box::new(Gate::new(ctx, self.dir.clone(), &self.opts)));
         ctx.request_repaint();
+    }
+
+    /// Opens what another start of HomeTube asked for, and comes forward.
+    fn listen(&mut self, ctx: &egui::Context) {
+        while let Some(what) = self.window.as_ref().and_then(|w| w.asked()) {
+            self.asked.push(what);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // Some desktops don't let a window take the focus; there it is marked instead.
+            if !ctx.input(|i| i.focused) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+        }
+        if let State::Open(app) = &mut self.state {
+            for what in self.asked.drain(..) {
+                app.open_from_outside(ctx, what.as_deref());
+            }
+        }
     }
 
     fn unlock(&mut self, ctx: &egui::Context, key: Key, frame: u64) {
@@ -331,6 +361,8 @@ impl Root {
                 }
             }
         };
+        // Without an address there is nothing to open: the tabs come back anyway.
+        self.asked.retain(Option::is_some);
         ctx.memory_mut(|m| m.data = Default::default());
         let opts = self.opts.after(frame);
         self.state = State::Open(Box::new(App::new(ctx, self.gl.clone(), opts, Some(key), alone)));
@@ -358,6 +390,7 @@ impl eframe::App for Root {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.listen(ctx);
         match &mut self.state {
             State::Open(app) => app.logic(ctx, frame),
             State::Locked(_) if self.opts.screenshot.is_some() => {

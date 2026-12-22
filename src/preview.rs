@@ -1,14 +1,13 @@
 //! Inline muted hover video previews powered by a lightweight software libmpv instance.
 
-use crate::api::{is_http_url, Api, Details, Fetch, Video};
+use crate::ahead::Ahead;
+use crate::api::{is_http_url, Details, Video};
 use crate::mpv::Player;
 use eframe::egui;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 const HOVER_DELAY: f64 = 0.55;
-const CACHE_CAP: usize = 12;
-const CACHE_TTL_SECS: u64 = 300;
 
 pub struct HoverPreview {
     disabled_for_shots: bool,
@@ -19,8 +18,6 @@ pub struct HoverPreview {
     hover_id: Option<String>,
     hover_since: Option<Instant>,
     active_id: Option<String>,
-    details_job: Option<(String, Fetch<Details>)>,
-    details_cache: Vec<(String, Instant, Details)>,
     started: bool,
     tex: Option<egui::TextureHandle>,
 }
@@ -36,8 +33,6 @@ impl HoverPreview {
             hover_id: None,
             hover_since: None,
             active_id: None,
-            details_job: None,
-            details_cache: Vec::new(),
             started: false,
             tex: None,
         }
@@ -54,21 +49,9 @@ impl HoverPreview {
         self.seen = Some(v.clone());
     }
 
-    pub fn take_cached_details(&self, id: &str) -> Option<Details> {
-        let ttl = Duration::from_secs(CACHE_TTL_SECS);
-        self.details_cache
-            .iter()
-            .rev()
-            .find(|(cid, at, _)| cid == id && at.elapsed() < ttl)
-            .map(|(_, _, d)| d.clone())
-    }
-
-    fn cache_details(&mut self, id: String, d: Details) {
-        self.details_cache.retain(|(cid, _, _)| cid != &id);
-        self.details_cache.push((id, Instant::now(), d));
-        while self.details_cache.len() > CACHE_CAP {
-            self.details_cache.remove(0);
-        }
+    /// The video under the pointer in this frame.
+    pub fn pointed_at(&self) -> Option<&Video> {
+        self.seen.as_ref()
     }
 
     pub fn set_proxy(&mut self, proxy: &str) {
@@ -84,7 +67,6 @@ impl HoverPreview {
             e.stop();
         }
         self.active_id = None;
-        self.details_job = None;
         self.started = false;
         self.tex = None;
     }
@@ -107,12 +89,14 @@ impl HoverPreview {
         pick_stream_from(&candidates, through_server, server_base)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
         ctx: &egui::Context,
         enabled: bool,
         blocked: bool,
-        api: &Api,
+        ahead: &Ahead,
+        server: &str,
         through_server: bool,
         download_root: &Path,
     ) {
@@ -134,28 +118,6 @@ impl HoverPreview {
             self.stop();
             self.hover_id = Some(v.id.clone());
             self.hover_since = Some(Instant::now());
-        }
-
-        if let Some((job_id, job)) = self.details_job.as_ref() {
-            if let Some(res) = job.take() {
-                let job_id = job_id.clone();
-                self.details_job = None;
-                if let Ok(d) = res {
-                    self.cache_details(job_id.clone(), d.clone());
-                    if self.hover_id.as_deref() == Some(job_id.as_str())
-                        && self.active_id.as_deref() == Some(job_id.as_str())
-                    {
-                        if let Some(url) =
-                            Self::pick_preview_stream(&d, through_server, &api.base())
-                        {
-                            if let Some(e) = &self.engine {
-                                e.load(&url, None, 0.0, false);
-                                self.started = true;
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         let elapsed = self
@@ -188,18 +150,16 @@ impl HoverPreview {
                         }
                     }
                 }
-            } else if let Some(d) = self.take_cached_details(&v.id) {
-                if let Some(url) = Self::pick_preview_stream(&d, through_server, &api.base()) {
-                    if let Some(e) = &self.engine {
-                        e.load(&url, None, 0.0, false);
-                        self.started = true;
-                    }
-                }
-            } else if crate::util::is_id(&v.id) {
-                let api = api.clone();
-                let id = v.id.clone();
-                let job = Fetch::run(ctx, move || api.details(&id, through_server));
-                self.details_job = Some((v.id.clone(), job));
+            }
+        }
+        // The answer about it was asked for when the pointer came, and may be here by now.
+        if !self.started && self.active_id.as_deref() == Some(v.id.as_str()) {
+            let url = ahead
+                .known(&v.id)
+                .and_then(|d| Self::pick_preview_stream(d, through_server, server));
+            if let (Some(url), Some(e)) = (url, &self.engine) {
+                e.load(&url, None, 0.0, false);
+                self.started = true;
             }
         }
 
@@ -373,24 +333,5 @@ mod tests {
             Quality::file("javascript:alert(1)", 144),
         ]);
         assert_eq!(HoverPreview::pick_preview_stream(&d, false, ""), None);
-    }
-
-    #[test]
-    fn details_cache_stores_retrieves_and_evicts_past_cap() {
-        let mut preview = HoverPreview::new(false);
-        for i in 0..(CACHE_CAP + 3) {
-            let mut d = Details::default();
-            d.video.id = format!("vid{i:08}");
-            preview.cache_details(d.video.id.clone(), d);
-        }
-        assert_eq!(preview.details_cache.len(), CACHE_CAP);
-        assert!(preview.take_cached_details("vid00000000").is_none());
-        assert!(preview.take_cached_details("vid00000001").is_none());
-        assert!(preview.take_cached_details("vid00000002").is_none());
-        let latest = format!("vid{:08}", CACHE_CAP + 2);
-        assert_eq!(
-            preview.take_cached_details(&latest).map(|d| d.video.id),
-            Some(latest)
-        );
     }
 }

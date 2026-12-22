@@ -91,6 +91,8 @@ pub enum DbOp {
     AddStat(crate::stats::Row),
     ClearStats,
     ReplaceAll(Box<Data>),
+    /// Something that is written as a whole, under its name.
+    Keep(&'static str, String),
     Read(Ask),
     Flush(SyncSender<()>),
     Shutdown,
@@ -633,6 +635,12 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
             data.settings = s;
         }
     }
+    let kept = |name: &str| -> String {
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", params![name], |r| r.get(0))
+            .unwrap_or_default()
+    };
+    data.tabs = kept("tabs");
+    data.alerts = serde_json::from_str(&kept("alerts")).unwrap_or_default();
 
     if let Ok(mut st) = conn.prepare(
         "SELECT channel_id, name, avatar FROM subscriptions ORDER BY LOWER(name) ASC",
@@ -873,6 +881,12 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
                     params![json],
                 )?;
             }
+        }
+        DbOp::Keep(name, text) => {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                params![name, text],
+            )?;
         }
         DbOp::UpsertSub(s, now) => {
             conn.execute(
@@ -1178,6 +1192,12 @@ fn write_all_tx(conn: &Connection, data: &Data) -> rusqlite::Result<()> {
     if let Ok(json) = serde_json::to_string(&data.settings) {
         tx.execute(
             "INSERT INTO settings (key, value) VALUES ('app', ?1)",
+            params![json],
+        )?;
+    }
+    if let Ok(json) = serde_json::to_string(&data.alerts) {
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('alerts', ?1)",
             params![json],
         )?;
     }

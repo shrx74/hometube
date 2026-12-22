@@ -257,20 +257,40 @@ pub struct App {
     /// When "Check again" was pressed.
     pub look_asked: Option<Instant>,
     started: Instant,
-    scroller: Scroller,
+    pub scroller: Scroller,
     pub swipe: SwipeNav,
     pub no_swipe_rects: Vec<Rect>,
     pub pending_swipe: Option<SwipeDir>,
     pub preview: HoverPreview,
+    pub ahead: crate::ahead::Ahead,
     /// Keys that scroll: how far, in points or in screenfuls.
     nudge: Option<Nudge>,
     beats: Vec<(Instant, Duration)>,
     checking: Option<Fetch<String>>,
     checked_at: f64,
-    past: Vec<Entry>,
-    future: Vec<Entry>,
-    now: Entry,
+    /// The pages of the tab on screen; see `tabs` for how it gets here.
+    pub past: Vec<Entry>,
+    pub future: Vec<Entry>,
+    pub now: Entry,
     next_key: u64,
+    pub tabs: Vec<crate::tabs::Tab>,
+    /// The place in `tabs` of the one on screen.
+    pub here: usize,
+    /// The name-number of the tab whose video plays, or played last.
+    pub stage: u64,
+    /// At work for a tab that isn't on screen.
+    pub behind: bool,
+    /// Players without a tab, kept for the next video.
+    pub spare: Vec<Player>,
+    /// Tabs that were closed, and where they were.
+    pub closed: Vec<(usize, crate::tabs::Tab)>,
+    pub tab_ids: u64,
+    /// Counts the times a tab was looked at.
+    pub uses: u64,
+    /// The tab being dragged, and where in it the pointer took hold.
+    pub tab_drag: Option<(u64, f32)>,
+    pub strip_at: f32,
+    pub strip_seen: (usize, usize),
     pub fullscreen: bool,
     /// The small always-on-top player window: the size to go back to.
     pub popout: Option<egui::Vec2>,
@@ -283,19 +303,15 @@ pub struct App {
     /// The look for a newer HomeTube, and what it found.
     update_job: Option<Fetch<Option<String>>>,
     pub new_version: Option<String>,
-    /// When the subscriptions are looked at again for the bell (app clock seconds).
-    next_feed_check: f64,
-    /// Newest upload already announced on the desktop.
-    notified_upto: i64,
-    /// Unseen uploads, shown as a count on the bell.
-    pub new_count: usize,
-    drawer: bool,
+    pub bell: crate::alerts::Bell,
+    pub held: Option<crate::watch::Held>,
+    pub drawer: bool,
     more_subs: bool,
-    query: String,
-    asked_query: String,
+    pub query: String,
+    pub asked_query: String,
     suggestions: Vec<String>,
     suggesting: Option<Fetch<Vec<String>>>,
-    search_open: bool,
+    pub search_open: bool,
     picked: Option<usize>,
     focus_search: bool,
     pub dialog: Option<Dialog>,
@@ -329,6 +345,7 @@ pub struct App {
     pub touched: Instant,
     pub discord: crate::discord::Discord,
     pub discord_input: String,
+    pub keeper: crate::kept::Keeper,
     /// The shortcut being chosen in Settings: what for, and the keys it takes the place of.
     pub recording: Option<(&'static str, Option<String>)>,
     pub sub_feed: Load<Vec<Video>>,
@@ -494,6 +511,7 @@ impl App {
             swipe: SwipeNav::default(),
             no_swipe_rects: Vec::new(),
             pending_swipe: None,
+            ahead: Default::default(),
             nudge: None,
             beats: Vec::new(),
             checking: None,
@@ -502,6 +520,17 @@ impl App {
             future: Vec::new(),
             now: Entry::default(),
             next_key: 1,
+            tabs: Vec::new(),
+            here: 0,
+            stage: 0,
+            behind: false,
+            spare: Vec::new(),
+            closed: Vec::new(),
+            tab_ids: 0,
+            uses: 0,
+            tab_drag: None,
+            strip_at: 0.0,
+            strip_seen: (0, 0),
             fullscreen: false,
             popout: None,
             sleep: None,
@@ -512,9 +541,8 @@ impl App {
                 Fetch::run(ctx, move || crate::updates::newer_version(&proxy))
             }),
             new_version: None,
-            next_feed_check: 0.0,
-            notified_upto: 0,
-            new_count: 0,
+            bell: Default::default(),
+            held: None,
             drawer: false,
             more_subs: false,
             query: String::new(),
@@ -548,6 +576,7 @@ impl App {
             touched: Instant::now(),
             discord: Default::default(),
             discord_input: st_init.discord_app.clone(),
+            keeper: Default::default(),
             recording: None,
             sub_feed: Load::Idle,
             sub_feed_for: 0,
@@ -583,27 +612,27 @@ impl App {
             opts,
         };
         let first = app.opts.open.clone();
-        let landing = if app.opts.screenshot.is_some() {
-            Route::Home
-        } else {
-            match app.store.data.settings.landing.as_str() {
-                "subscriptions" => Route::Subscriptions,
-                "playlists" => Route::Playlists,
-                "later" => Route::Later,
-                "history" => Route::History,
-                _ => Route::Home,
-            }
-        };
-        app.now = app.entry_for(landing);
         app.downloads.library.look(&app.download_root(), 0);
-        if let Some(what) = first {
-            app.open_named(&what);
-        }
+        app.open_tabs(ctx, first.as_deref());
         app
     }
 
+    /// The page that a new window or tab starts with.
+    pub fn landing(&self) -> Route {
+        if self.opts.screenshot.is_some() {
+            return Route::Home;
+        }
+        match self.store.data.settings.landing.as_str() {
+            "subscriptions" => Route::Subscriptions,
+            "playlists" => Route::Playlists,
+            "later" => Route::Later,
+            "history" => Route::History,
+            _ => Route::Home,
+        }
+    }
+
     /// Opens a page named on the command line: a video address or "search:cats", "history"…
-    fn open_named(&mut self, what: &str) {
+    pub fn open_named(&mut self, what: &str) {
         let (name, rest) = what.split_once(':').unwrap_or((what, ""));
         let route = match name {
             "home" => Route::Home,
@@ -663,7 +692,7 @@ impl App {
         self.now.route.clone().unwrap_or(Route::Home)
     }
 
-    fn entry_for(&mut self, route: Route) -> Entry {
+    pub fn entry_for(&mut self, route: Route) -> Entry {
         self.next_key += 1;
         let mut e = Entry {
             key: self.next_key,
@@ -675,11 +704,13 @@ impl App {
     }
 
     fn go(&mut self, ctx: &egui::Context, route: Route) {
-        self.preview.stop();
-        self.swipe.cancel();
-        self.playlist_drag = None;
-        self.drawer = false;
-        self.search_open = false;
+        if !self.behind {
+            self.preview.stop();
+            self.swipe.cancel();
+            self.playlist_drag = None;
+            self.drawer = false;
+            self.search_open = false;
+        }
         if let Route::Search(q) = &route {
             self.query = q.clone();
             self.asked_query = q.clone();
@@ -728,7 +759,7 @@ impl App {
         }
         self.playlist_search.clear();
         self.playlist_sort = 0;
-        if self.fullscreen || self.popout.is_some() {
+        if (self.fullscreen || self.popout.is_some()) && !self.behind {
             self.toggle_fullscreen(ctx);
         }
         self.screen.menu = None;
@@ -747,7 +778,7 @@ impl App {
         }
     }
 
-    fn arrived(&mut self, ctx: &egui::Context) {
+    pub fn arrived(&mut self, ctx: &egui::Context) {
         if let Some(Route::Watch(id)) = self.now.route.clone() {
             if self.watch.as_ref().is_none_or(|w| w.video.id != id) {
                 let known = self
@@ -794,7 +825,7 @@ impl App {
     }
 
     /// Makes pages and the player follow changed settings live.
-    pub fn settings_changed(&mut self, before: &Settings) {
+    pub fn settings_changed(&mut self, ctx: &egui::Context, before: &Settings) {
         let now = self.store.data.settings.clone();
         motion::set_still(now.less_motion);
         if now.download_dir != before.download_dir {
@@ -807,17 +838,21 @@ impl App {
             match self.api.set_proxy(&now.proxy) {
                 Ok(()) => {
                     self.preview.set_proxy(&now.proxy);
-                    if let Some(e) = &self.engine {
+                    self.ahead.clear();
+                    for e in self.players() {
                         e.set_proxy(&now.proxy);
                     }
                 }
                 Err(e) => self.toast(&e),
             }
         }
+        if now.through_server != before.through_server || now.all_servers() != before.all_servers() {
+            self.ahead.clear();
+        }
         if !now.hover_previews && before.hover_previews {
             self.preview.stop();
         }
-        if let Some(e) = &self.engine {
+        for e in self.players() {
             if now.volume_boost != before.volume_boost {
                 e.set_volume_max(if now.volume_boost { 200 } else { 100 });
             }
@@ -844,6 +879,13 @@ impl App {
         };
         if cut(&now) != cut(before) {
             self.reshow_subtitles();
+            for i in 0..self.tabs.len() {
+                self.in_tab(ctx, i, |app| {
+                    if app.behind {
+                        app.reshow_subtitles();
+                    }
+                });
+            }
         }
         if now.dearrow_server != before.dearrow_server || now.dearrow != before.dearrow {
             self.dearrow.clear();
@@ -859,33 +901,27 @@ impl App {
         if shorts {
             self.sub_feed = Load::Idle;
         }
-        let keep = |e: &Entry| !(now.no_shorts && e.route == Some(Route::Shorts));
-        for back in [true, false] {
-            let side = if back {
-                &mut self.past
-            } else {
-                &mut self.future
-            };
-            let mut entries = std::mem::take(side);
-            entries.retain(keep);
-            for e in &mut entries {
-                if now.no_shorts && matches!(e.route, Some(Route::Channel(_))) {
-                    e.tab = if e.tab == crate::pages::SHORTS_TAB {
-                        0
-                    } else {
-                        e.tab
-                    };
-                }
-                if e.feed.is_some() {
-                    self.fill(e);
-                }
+        self.change_pages(|app, e| {
+            if now.no_shorts && e.route == Some(Route::Shorts) {
+                return false;
             }
-            if back {
-                self.past = entries;
-            } else {
-                self.future = entries;
+            if now.no_shorts
+                && matches!(e.route, Some(Route::Channel(_)))
+                && e.tab == crate::pages::SHORTS_TAB
+            {
+                e.tab = 0;
             }
-        }
+            if e.feed.is_some() {
+                app.fill(e);
+            }
+            true
+        });
+    }
+
+    /// Every player there is, whichever tab has it.
+    fn players(&self) -> impl Iterator<Item = &Player> {
+        let behind = self.tabs.iter().filter_map(|t| t.engine.as_ref());
+        self.engine.iter().chain(behind).chain(&self.spare)
     }
 
     /// The person's own circle: their picture, else their first letter.
@@ -965,11 +1001,17 @@ impl App {
         self.undo = Some(r);
     }
 
-    fn carry_out(&mut self, ctx: &egui::Context) {
+    pub fn carry_out(&mut self, ctx: &egui::Context) {
         for act in std::mem::take(&mut self.acts) {
             match act {
                 Act::Go(r) => self.go(ctx, r),
                 Act::PopOut => self.toggle_popout(ctx),
+                Act::InTab(act, name) => self.open_behind(ctx, *act, name),
+                Act::NewTab => self.new_tab(ctx),
+                Act::ShowTab(id) => self.select_tab(ctx, id),
+                Act::CloseTab(id) => self.close_tab(ctx, id),
+                Act::RefreshTab(id) => self.refresh_tab(ctx, id),
+                Act::PinTab(id) => self.pin_tab(id),
                 Act::Transcript => self.toggle_transcript(ctx),
                 Act::Play {
                     mut video,
@@ -1448,7 +1490,7 @@ impl App {
         if forward {
             self.step(ctx, false);
         }
-        let pressed: Vec<(Key, egui::Modifiers)> = ctx.input(|i| {
+        let pressed: Vec<(Key, egui::Modifiers, bool)> = ctx.input(|i| {
             i.events
                 .iter()
                 .filter_map(|e| match e {
@@ -1456,30 +1498,45 @@ impl App {
                         key,
                         pressed: true,
                         modifiers,
+                        repeat,
                         ..
-                    } => Some((*key, *modifiers)),
+                    } => Some((*key, *modifiers, *repeat)),
                     _ => None,
                 })
                 .collect()
         });
         if self.recording.is_some() {
-            if let Some((key, m)) = pressed.first() {
+            if let Some((key, m, _)) = pressed.first() {
                 self.record_key(*key, *m);
             }
             return;
         }
         let typing =
             ctx.egui_wants_keyboard_input() || self.dialog.is_some() || self.sheet.is_some();
-        for (key, m) in pressed {
+        for (key, m, again) in pressed {
             if typing && !keys::while_typing(key, m) {
                 continue;
             }
-            let own = &self.store.data.settings.keys;
-            let done = keys::meaning(own, key, m).is_some_and(|what| self.shortcut(ctx, what));
+            if let Some(n) = keys::tab_number(key, m) {
+                self.tab_number(ctx, n);
+                continue;
+            }
+            let what = keys::meaning(&self.store.data.settings.keys, key, m);
+            if what == Some(keys::Do::Pause) && self.watch.is_some() {
+                // A held key repeats, which would pause and play in turns.
+                if key == Key::Space && !again {
+                    self.hold_down();
+                }
+                if key == Key::Space || again {
+                    continue;
+                }
+            }
+            let done = what.is_some_and(|what| self.shortcut(ctx, what));
             if !done && !typing && !(m.ctrl || m.command || m.alt) {
                 self.fixed_key(ctx, key, m);
             }
         }
+        self.tend_hold(ctx, typing);
     }
 
     /// Settings asked for a new key and this is it.
@@ -1521,6 +1578,11 @@ impl App {
                 }
                 self.lock_now = true;
             }
+            Do::NewTab => self.new_tab(ctx),
+            Do::CloseTab => self.close_tab(ctx, self.tabs[self.here].id),
+            Do::ReopenTab => self.reopen_tab(ctx),
+            Do::NextTab => self.step_tab(ctx, 1),
+            Do::PreviousTab => self.step_tab(ctx, -1),
             _ if !playing => return false,
             Do::Pause => self.toggle_pause(),
             Do::BackSmall => self.seek_by(-small),
@@ -1774,113 +1836,6 @@ impl App {
         .clicked()
     }
 
-    fn bell(&mut self, ui: &mut Ui, at: egui::Pos2) {
-        let pal = self.pal;
-        let r = icon_button(
-            ui,
-            at,
-            ICON_NOTIFICATIONS.outlined(),
-            &pal,
-            "New from your subscriptions",
-        );
-        if self.new_count > 0 {
-            // YouTube's red count, at the bell's top right.
-            let label = if self.new_count > 9 {
-                "9+".to_string()
-            } else {
-                self.new_count.to_string()
-            };
-            let g = galley(
-                ui.painter(),
-                &label,
-                &spec(medium(11.0), Color32::WHITE, 40.0, 1, 14.0),
-            );
-            let w = (g.size().x + 8.0).max(16.0);
-            let badge = Rect::from_min_size(at + vec2(2.0, -16.0), vec2(w, 16.0));
-            ui.painter().rect_filled(badge, round(8.0), pal.red);
-            ui.painter().galley(
-                badge.center() - g.size() / 2.0,
-                g,
-                Color32::WHITE,
-            );
-        }
-        if r.clicked() {
-            self.want_sub_feed(ui.ctx());
-            // Opening the bell counts as having seen what is in it.
-            if let Load::Ready(list) = &self.sub_feed {
-                let newest = list.iter().map(|v| v.published).max().unwrap_or(0);
-                if newest > self.store.data.settings.feed_seen {
-                    self.store.data.settings.feed_seen = newest;
-                    self.store.touch();
-                }
-            }
-            self.new_count = 0;
-        }
-        let no_shorts = self.no_shorts();
-        let cx = &mut cx!(self);
-        let feed = &self.sub_feed;
-        dropdown(&r, 420.0, &pal, |ui| {
-            let (h, _) = ui.allocate_exact_size(vec2(420.0, 36.0), Sense::hover());
-            text(
-                ui.painter(),
-                h.min + vec2(16.0, 4.0),
-                "New from your subscriptions",
-                spec(medium(16.0), pal.text, 380.0, 1, 22.0),
-            );
-            let list: Vec<&Video> = match feed {
-                Load::Ready(l) => l
-                    .iter()
-                    .filter(|v| !no_shorts || !crate::api::is_short(v))
-                    .take(6)
-                    .collect(),
-                _ => Vec::new(),
-            };
-            for v in &list {
-                let (r, resp) = ui.allocate_exact_size(vec2(420.0, 76.0), Sense::click());
-                {
-                    let t = motion::hover(ui, resp.id, resp.hovered());
-                    ui.painter().rect_filled(r, 0, pal.fill_hover.gamma_multiply(t));
-                }
-                let f =
-                    Rect::from_center_size(pos2(r.left() + 36.0, r.center().y), Vec2::splat(40.0));
-                let known = face_of(cx, v);
-                face(ui, cx, f, &known, &v.author);
-                text(
-                    ui.painter(),
-                    r.min + vec2(68.0, 10.0),
-                    &format!("{}: {}", v.author, v.title),
-                    spec(regular(14.0), pal.text, 220.0, 2, 19.0),
-                );
-                text(
-                    ui.painter(),
-                    r.min + vec2(68.0, 52.0),
-                    &when(v),
-                    spec(regular(12.0), pal.sub, 220.0, 1, 16.0),
-                );
-                let pic =
-                    Rect::from_min_size(pos2(r.right() - 116.0, r.top() + 10.0), vec2(100.0, 56.0));
-                thumb(ui, cx, pic, v, 6.0);
-                if resp.clicked() {
-                    cx.acts.push(play(v));
-                }
-            }
-            if list.is_empty() {
-                let msg = match feed {
-                    Load::Failed(e) => e.clone(),
-                    Load::Busy(_) => "Looking for new videos…".into(),
-                    _ => "Subscribe to channels and their newest videos appear here.".into(),
-                };
-                let (r, _) = ui.allocate_exact_size(vec2(420.0, 90.0), Sense::hover());
-                text(
-                    ui.painter(),
-                    r.min + vec2(16.0, 20.0),
-                    &msg,
-                    spec(regular(14.0), pal.sub, 380.0, 3, 20.0),
-                );
-            }
-        });
-    }
-
     pub fn refresh_page(&mut self, ctx: &egui::Context) {
         self.img.forget_failures();
         self.dearrow.clear();
@@ -1892,8 +1847,12 @@ impl App {
             }
             Route::Watch(_) => {
                 if let Some(w) = self.watch.take() {
-                    let pos = self.status().pos;
+                    let pos = w.place(self.engine.as_ref());
+                    // With new addresses: the old ones may be why it is refreshed.
+                    self.ahead.forget(&w.video.id);
                     self.open_video(ctx, w.video, w.queue, w.queue_title, Some(pos));
+                } else {
+                    self.arrived(ctx);
                 }
             }
             Route::Server => {
@@ -1962,12 +1921,15 @@ impl App {
 
     pub fn switch_account(&mut self, ctx: &egui::Context, id: &str) {
         self.keep_usage();
+        self.keep_tabs(None, true);
         let before = self.store.data.settings.clone();
         if !self.store.switch_account(id) {
             return;
         }
         self.account_avatars.remove(id);
+        self.ahead.clear();
         self.adopt_settings(ctx, &before);
+        self.tabs_of_profile(ctx);
         let label = self
             .store
             .active_account()
@@ -1994,12 +1956,18 @@ impl App {
         self.sponsor_server_input = st.sponsor_server.clone();
         self.dearrow_server_input = st.dearrow_server.clone();
         self.screenshot_dir_input = st.screenshot_dir.clone();
-        self.settings_changed(before);
+        self.settings_changed(ctx, before);
         self.sub_feed = Load::Idle;
         self.rss_refresh = None;
         self.sub_feed_cached.clear();
+        self.forget_bell();
         self.past.clear();
         self.future.clear();
+        for t in &mut self.tabs {
+            t.past.clear();
+            t.future.clear();
+        }
+        self.closed.clear();
         self.dearrow.clear();
         self.refresh_account_counts();
         self.acts.push(Act::Reload);
@@ -2370,9 +2338,7 @@ impl App {
                 regular(10.0),
                 pal.text,
             );
-            if resp.clicked() {
-                self.acts.push(Act::Go(to));
-            }
+            link(&resp, &pal, &mut self.acts, label, || Act::Go(to));
         }
     }
 
@@ -2386,7 +2352,7 @@ impl App {
             .id_salt("guide-scroll")
             .auto_shrink(false)
             .show(&mut c, |ui| {
-                let mut go = None;
+                let mut go = Vec::new();
                 let mut row = |ui: &mut Ui, ic: MaterialIcon, label: &str, to: Route| {
                     let (r, _) = ui.allocate_exact_size(vec2(240.0, 40.0), Sense::hover());
                     let r = Rect::from_min_size(r.min + vec2(12.0, 0.0), vec2(208.0, 40.0));
@@ -2418,9 +2384,7 @@ impl App {
                             20.0,
                         ),
                     );
-                    if resp.clicked() {
-                        go = Some(to);
-                    }
+                    link(&resp, &pal, &mut go, label, || Act::Go(to));
                 };
                 let line = |ui: &mut Ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(240.0, 25.0), Sense::hover());
@@ -2545,9 +2509,8 @@ impl App {
                 };
                 for s in &subs[..shown] {
                     let to = Route::Channel(s.id.clone());
-                    if sub_row(ui, &mut cx!(self), s, self.now.route.as_ref() == Some(&to)) {
-                        jump = Some(to);
-                    }
+                    let resp = sub_row(ui, &mut cx!(self), s, self.now.route.as_ref() == Some(&to));
+                    link(&resp, &pal, &mut self.acts, &s.name, || Act::Go(to));
                 }
                 if subs.is_empty() {
                     let (r, _) = ui.allocate_exact_size(vec2(240.0, 64.0), Sense::hover());
@@ -2624,9 +2587,8 @@ impl App {
                     row(ui, ICON_DNS, "Video server", Route::Server);
                 }
                 ui.add_space(24.0);
-                if let Some(to) = go.or(jump) {
-                    self.acts.push(Act::Go(to));
-                }
+                self.acts.append(&mut go);
+                self.acts.extend(jump.map(Act::Go));
             });
     }
 
@@ -2707,11 +2669,17 @@ impl App {
                         if let Some(stop) = either(ui, "15 more minutes", "Stop for today", true) {
                             if !stop {
                                 self.allow_more(*shorts);
-                                if self.status().paused {
-                                    self.toggle_pause();
-                                }
-                            } else if self.route() == Route::Shorts {
-                                self.acts.push(Act::Go(Route::Home));
+                                self.with_stage(ctx, |app| {
+                                    if app.status().paused {
+                                        app.toggle_pause();
+                                    }
+                                });
+                            } else {
+                                self.with_stage(ctx, |app| {
+                                    if app.route() == Route::Shorts {
+                                        app.acts.push(Act::Go(Route::Home));
+                                    }
+                                });
                             }
                             keep = false;
                         }
@@ -2727,10 +2695,13 @@ impl App {
                             &pal,
                         );
                         if let Some(rest) = either(ui, "Keep watching", "Take a break", true) {
-                            let still = self.status().paused;
-                            if (rest && !still) || (!rest && *paused && still) {
-                                self.toggle_pause();
-                            }
+                            let paused = *paused;
+                            self.with_stage(ctx, |app| {
+                                let still = app.status().paused;
+                                if (rest && !still) || (!rest && paused && still) {
+                                    app.toggle_pause();
+                                }
+                            });
                             keep = false;
                         }
                     }
@@ -2910,9 +2881,11 @@ impl App {
                             edit.request_focus();
                         }
                         if d.at >= 0.0 {
-                            ui.add_space(4.0);
-                            let label = format!("At {}", clock(d.at));
-                            crate::rows::toggle_row(ui, &label, "", &mut self.note_timed, &pal);
+                            let (r, _) = ui.allocate_exact_size(vec2(320.0, 42.0), Sense::hover());
+                            let at = r.min + vec2(0.0, 10.0);
+                            if crate::notes::time_chip(ui, "window", at, d.at, self.note_timed, &pal).clicked() {
+                                self.note_timed = !self.note_timed;
+                            }
                         }
                         let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
                         let at = if self.note_timed { d.at } else { -1.0 };
@@ -3212,10 +3185,7 @@ impl App {
                                 let root = self.download_root();
                                 // A file that is playing is let go first.
                                 let id = format!("{}{}", downloads::FILE, path.display());
-                                if self.watch.as_ref().is_some_and(|w| w.video.id == id) {
-                                    self.close_video();
-                                    self.acts.push(Act::Go(Route::Downloads));
-                                }
+                                self.close_everywhere(ctx, &id);
                                 match downloads::delete(&root, path) {
                                     Ok(()) => self.toast("File deleted"),
                                     Err(e) => self.toast(&e),
@@ -3238,7 +3208,9 @@ impl App {
                             if yes && self.store.delete_account(id) {
                                 self.account_avatars.remove(id);
                                 if was_active {
+                                    self.ahead.clear();
                                     self.adopt_settings(ctx, &before);
+                                    self.tabs_of_profile(ctx);
                                 } else {
                                     self.refresh_account_counts();
                                 }
@@ -3427,7 +3399,7 @@ impl App {
 
 }
 
-fn sub_row(ui: &mut Ui, cx: &mut Cx, s: &Sub, on: bool) -> bool {
+fn sub_row(ui: &mut Ui, cx: &mut Cx, s: &Sub, on: bool) -> egui::Response {
     let (r, _) = ui.allocate_exact_size(vec2(240.0, 40.0), Sense::hover());
     let r = Rect::from_min_size(r.min + vec2(12.0, 0.0), vec2(208.0, 40.0));
     let resp = hit(ui, r, ("sub", &s.id));
@@ -3442,7 +3414,7 @@ fn sub_row(ui: &mut Ui, cx: &mut Cx, s: &Sub, on: bool) -> bool {
         &s.name,
         spec(regular(14.0), cx.pal.text, 140.0, 1, 20.0),
     );
-    resp.clicked()
+    resp
 }
 
 pub fn note(ui: &mut Ui, s: &str, pal: &Pal) {
@@ -3501,45 +3473,64 @@ pub fn rehearse(step: &str) -> Vec<egui::Event> {
         let n = |i: usize| rest.get(i).and_then(|w| w.parse().ok()).unwrap_or(0.0);
         pos2(n(0), n(1))
     };
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
     let button = |pressed| egui::Event::PointerButton {
         pos: at(),
-        button: egui::PointerButton::Primary,
+        button: if what.starts_with("middle-") {
+            egui::PointerButton::Middle
+        } else if what.starts_with("right-") {
+            egui::PointerButton::Secondary
+        } else {
+            egui::PointerButton::Primary
+        },
         pressed,
-        modifiers: Default::default(),
+        modifiers: if what.starts_with("ctrl-") { ctrl } else { Default::default() },
     };
+    // Ctrl stays down until the next step that goes without it.
+    let mods = egui::Event::ModifiersChanged(if what.starts_with("ctrl-") { ctrl } else { Default::default() });
     match what {
-        "move" => vec![egui::Event::PointerMoved(at())],
-        "down" => vec![egui::Event::PointerMoved(at()), button(true)],
-        "up" => vec![egui::Event::PointerMoved(at()), button(false)],
+        "move" => vec![mods, egui::Event::PointerMoved(at())],
+        "down" | "middle-down" | "ctrl-down" | "right-down" => {
+            vec![mods, egui::Event::PointerMoved(at()), button(true)]
+        }
+        "up" | "middle-up" | "ctrl-up" | "right-up" => {
+            vec![mods, egui::Event::PointerMoved(at()), button(false)]
+        }
         "type" => vec![egui::Event::Text(rest.join(" "))],
-        // "wheel -1" is one notch down; "pan -20" moves two fingers, "lift" lets go.
-        "wheel" | "pan" | "lift" => vec![egui::Event::MouseWheel {
+        // "wheel -1" is one notch down; "pan -20" moves two fingers, "swipe 40" sideways; "land"
+        // and "lift" are the fingers coming and going.
+        "wheel" | "pan" | "swipe" | "land" | "lift" => vec![egui::Event::MouseWheel {
             unit: if what == "wheel" {
                 egui::MouseWheelUnit::Line
             } else {
                 egui::MouseWheelUnit::Point
             },
-            delta: vec2(0.0, at().x),
-            phase: if what == "lift" {
-                egui::TouchPhase::End
-            } else {
-                egui::TouchPhase::Move
+            delta: if what == "swipe" { vec2(at().x, 0.0) } else { vec2(0.0, at().x) },
+            phase: match what {
+                "land" => egui::TouchPhase::Start,
+                "lift" => egui::TouchPhase::End,
+                _ => egui::TouchPhase::Move,
             },
             source: egui::MouseWheelSource::Unknown,
             modifiers: Default::default(),
         }],
-        "key" | "shift" | "ctrl" => rest
+        // "hold Space" and "release Space"; holding it again is the keyboard repeating it.
+        "key" | "shift" | "ctrl" | "ctrl-shift" | "hold" | "release" => rest
             .first()
             .and_then(|k| Key::from_name(k))
             .map(|key| {
                 let modifiers = if what == "shift" {
                     egui::Modifiers::SHIFT
                 } else if what == "ctrl" {
-                    egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+                    ctrl
+                } else if what == "ctrl-shift" {
+                    ctrl | egui::Modifiers::SHIFT
                 } else {
                     egui::Modifiers::NONE
                 };
                 [true, false]
+                    .into_iter()
+                    .filter(|down| what != if *down { "release" } else { "hold" })
                     .map(|pressed| egui::Event::Key {
                         key,
                         physical_key: None,
@@ -3547,7 +3538,7 @@ pub fn rehearse(step: &str) -> Vec<egui::Event> {
                         repeat: false,
                         modifiers,
                     })
-                    .to_vec()
+                    .collect()
             })
             .unwrap_or_default(),
         _ => Vec::new(),
@@ -3591,6 +3582,11 @@ impl eframe::App for App {
         }
         self.watch_server(ctx);
         self.tick_video(ctx);
+        if !self.on_stage() {
+            self.with_stage(ctx, |app| app.tick_video(ctx));
+        }
+        self.keep_tabs(Some(ctx), false);
+        self.tell_moment(ctx);
         self.dearrow.tick();
         self.poll_sub_feed();
         self.tick_downloads();
@@ -3605,6 +3601,7 @@ impl eframe::App for App {
                     let kept = crate::import::sanitize_backup(&mut data, &self.store.data.settings);
                     let before = self.store.data.settings.clone();
                     self.store.replace_all(*data);
+                    self.keep_tabs_again();
                     self.adopt_settings(ctx, &before);
                     if !kept.is_empty() {
                         self.toast(&format!(
@@ -3667,8 +3664,10 @@ impl eframe::App for App {
         }
         self.carry_out(ctx);
         self.offer_undo();
-        self.count_usage(ctx);
-        self.tell_discord();
+        self.with_stage(ctx, |app| {
+            app.count_usage(ctx);
+            app.tell_discord();
+        });
         self.poll_password(ctx);
         self.store.save_if_needed(false);
         if self.store.waiting() {
@@ -3689,7 +3688,7 @@ impl eframe::App for App {
         self.frame += if gap > 0.15 { (gap * 60.0) as u64 } else { 1 };
         self.no_swipe_rects.clear();
         self.note_geometry(&ctx);
-        self.media_keys(&ctx);
+        self.with_stage(&ctx, |app| app.media_keys(&ctx));
         self.watch_for_news(&ctx);
         // "System" mode: switch with the computer's light/dark setting.
         if self.store.data.settings.follow_system && self.opts.theme.is_none() {
@@ -3707,8 +3706,10 @@ impl eframe::App for App {
         self.img.tick();
         self.keys(&ctx);
 
-        let all = ui.max_rect();
-        ui.painter().rect_filled(all, 0, self.pal.bg);
+        let window = ui.max_rect();
+        ui.painter().rect_filled(window, 0, self.pal.bg);
+        // Below the tabs, which make way for a video that fills the window.
+        let mut all = window;
         let on_watch = matches!(self.route(), Route::Watch(_));
         if self.popout.is_some() && !on_watch {
             self.toggle_popout(&ctx);
@@ -3718,6 +3719,7 @@ impl eframe::App for App {
             let mode = if self.popout.is_some() { Mode::Mini } else { Mode::Full };
             self.player(ui, all, mode);
         } else {
+            all.min.y += crate::tabs::STRIP;
             let bar = Rect::from_min_size(all.min, vec2(all.width(), 56.0));
             let gw = self.guide_width(all.width());
             let side = Rect::from_min_max(bar.left_bottom(), pos2(all.left() + gw, all.bottom()));
@@ -3740,6 +3742,7 @@ impl eframe::App for App {
                 self.mini_guide(ui, side);
             }
             self.masthead(ui, bar);
+            self.tab_strip(ui, window.with_max_y(all.top()));
 
             if self.watch.is_some() && !on_watch && self.route() != Route::Shorts {
                 self.miniplayer(&ctx, page);
@@ -3762,15 +3765,26 @@ impl eframe::App for App {
             &ctx,
             self.store.data.settings.hover_previews,
             blocked_by_ui,
-            &self.api,
+            &self.ahead,
+            &self.api.base(),
             self.store.data.settings.through_server,
             &self.download_root(),
         );
+        self.look_ahead(&ctx);
         if self.scroller.moving() || self.swipe.moving() {
             ctx.request_repaint();
         }
         self.show_swipe(&ctx, all);
         self.show_toast(&ctx, all);
+        // Ctrl opens whatever was clicked in a new tab, also where a link doesn't say its name.
+        if ctx.input(|i| i.modifiers.command && i.pointer.primary_released()) {
+            for act in &mut self.acts {
+                if matches!(act, Act::Go(_) | Act::Play { .. }) {
+                    let plain = std::mem::replace(act, Act::NewTab);
+                    *act = Act::InTab(Box::new(plain), String::new());
+                }
+            }
+        }
         self.carry_out(&ctx);
         self.nudge = None;
         self.rehearsed.clear();
@@ -3789,7 +3803,7 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// A newer HomeTube, and new uploads from subscriptions (looked at every 30 minutes).
+    /// A newer HomeTube, and new uploads from subscriptions.
     fn watch_for_news(&mut self, ctx: &egui::Context) {
         if let Some(res) = self.update_job.as_ref().and_then(|j| j.take()) {
             self.update_job = None;
@@ -3802,62 +3816,7 @@ impl App {
                 }
             }
         }
-        if !self.store.data.settings.notify_new {
-            self.new_count = 0;
-            return;
-        }
-        let now = self.clock();
-        if now >= self.next_feed_check && self.up() && !self.store.active_subs().is_empty() {
-            let first = self.next_feed_check == 0.0;
-            self.next_feed_check = now + 1800.0;
-            ctx.request_repaint_after(Duration::from_secs(1801));
-            if first {
-                self.want_sub_feed(ctx);
-            } else if !matches!(self.sub_feed, Load::Busy(_)) && self.rss_refresh.is_none() {
-                self.refresh_sub_feed(ctx);
-            }
-        }
-        let Load::Ready(list) = &self.sub_feed else { return };
-        let no_shorts = self.no_shorts();
-        let newest = list.iter().map(|v| v.published).max().unwrap_or(0);
-        let seen = self.store.data.settings.feed_seen;
-        if seen == 0 {
-            // First run: what is there now counts as seen.
-            if newest > 0 {
-                self.store.data.settings.feed_seen = newest;
-                self.store.touch();
-            }
-            return;
-        }
-        let fresh: Vec<&Video> = list
-            .iter()
-            .filter(|v| v.published > seen && !v.upcoming)
-            .filter(|v| !no_shorts || !crate::api::is_short(v))
-            .filter(|v| !self.store.is_blocked_video(v))
-            .collect();
-        self.new_count = fresh.len();
-        let top = fresh.iter().map(|v| v.published).max().unwrap_or(0);
-        if self.notified_upto == 0 {
-            // What was waiting at start shows on the bell, without a desktop note.
-            self.notified_upto = top.max(seen);
-        } else if top > self.notified_upto {
-            self.notified_upto = top;
-            // Only uploads that arrive while the app is open, and only when it's in the background.
-            if !ctx.input(|i| i.focused) && self.opts.screenshot.is_none() {
-                let mut newest_first = fresh.clone();
-                newest_first.sort_by_key(|v| std::cmp::Reverse(v.published));
-                let body: Vec<String> = newest_first
-                    .iter()
-                    .take(3)
-                    .map(|v| format!("{}: {}", v.author, v.title))
-                    .collect();
-                let summary = match fresh.len() {
-                    1 => "1 new video".to_string(),
-                    n => format!("{n} new videos"),
-                };
-                crate::updates::notify(&summary, &body.join("\n"));
-            }
-        }
+        self.watch_channels(ctx);
     }
 
     /// Leaves everything saved and stopped, for the end or for the password page.
@@ -3870,13 +3829,14 @@ impl App {
 
     fn put_away(&mut self) {
         self.keep_usage();
+        self.keep_tabs(None, true);
         self.store.save_if_needed(true);
         if let (Some(g), None) = (self.geometry, &self.opts.screenshot) {
             crate::window::save(&self.data_dir, g);
         }
         self.discord.stop();
         self.preview.shutdown();
-        self.engine = None;
+        self.drop_players();
         self.downloads.close();
         if self.store.has_password() {
             if !self.opts.read_only() {
@@ -3896,32 +3856,36 @@ impl App {
         }
         let s = self.status();
         let playing = s.loaded && !s.paused && !s.ended;
-        let now = self.watch.as_ref().filter(|_| playing).map(|w| {
+        let now = self.watch.as_ref().filter(|_| playing).filter(|w| !w.video.title.is_empty()).map(|w| {
             let v = &w.video;
-            let clock = crate::util::now();
-            let speed = st.speed.max(0.1) as f64;
-            let start = clock - (s.pos / speed) as i64;
+            let mut a = crate::discord::Activity { title: v.title.clone(), ..Default::default() };
+            if st.discord_time {
+                let speed = if v.live { 1.0 } else { st.speed.max(0.1) as f64 };
+                let start = crate::util::now() - (s.pos / speed) as i64;
+                a.start = Some(start);
+                a.end = (!v.live && s.dur > 0.0).then(|| start + (s.dur / speed) as i64);
+            }
+            // Files that didn't come from YouTube have no page and no picture there.
             let id = crate::downloads::real_id(&v.id).filter(|id| is_id(id));
-            let mut a = crate::discord::Activity {
-                title: "A video".into(),
-                start,
-                end: (!v.live && s.dur > 0.0).then(|| start + (s.dur / speed) as i64),
-                ..Default::default()
-            };
-            if st.discord_title {
-                a.title = v.title.clone();
+            if let (Some(id), true) = (id, st.discord_picture) {
+                a.picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
+            }
+            if let (Some(id), true) = (id, st.discord_link) {
+                a.link = format!("{}/watch?v={id}", crate::util::INVIDIOUS);
+                if v.author_id.starts_with("UC") {
+                    a.channel_link = format!("{}/channel/{}", crate::util::INVIDIOUS, v.author_id);
+                }
+            }
+            if st.discord_channel {
                 a.channel = v.author.clone();
-                if let Some(id) = id {
-                    // Never the address of the person's own server.
-                    a.picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
-                    if st.discord_link {
-                        a.link = format!("https://www.youtube.com/watch?v={id}");
-                    }
+                a.face = crate::discord::public_face(&v.avatar);
+                if a.face.is_empty() && !v.author_id.is_empty() {
+                    a.face = crate::discord::public_face(&self.store.known_avatar(&v.author_id));
                 }
             }
             a
         });
-        let app = st.discord_app.clone();
+        let app = crate::discord::app_id(&st.discord_app).to_string();
         self.discord.show(&app, now);
     }
 

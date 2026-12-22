@@ -12,6 +12,9 @@ const TOUCHPAD: f32 = 3.5;
 const SPRING: f32 = 34.0;
 /// How long a flick rolls, in seconds until about a third of the speed is left.
 const ROLL: f32 = 0.45;
+/// Fingers report at their own pace, which isn't the screen's: some frames would get two
+/// reports and others none. Each movement is spread over about this many seconds instead.
+const EVEN: f32 = 0.011;
 
 pub struct Scroller {
     /// The person's own setting: 1 is normal.
@@ -20,6 +23,8 @@ pub struct Scroller {
     /// What the wheel asked for and the page hasn't covered yet, and how fast it is moving.
     left: Vec2,
     speed: Vec2,
+    /// Movement of the fingers that the page hasn't made yet.
+    finger: Vec2,
     /// Speed of a flick after the fingers have lifted.
     fling: Vec2,
     recent: VecDeque<(f64, Vec2)>,
@@ -34,6 +39,7 @@ impl Default for Scroller {
             last: None,
             left: Vec2::ZERO,
             speed: Vec2::ZERO,
+            finger: Vec2::ZERO,
             fling: Vec2::ZERO,
             recent: VecDeque::new(),
             touching: false,
@@ -45,12 +51,16 @@ impl Default for Scroller {
 impl Scroller {
     /// True while the page is still moving by itself.
     pub fn moving(&self) -> bool {
-        self.left != Vec2::ZERO || self.fling != Vec2::ZERO || self.open && !self.touching
+        self.left != Vec2::ZERO
+            || self.finger != Vec2::ZERO
+            || self.fling != Vec2::ZERO
+            || self.open && !self.touching
     }
 
     fn stop(&mut self) {
         self.left = Vec2::ZERO;
         self.speed = Vec2::ZERO;
+        self.finger = Vec2::ZERO;
         self.fling = Vec2::ZERO;
     }
 
@@ -137,6 +147,7 @@ impl Scroller {
                     }
                     TouchPhase::Cancel => {
                         self.touching = false;
+                        self.finger = Vec2::ZERO;
                         self.recent.clear();
                     }
                 }
@@ -146,7 +157,13 @@ impl Scroller {
                         self.recent.pop_front();
                     }
                 }
-                out += delta;
+                for d in 0..2 {
+                    // Turning round answers at once.
+                    if delta[d] * self.finger[d] < 0.0 {
+                        self.finger[d] = 0.0;
+                    }
+                }
+                self.finger += delta;
             } else {
                 self.fling = Vec2::ZERO;
                 self.touching = false;
@@ -188,6 +205,14 @@ impl Scroller {
                 }
             }
         }
+        if self.finger != Vec2::ZERO {
+            let part = self.finger * (1.0 - (-dt / EVEN).exp());
+            self.finger -= part;
+            out += part;
+            if self.finger.length() < 0.4 {
+                out += std::mem::take(&mut self.finger);
+            }
+        }
         if self.fling != Vec2::ZERO {
             let keep = (-dt / ROLL).exp();
             out += self.fling * ROLL * (1.0 - keep);
@@ -206,7 +231,7 @@ impl Scroller {
                 modifiers: Modifiers::NONE,
             })
         };
-        let coasting = self.left != Vec2::ZERO || self.fling != Vec2::ZERO;
+        let coasting = self.left != Vec2::ZERO || self.finger != Vec2::ZERO || self.fling != Vec2::ZERO;
         if out != Vec2::ZERO {
             if !self.open {
                 self.open = true;
@@ -255,6 +280,8 @@ enum SwipeState {
 pub struct SwipeNav {
     state: SwipeState,
     last_now: Option<f64>,
+    /// The system says when fingers land and lift. Without that, a pause has to do for lifting.
+    phased: bool,
 }
 
 impl SwipeNav {
@@ -317,6 +344,7 @@ impl SwipeNav {
 
         let mut triggered = None;
         match self.state {
+            _ if self.phased => {}
             SwipeState::Tracking { dir, offset, last } if now - last > Self::IDLE_TIMEOUT => {
                 if offset >= Self::TRIGGER {
                     triggered = Some(dir);
@@ -333,8 +361,14 @@ impl SwipeNav {
             _ => {}
         }
 
-        events.retain(|e| {
+        events.retain_mut(|e| {
             match e {
+                // The pointer went elsewhere, and the news of the fingers with it.
+                Event::PointerGone | Event::WindowFocused(false) => {
+                    self.state = SwipeState::Idle;
+                    self.phased = false;
+                    true
+                }
                 Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } => {
                     self.state = SwipeState::Idle;
                     true
@@ -357,6 +391,7 @@ impl SwipeNav {
                     };
                     match phase {
                         TouchPhase::Start => {
+                            self.phased = true;
                             self.state = if allowed {
                                 SwipeState::Pending {
                                     accum: Vec2::ZERO,
@@ -448,7 +483,9 @@ impl SwipeNav {
                                 } else {
                                     self.state = SwipeState::SpringBack { dir, offset };
                                 }
-                                false
+                                // The page hears that the fingers are gone, but doesn't roll.
+                                *phase = TouchPhase::Cancel;
+                                true
                             }
                             _ => {
                                 self.state = SwipeState::Idle;
@@ -546,10 +583,18 @@ mod tests {
         let mut s = Scroller::default();
         let mut kept = vec![wheel(MouseWheelUnit::Point, -10.0, TouchPhase::Move)];
         s.frame(1.0, &mut kept);
-        let once = kept.clone();
         s.touching = true;
-        s.frame(1.25, &mut kept);
-        assert_eq!(kept, once);
+        for i in 1..5 {
+            s.frame(1.0 + i as f64 * 0.25, &mut kept);
+        }
+        let all: f32 = kept
+            .iter()
+            .map(|e| match e {
+                Event::MouseWheel { delta, .. } => delta.y,
+                _ => 0.0,
+            })
+            .sum();
+        assert!((all + 10.0 * TOUCHPAD).abs() < 0.1, "{all}");
     }
 
     #[test]
@@ -603,7 +648,7 @@ mod tests {
 
         let mut end = vec![tp_wheel(0.0, 0.0, TouchPhase::End)];
         assert_eq!(nav.frame(t, &mut end, true, true, true), Some(SwipeDir::Back));
-        assert!(end.is_empty());
+        assert_eq!(end, [tp_wheel(0.0, 0.0, TouchPhase::Cancel)]);
         assert!(!nav.moving());
     }
 
@@ -628,7 +673,59 @@ mod tests {
             nav.frame(t, &mut end, true, true, true),
             Some(SwipeDir::Forward)
         );
-        assert!(end.is_empty());
+        assert_eq!(end, [tp_wheel(0.0, 0.0, TouchPhase::Cancel)]);
+    }
+
+    #[test]
+    fn a_swipe_waits_for_the_fingers_to_lift() {
+        for lands in [true, false] {
+            let mut nav = SwipeNav::default();
+            let mut t = 1.0;
+            let mut ev = vec![tp_wheel(150.0, 0.0, TouchPhase::Move)];
+            if lands {
+                ev.insert(0, tp_wheel(0.0, 0.0, TouchPhase::Start));
+            }
+            assert_eq!(nav.frame(t, &mut ev, true, true, true), None);
+            let mut went = None;
+            for _ in 0..200 {
+                t += 0.016;
+                went = went.or(nav.frame(t, &mut Vec::new(), true, true, true));
+            }
+            // Where nobody says that fingers lift, resting them has to be enough.
+            assert_eq!(went.is_none(), lands);
+            if lands {
+                // Going back before lifting calls it off.
+                let mut back = vec![tp_wheel(-100.0, 0.0, TouchPhase::Move)];
+                assert_eq!(nav.frame(t, &mut back, true, true, true), None);
+                let mut end = vec![tp_wheel(0.0, 0.0, TouchPhase::End)];
+                assert_eq!(nav.frame(t, &mut end, true, true, true), None);
+            }
+        }
+    }
+
+    #[test]
+    fn uneven_reports_move_the_page_evenly() {
+        // 120 reports a second on a screen that draws 165 times, as while a video plays.
+        let (mut s, mut t, mut sent, mut seen) = (Scroller::default(), 5.0, 0.0, Vec::new());
+        let start = wheel(MouseWheelUnit::Point, 0.0, TouchPhase::Start);
+        s.frame(t, &mut vec![start]);
+        for _ in 0..165 {
+            t += 1.0 / 165.0;
+            let mut ev = Vec::new();
+            while 5.0 + (sent + 1.0) / 120.0 <= t {
+                sent += 1.0;
+                ev.push(wheel(MouseWheelUnit::Point, -5.0, TouchPhase::Move));
+            }
+            s.frame(t, &mut ev);
+            seen.push(ev.iter().map(|e| match e {
+                Event::MouseWheel { delta, .. } => -delta.y,
+                _ => 0.0,
+            }).sum::<f32>());
+        }
+        let far = sent as f32 * 5.0 * TOUCHPAD;
+        assert!(far - seen.iter().sum::<f32>() < 45.0, "stays close to the fingers");
+        let usual = far / 165.0;
+        assert!(seen[20..].iter().all(|d| (d / usual - 1.0).abs() < 0.5), "{seen:?}");
     }
 
     #[test]

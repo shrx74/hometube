@@ -158,8 +158,6 @@ pub struct Settings {
     pub hover_previews: bool,
     /// A count on the bell, and a desktop note while HomeTube is in the background.
     pub notify_new: bool,
-    /// Newest upload time (unix seconds) already seen in the bell.
-    pub feed_seen: i64,
     /// Look once a day whether a newer HomeTube is out.
     pub update_check: bool,
     /// The newest version already mentioned, so it is said only once.
@@ -206,6 +204,8 @@ pub struct Settings {
     pub round_corners: bool,
     /// Default page on startup: "home", "subscriptions", "playlists", "later", "history".
     pub landing: String,
+    /// Open the tabs from last time again.
+    pub keep_tabs: bool,
     /// Active subscription profile ID (empty = All Subscriptions).
     pub active_profile: String,
     /// Where downloads go; empty is "hometube" in the person's videos.
@@ -236,10 +236,14 @@ pub struct Settings {
     pub seek_small: u32,
     pub seek_big: u32,
     pub volume_step: u32,
-    /// Show what is playing on Discord, under the person's own Discord application.
+    /// Show on Discord what is playing.
     pub discord: bool,
+    /// What Discord knows this app by, where none is built in.
     pub discord_app: String,
-    pub discord_title: bool,
+    /// What it shows besides the title.
+    pub discord_picture: bool,
+    pub discord_channel: bool,
+    pub discord_time: bool,
     pub discord_link: bool,
     /// Ask for the password again after so many minutes without a touch; 0 is never.
     pub lock_after: u32,
@@ -330,7 +334,6 @@ impl Default for Settings {
             sponsor_server: crate::sponsor::SERVER.into(),
             hover_previews: true,
             notify_new: true,
-            feed_seen: 0,
             update_check: true,
             update_seen: String::new(),
             audio_lang: String::new(),
@@ -365,6 +368,7 @@ impl Default for Settings {
             card_faces: true,
             round_corners: true,
             landing: "home".into(),
+            keep_tabs: true,
             active_profile: String::new(),
             download_dir: String::new(),
             dl: Default::default(),
@@ -386,7 +390,9 @@ impl Default for Settings {
             volume_step: 5,
             discord: false,
             discord_app: String::new(),
-            discord_title: true,
+            discord_picture: true,
+            discord_channel: true,
+            discord_time: true,
             discord_link: true,
             lock_after: 0,
         }
@@ -409,6 +415,11 @@ pub struct Data {
     pub sponsor_allowlist: Vec<BlockedChannel>,
     pub notes: Vec<Note>,
     pub stats: Vec<crate::stats::Row>,
+    /// The notifications, and which channels send none.
+    pub alerts: crate::alerts::Alerts,
+    /// The open tabs, as `kept.rs` writes them. Not part of a backup.
+    #[serde(skip)]
+    pub tabs: String,
 }
 
 pub struct Store {
@@ -728,6 +739,17 @@ impl Store {
         }
         if now {
             self.db.flush();
+        }
+    }
+
+    pub fn save_tabs(&mut self, text: String) {
+        self.data.tabs = text.clone();
+        self.db.send(DbOp::Keep("tabs", text));
+    }
+
+    pub fn save_alerts(&self) {
+        if let Ok(text) = serde_json::to_string(&self.data.alerts) {
+            self.db.send(DbOp::Keep("alerts", text));
         }
     }
 
