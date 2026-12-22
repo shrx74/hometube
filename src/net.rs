@@ -21,11 +21,36 @@ pub struct Rule {
     pub youtube: bool,
 }
 
+/// Whether video comes through the person's own server. "Never contact YouTube" needs that too.
+pub fn via_server(s: &Settings) -> bool {
+    s.through_server || s.strict_server_only
+}
+
+/// What may be done about a video the person's own server can't give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beyond {
+    /// Get it from YouTube directly.
+    Fetch,
+    /// Only once the person says so.
+    Ask,
+    Never,
+}
+
+impl Beyond {
+    pub fn of(s: &Settings, agreed: bool) -> Self {
+        match (s.strict_server_only, s.through_server && !agreed) {
+            (true, _) => Self::Never,
+            (_, true) => Self::Ask,
+            _ => Self::Fetch,
+        }
+    }
+}
+
 impl Rule {
     pub fn of(s: &Settings) -> Self {
         Self {
             proxy: s.proxy.trim().into(),
-            youtube: !s.through_server && !s.strict_server_only,
+            youtube: !via_server(s),
         }
     }
 
@@ -337,7 +362,11 @@ pub fn for_ffmpeg(proxy: &str) -> Result<Option<String>, String> {
     if read_proxy(proxy)?.is_none() {
         return Ok(None);
     }
-    crate::bridge::shared(proxy).map(Some)
+    crate::bridge::shared(&Rule {
+        proxy: proxy.into(),
+        youtube: true,
+    })
+    .map(Some)
 }
 
 #[cfg(test)]
@@ -460,6 +489,9 @@ mod tests {
             (s.through_server, s.strict_server_only) = (via, never);
             assert_eq!(Rule::of(&s).youtube, usual, "{via} {never}");
             assert_eq!(Rule::agreed(&s).youtube, agreed, "{via} {never}");
+            assert_eq!(Beyond::of(&s, false) == Beyond::Fetch, usual);
+            assert_eq!(Beyond::of(&s, true) == Beyond::Fetch, agreed);
+            assert_eq!(Beyond::of(&s, false) == Beyond::Never, never);
         }
         let c = Client::new(&rule("", false), Patience::default());
         let e = c.get("https://youtu.be/x", &[], None).unwrap_err();
@@ -516,5 +548,17 @@ mod tests {
         ] {
             assert_eq!(joined(from, to).unwrap(), all);
         }
+    }
+
+    #[test]
+    fn only_this_computer_counts_as_this_computer() {
+        let near = |url: &str| host_of(url).is_some_and(|h| is_this_computer(&h));
+        assert!(near("http://127.0.0.1:28473/api/v1/trending"));
+        assert!(near("http://localhost:3000/"));
+        assert!(near("http://[::1]:28473/"));
+        assert!(near("http://127.0.0.2/"));
+        assert!(!near("https://sponsor.ajay.app/"));
+        assert!(!near("https://127.0.0.1.evil.com/"));
+        assert!(!near("https://localhost.example/"));
     }
 }

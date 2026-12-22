@@ -198,6 +198,8 @@ pub struct Details {
     pub storyboard: Option<String>,
     pub chapters: Vec<(f64, String)>,
     pub problem: Option<String>,
+    /// YouTube itself may have it, but the person hasn't said that it may be asked.
+    pub ask: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -538,30 +540,6 @@ pub fn clean_address(raw: &str) -> String {
     } else {
         format!("http://{raw}")
     }
-}
-
-pub fn is_loopback_url(url: &str) -> bool {
-    let Some((raw_host, _)) = split_url(url) else {
-        return false;
-    };
-    let authority = raw_host.split(['?', '#']).next().unwrap_or(raw_host);
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        let Some((ipv6, after)) = rest.split_once(']') else {
-            return false;
-        };
-        if !after.is_empty() && !after.starts_with(':') {
-            return false;
-        }
-        ipv6
-    } else {
-        authority.split_once(':').map_or(authority, |(h, _)| h)
-    };
-    let lower = host.to_ascii_lowercase();
-    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
-        || lower
-            .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub fn encode(s: &str) -> String {
@@ -1604,6 +1582,7 @@ fn details(v: &Value, base: &str) -> Details {
             .collect(),
         storyboard,
         problem: some(st(v, "error")),
+        ask: false,
     }
 }
 
@@ -1762,17 +1741,6 @@ mod tests {
         assert!(!tok.is_cancelled());
         tok.cancel();
         assert!(tok.is_cancelled());
-    }
-
-    #[test]
-    fn is_loopback_url_checks_hosts_strictly() {
-        assert!(is_loopback_url("http://127.0.0.1:28473/api/v1/trending"));
-        assert!(is_loopback_url("http://localhost:3000/"));
-        assert!(is_loopback_url("http://[::1]:28473/"));
-        assert!(is_loopback_url("http://127.0.0.2/"));
-        assert!(!is_loopback_url("https://sponsor.ajay.app/"));
-        assert!(!is_loopback_url("https://127.0.0.1.evil.com/"));
-        assert!(!is_loopback_url("https://localhost.example/"));
     }
 
     /// Answers each address by `what` and notes what was asked.

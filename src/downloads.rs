@@ -425,20 +425,25 @@ struct Tools {
 }
 
 pub(crate) fn fetch_bytes(url: &str, proxy: &str) -> Result<Vec<u8>, String> {
-    let mut cfg = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(900)));
-    match crate::net::validate_proxy(proxy)? {
-        Some(p) => cfg = cfg.proxy(Some(p)),
-        None => cfg = cfg.proxy(None),
+    // Only ever asks GitHub, so the switches about YouTube have no say in it.
+    let rule = crate::net::Rule {
+        proxy: proxy.into(),
+        youtube: false,
+    };
+    let patience = crate::net::Patience {
+        connect: Duration::from_secs(10),
+        whole: Some(Duration::from_secs(900)),
+        ..Default::default()
+    };
+    let failed = |e: String| format!("The downloader couldn't be fetched: {e}");
+    let mut resp = crate::net::Client::new(&rule, patience)
+        .get(url, &[], None)
+        .map_err(failed)?;
+    if !resp.status().is_success() {
+        return Err(failed(format!("the answer was {}", resp.status())));
     }
-    let agent: ureq::Agent = cfg.build().into();
-    agent
-        .get(url)
-        .header("User-Agent", "yt-dlp-updater")
-        .call()
-        .and_then(|mut r| r.body_mut().with_config().limit(200 << 20).read_to_vec())
-        .map_err(|e| format!("The downloader couldn't be fetched: {e}"))
+    let body = resp.body_mut().with_config().limit(200 << 20);
+    body.read_to_vec().map_err(|e| failed(e.to_string()))
 }
 
 /// The file for this computer in yt-dlp's list of releases.
@@ -2792,6 +2797,7 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
         storyboard: None,
         chapters,
         problem: None,
+        ask: false,
     })
 }
 

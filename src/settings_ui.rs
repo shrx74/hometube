@@ -158,12 +158,6 @@ fn fits(row: &Found, tab: &str, words: &[String]) -> Option<u8> {
     Some(worst)
 }
 
-fn is_socks5(url: &str) -> bool {
-    url.trim()
-        .get(..6)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("socks5"))
-}
-
 impl App {
     pub fn settings_view(&mut self, ui: &mut Ui) {
         let view = ui.max_rect();
@@ -1481,14 +1475,14 @@ impl App {
             toggle_row(
                 ui,
                 "Stream through your server",
-                "Keep video streams off YouTube directly",
+                "Videos come from your server. If it can't give one, you are asked before YouTube is",
                 &mut s.through_server,
                 &pal,
             );
             toggle_row(
                 ui,
                 "Never contact YouTube directly",
-                "Turns off yt-dlp fallbacks for livestreams and subtitles",
+                "Only what your server can give, without asking. Downloads still come from YouTube",
                 &mut s.strict_server_only,
                 &pal,
             );
@@ -1935,13 +1929,11 @@ impl App {
                     Err(e) => self.toast(&e),
                 }
             }
-            if is_socks5(&s.proxy) || is_socks5(&self.proxy_input) {
-                note(
-                    ui,
-                    "The player itself only understands HTTP proxies. Keep \"Stream through your server\" on in Privacy, so videos don't go around this one.",
-                    &pal,
-                );
-            }
+            note(
+                ui,
+                "The proxy covers this app. A server on this computer doesn't use it: that asks YouTube from your own address.",
+                &pal,
+            );
         });
 
         ui.add_space(16.0);

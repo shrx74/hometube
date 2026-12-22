@@ -149,19 +149,18 @@ impl Desk {
     }
 }
 
-/// For programs that get their videos from YouTube by themselves, such as yt-dlp with ffmpeg.
-pub fn shared(proxy: &str) -> Result<String, String> {
-    static PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
-    let rule = Rule {
-        proxy: proxy.trim().into(),
-        youtube: true,
-    };
-    carries(&rule)?;
+/// For other programs, such as ffmpeg or a player. It lasts as long as HomeTube is open.
+pub fn shared(rule: &Rule) -> Result<String, String> {
+    static PASSES: Mutex<Vec<(Rule, Pass)>> = Mutex::new(Vec::new());
+    carries(rule)?;
     let mut all = PASSES.lock().unwrap();
-    if !all.contains_key(&rule.proxy) {
-        all.insert(rule.proxy.clone(), Pass::new(&rule)?);
+    if let Some((_, p)) = all.iter().find(|(r, _)| r == rule) {
+        return Ok(p.address());
     }
-    Ok(all[&rule.proxy].address())
+    let p = Pass::new(rule)?;
+    let at = p.address();
+    all.push((rule.clone(), p));
+    Ok(at)
 }
 
 struct Head {
@@ -647,8 +646,9 @@ mod tests {
                 assert!(p.refusal().is_some() && p.refusal().is_none());
             }
         }
-        assert!(shared("https://a").is_err() && shared("sock5://a").is_err());
-        assert!(shared("socks5h://127.0.0.1:9").is_ok());
+        let by = |proxy: &str| shared(&rule(proxy.into(), true));
+        assert!(by("https://a").is_err() && by("sock5://a").is_err());
+        assert_eq!(by("socks5h://127.0.0.1:9"), by("socks5h://127.0.0.1:9"));
     }
 
     #[test]
