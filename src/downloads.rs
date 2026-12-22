@@ -1869,6 +1869,10 @@ fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
     let dest_dir = base_dir.join(&chosen_dir);
     fs::create_dir_all(&dest_dir).map_err(|e| friendly(&e.to_string()))?;
     let target = dest_dir.join(&target_filename);
+    // What goes beside the video is written down, so that deleting the video takes these files
+    // along and no others. A file that is there already may be the person's own, and stays.
+    let mut beside: Vec<String> = Vec::new();
+    let free = |name: &str| fs::symlink_metadata(dest_dir.join(name)).is_err();
     // Subtitles first: the video appearing means that everything is there.
     if let Some(from) = made.parent() {
         for f in fs::read_dir(from).into_iter().flatten().flatten() {
@@ -1883,16 +1887,21 @@ fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
                 if sub_ext.eq_ignore_ascii_case("vtt") {
                     if let Ok(text) = fs::read_to_string(f.path()) {
                         let srt = crate::subtitles::vtt_to_srt(&text);
-                        let srt_path = dest_dir.join(format!("{base_stem}{lang_part}.srt"));
-                        if fs::write(&srt_path, srt).is_ok() {
+                        let name = format!("{base_stem}{lang_part}.srt");
+                        if free(&name) && fs::write(dest_dir.join(&name), srt).is_ok() {
                             let _ = fs::remove_file(f.path());
+                            beside.push(name);
                         }
-                    } else {
-                        let _ = fs::rename(f.path(), dest_dir.join(format!("{base_stem}{rest}")));
+                        continue;
                     }
-                } else if sub_ext.eq_ignore_ascii_case("srt") || sub_ext.eq_ignore_ascii_case("ass")
+                } else if !sub_ext.eq_ignore_ascii_case("srt")
+                    && !sub_ext.eq_ignore_ascii_case("ass")
                 {
-                    let _ = fs::rename(f.path(), dest_dir.join(format!("{base_stem}{rest}")));
+                    continue;
+                }
+                let name = format!("{base_stem}{rest}");
+                if free(&name) && fs::rename(f.path(), dest_dir.join(&name)).is_ok() {
+                    beside.push(name);
                 }
             }
         }
@@ -1911,8 +1920,9 @@ fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        if !cover_ext.is_empty() {
-            let _ = fs::rename(&p, dest_dir.join(format!("cover.{cover_ext}")));
+        let name = format!("cover.{cover_ext}");
+        if !cover_ext.is_empty() && free(&name) && fs::rename(&p, dest_dir.join(&name)).is_ok() {
+            beside.push(name);
         }
     }
     let text = |k: &str| info[k].as_str().unwrap_or("").to_string();
@@ -1969,13 +1979,20 @@ fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
         },
         cut,
         saved: now(),
+        beside: Some(beside),
         video,
     };
     let title = record.video.title.clone();
     record.save(&job.root);
     fs::rename(&made, &target)
         .or_else(|_| fs::copy(&made, &target).map(|_| ()))
-        .map_err(|e| friendly(&e.to_string()))?;
+        .map_err(|e| {
+            // The next try makes these again.
+            for f in record.beside.iter().flatten() {
+                let _ = fs::remove_file(dest_dir.join(f));
+            }
+            friendly(&e.to_string())
+        })?;
     Ok(title)
 }
 
@@ -1994,6 +2011,8 @@ pub struct Record {
     /// Parts were left out, so times from elsewhere no longer fit.
     pub cut: bool,
     pub saved: i64,
+    /// Names of the files made along with it, in the same folder. Older ones don't say.
+    pub beside: Option<Vec<String>>,
 }
 
 fn record_name(file: &str) -> String {
@@ -2012,6 +2031,15 @@ impl Record {
         if let Ok(b) = serde_json::to_vec(self) {
             let _ = fs::write(dir.join(record_name(&self.file)), b);
         }
+    }
+
+    /// What the app wrote down about a file at this very place, if it made it.
+    fn of(root: &Path, path: &Path) -> Option<Self> {
+        let inside = path.strip_prefix(root).ok()?;
+        let inside = inside.to_string_lossy().replace('\\', "/");
+        let file = root.join(HIDDEN).join("info").join(record_name(&inside));
+        let r: Self = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        (r.file == inside).then_some(r)
     }
 }
 
@@ -2806,74 +2834,130 @@ pub fn path_inside(root: &Path, path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Deletes a download with its subtitles, cover, metadata, and now-empty containing folders.
-pub fn delete(root: &Path, path: &Path) -> Result<(), String> {
-    let canon_root =
-        fs::canonicalize(root).map_err(|e| format!("Download folder isn't available: {e}"))?;
-    let canon_path =
-        path_inside(root, path).ok_or("Refused to delete a file outside the download folder.")?;
-    // "Talk.mp4" must not take "Talk.part 2.en.srt" that belongs to "Talk.part 2.mp4".
-    let others: Vec<String> = fs::read_dir(canon_path.parent().unwrap_or(&canon_root))
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// The cover and subtitles the app made along with a video, which go when it goes. Whatever else
+/// lies beside it may be the person's own, and so may one of these that was changed since.
+fn came_along(root: &Path, video: &Path) -> Vec<PathBuf> {
+    let (Some(r), Some(dir)) = (Record::of(root, video), video.parent()) else {
+        return Vec::new();
+    };
+    let media: Vec<PathBuf> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p != &canon_path && p.is_file() && is_media(p))
-        .filter_map(|p| p.file_stem().map(|s| format!("{}.", s.to_string_lossy())))
+        .filter(|p| p != video && p.is_file() && is_media(p))
         .collect();
-    let subs: Vec<PathBuf> = sidecars(&canon_path)
+    let mut since = i64::MIN;
+    let names = r.beside.unwrap_or_else(|| {
+        // From before the names were written down: only what is named the way the app does it
+        // and was made while the video was downloading.
+        since = r.saved - 24 * 3600;
+        // "Talk.mp4" must not take "Talk.part 2.en.srt" that belongs to "Talk.part 2.mp4".
+        let others: Vec<String> = media
+            .iter()
+            .filter_map(|p| p.file_stem().map(|s| format!("{}.", s.to_string_lossy())))
+            .collect();
+        let mut names: Vec<String> = sidecars(video)
+            .iter()
+            .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into())
+            .filter(|n: &String| !others.iter().any(|o| n.starts_with(o.as_str())))
+            .collect();
+        if dir != root {
+            names.extend(["jpg", "webp", "png"].map(|e| format!("cover.{e}")));
+        }
+        names
+    });
+    names
         .into_iter()
-        .filter(|s| {
-            let name = s.file_name().unwrap_or_default().to_string_lossy();
-            !others.iter().any(|o| name.starts_with(o.as_str()))
+        // Only names, never a way to another folder.
+        .filter(|n| Path::new(n).file_name() == Some(n.as_ref()))
+        // Other videos in the folder may show the same cover.
+        .filter(|n| media.is_empty() || !n.starts_with("cover."))
+        .map(|n| dir.join(n))
+        .filter(|p| {
+            fs::symlink_metadata(p).is_ok_and(|m| {
+                let changed = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(i64::MAX, |d| d.as_secs() as i64);
+                m.is_file() && changed >= since && changed <= r.saved + 2
+            })
         })
-        .collect();
-    fs::remove_file(&canon_path).map_err(|e| format!("The file couldn't be deleted: {e}"))?;
-    for s in subs {
-        if path_inside(root, &s).is_some() {
-            let _ = fs::remove_file(s);
+        .collect()
+}
+
+/// What to say before `delete`: every file that goes.
+// LEAD: remove the next line once the question in app.rs uses this.
+#[allow(dead_code)]
+pub fn delete_question(root: &Path, path: &Path) -> String {
+    let name = |p: &Path| {
+        let n = p.file_name().unwrap_or_default();
+        n.to_string_lossy().into_owned()
+    };
+    let mut text = format!("\"{}\"\n{}\n\n", name(path), short_path(path));
+    if is_link(path) {
+        text += "Only this shortcut is removed. The file it leads to stays.";
+        return text;
+    }
+    text += "This file is removed from your computer for good.";
+    let (Ok(root), Some(video)) = (fs::canonicalize(root), path_inside(root, path)) else {
+        return text;
+    };
+    let stem = video.file_stem().unwrap_or_default().to_string_lossy();
+    let (mut goes, mut langs) = (Vec::new(), Vec::new());
+    for f in came_along(&root, &video).iter().map(|p| name(p)) {
+        // There can be a hundred subtitles, so of those only the language is said.
+        let lang = f
+            .strip_prefix(&*stem)
+            .and_then(|r| r.strip_prefix('.'))
+            .and_then(|r| r.rsplit_once('.'))
+            .map(|(lang, _)| lang.to_string());
+        match lang {
+            Some(l) => langs.push(l),
+            None => goes.push(f),
         }
     }
-    if let Some(parent) = canon_path.parent() {
-        if let Some(stem) = canon_path.file_stem() {
-            let stem = stem.to_string_lossy();
-            for ext in ["jpg", "webp", "png"] {
-                let f = parent.join(format!("{stem}.{ext}"));
-                if path_inside(root, &f).is_some() {
-                    let _ = fs::remove_file(f);
-                }
-            }
-        }
-        if parent != canon_root && parent.starts_with(&canon_root) {
-            let has_other_media = fs::read_dir(parent)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|e| {
-                    let p = e.path();
-                    p.is_file() && is_media(&p) && p != canon_path
-                });
-            if !has_other_media {
-                for ext in ["jpg", "webp", "png"] {
-                    let f = parent.join(format!("cover.{ext}"));
-                    if path_inside(root, &f).is_some() {
-                        let _ = fs::remove_file(f);
-                    }
-                }
-            }
-        }
+    if !langs.is_empty() {
+        goes.push(format!("its subtitles ({})", langs.join(", ")));
     }
-    if let Ok(inside) = canon_path.strip_prefix(&canon_root) {
-        let name = record_name(&inside.to_string_lossy().replace('\\', "/"));
-        let _ = fs::remove_file(canon_root.join(HIDDEN).join("info").join(name));
+    if !goes.is_empty() {
+        text += &format!(" So is what came with it: {}.", goes.join(" and "));
     }
-    if let Some(parent) = canon_path.parent() {
-        if parent != canon_root && parent.starts_with(&canon_root) && fs::remove_dir(parent).is_ok()
-        {
-            if let Some(grandparent) = parent.parent() {
-                if grandparent != canon_root && grandparent.starts_with(&canon_root) {
-                    let _ = fs::remove_dir(grandparent);
-                }
+    text
+}
+
+/// Deletes a download with the cover and subtitles that came with it, what the app knows about
+/// it, and the folders made for it if nothing else is in them.
+pub fn delete(root: &Path, path: &Path) -> Result<(), String> {
+    const OUTSIDE: &str = "Refused to delete a file outside the download folder.";
+    let failed = |e: std::io::Error| format!("The file couldn't be deleted: {e}");
+    let root =
+        fs::canonicalize(root).map_err(|e| format!("Download folder isn't available: {e}"))?;
+    if is_link(path) {
+        // Only the shortcut itself. What it leads to wasn't chosen.
+        let dir = path.parent().and_then(|p| fs::canonicalize(p).ok());
+        dir.filter(|d| d.starts_with(&root)).ok_or(OUTSIDE)?;
+        return fs::remove_file(path).map_err(failed);
+    }
+    let video = path_inside(&root, path).ok_or(OUTSIDE)?;
+    let along = came_along(&root, &video);
+    let ours = Record::of(&root, &video);
+    fs::remove_file(&video).map_err(failed)?;
+    for f in along {
+        let _ = fs::remove_file(f);
+    }
+    if let Some(r) = ours {
+        let info = root.join(HIDDEN).join("info");
+        let _ = fs::remove_file(info.join(record_name(&r.file)));
+        // The video's own folder and the playlist's. One that isn't empty can't be removed.
+        for dir in video.ancestors().skip(1).take(2) {
+            if dir == root || !dir.starts_with(&root) || fs::remove_dir(dir).is_err() {
+                break;
             }
         }
     }
@@ -3263,6 +3347,18 @@ mod tests {
         fs::write(&video, b"v").unwrap();
         fs::write(&sub, b"s").unwrap();
         fs::write(&cov, b"legacy-cover").unwrap();
+        let record = Record {
+            file: "Old [jNQXAC9IVRw].mp4".into(),
+            video: Video {
+                id: "jNQXAC9IVRw".into(),
+                title: "Old".into(),
+                length: 19,
+                ..Default::default()
+            },
+            saved: now(),
+            ..Default::default()
+        };
+        record.save(&root);
 
         let (items, _) = scan(&root, &HashMap::new());
         assert_eq!(items.len(), 1);
@@ -3481,6 +3577,174 @@ mod tests {
         assert!(srt.contains("00:00:01,000 --> 00:00:03,500"));
         assert!(srt.contains("Hello world"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An empty folder for one test.
+    fn empty(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("hometube-dl-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn job(root: &Path, id: u64, title: &str) -> Job {
+        Job {
+            id,
+            video: Video {
+                id: "jNQXAC9IVRw".into(),
+                title: title.into(),
+                ..Default::default()
+            },
+            opts: DlOptions::default(),
+            once: Default::default(),
+            root: root.into(),
+            folder: String::new(),
+            state: State::Running,
+            batch_id: None,
+            index: None,
+            index_width: 0,
+            got: 0,
+            total: 0,
+            speed: 0.0,
+            eta: 0,
+            stage: String::new(),
+            error: String::new(),
+        }
+    }
+
+    /// A download as yt-dlp leaves it in the work folder, and what it says about it.
+    fn made(job: &Job, others: &[&str]) -> Value {
+        let work = work_dir(job);
+        fs::create_dir_all(work.join("cover")).unwrap();
+        for f in others {
+            fs::write(work.join(f), b"from yt-dlp").unwrap();
+        }
+        let video = work.join(format!("{}.mp4", job.video.title));
+        fs::write(&video, b"video").unwrap();
+        serde_json::json!({"title": job.video.title, "duration": 19, "height": 240,
+            "filepath": video.to_str().unwrap()})
+    }
+
+    #[test]
+    fn deleting_a_video_leaves_the_persons_own_files() {
+        let root = empty("own-files");
+        fs::create_dir_all(root.join("Trip")).unwrap();
+        let own = [
+            "holiday.jpg",
+            "holiday.png",
+            "holiday.en.srt",
+            "Trip/cover.jpg",
+            "Trip/film.srt",
+        ];
+        for f in own.iter().chain(&["holiday.mp4", "Trip/film.mkv"]) {
+            fs::write(root.join(f), b"mine").unwrap();
+        }
+        delete(&root, &root.join("holiday.mp4")).unwrap();
+        delete(&root, &root.join("Trip/film.mkv")).unwrap();
+        assert!(!root.join("holiday.mp4").exists() && !root.join("Trip/film.mkv").exists());
+        let gone: Vec<_> = own.iter().filter(|f| !root.join(f).exists()).collect();
+        assert!(gone.is_empty(), "deleted along with the video: {gone:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_download_never_replaces_or_claims_the_persons_own_files() {
+        let root = empty("own-cover");
+        fs::create_dir_all(root.join("Trip")).unwrap();
+        fs::write(root.join("Trip/cover.jpg"), b"mine").unwrap();
+        fs::write(root.join("Trip/Trip.en.srt"), b"mine").unwrap();
+        let j = job(&root, 1, "Trip");
+        let info = made(&j, &["cover/a.jpg", "Trip.en.srt", "Trip.fr.srt"]);
+        finish(&j, &info, &work_dir(&j)).unwrap();
+        let read = |f: &str| fs::read(root.join("Trip").join(f)).ok();
+        assert_eq!(read("cover.jpg").as_deref(), Some(&b"mine"[..]));
+        assert_eq!(read("Trip.en.srt").as_deref(), Some(&b"mine"[..]));
+        assert!(read("Trip.fr.srt").is_some());
+        delete(&root, &root.join("Trip/Trip.mp4")).unwrap();
+        assert!(read("Trip.mp4").is_none() && read("Trip.fr.srt").is_none());
+        assert_eq!(read("cover.jpg").as_deref(), Some(&b"mine"[..]));
+        assert_eq!(read("Trip.en.srt").as_deref(), Some(&b"mine"[..]));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_question_names_everything_that_goes() {
+        let root = empty("question");
+        let j = job(&root, 1, "Zoo");
+        let info = made(&j, &["cover/a.jpg", "Zoo.en.srt", "Zoo.pt-BR.srt"]);
+        finish(&j, &info, &work_dir(&j)).unwrap();
+        fs::write(root.join("Zoo/notes.txt"), b"mine").unwrap();
+        fs::write(root.join("Zoo/Zoo.jpg"), b"mine").unwrap();
+        let video = root.join("Zoo/Zoo.mp4");
+        let q = delete_question(&root, &video);
+        assert!(q.contains("\"Zoo.mp4\"") && q.contains("cover.jpg"), "{q}");
+        assert!(q.contains("en") && q.contains("pt-BR"), "{q}");
+        assert!(!q.contains("notes.txt") && !q.contains("Zoo.jpg"), "{q}");
+        delete(&root, &video).unwrap();
+        let mut left: Vec<_> = fs::read_dir(root.join("Zoo"))
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["Zoo.jpg", "notes.txt"]);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("Zoo/Zoo.jpg", root.join("link.mp4")).unwrap();
+            assert!(delete_question(&root, &root.join("link.mp4")).contains("shortcut"));
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn older_downloads_take_only_what_was_made_with_them() {
+        let root = empty("older");
+        let j = job(&root, 1, "Zoo");
+        let info = made(&j, &["cover/a.jpg", "Zoo.en.srt"]);
+        finish(&j, &info, &work_dir(&j)).unwrap();
+        let video = fs::canonicalize(root.join("Zoo/Zoo.mp4")).unwrap();
+        let top = fs::canonicalize(&root).unwrap();
+        // As versions before this one wrote it down.
+        let mut r = Record::of(&top, &video).unwrap();
+        r.beside = None;
+        r.save(&root);
+        fs::write(root.join("Zoo/Zoo.jpg"), b"mine").unwrap();
+        assert_eq!(came_along(&top, &video).len(), 2);
+        // Put there or changed later, or there long before: not the app's.
+        for saved in [r.saved - 3600, r.saved + 2 * 24 * 3600] {
+            let r = Record { saved, ..r.clone() };
+            r.save(&root);
+            assert!(came_along(&top, &video).is_empty());
+        }
+        // A list that was tampered with doesn't lead anywhere else.
+        r.beside = Some(vec!["../elsewhere.jpg".into(), "..".into(), "".into()]);
+        r.save(&root);
+        fs::write(root.join("elsewhere.jpg"), b"mine").unwrap();
+        assert!(came_along(&top, &video).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_shortcut_leaves_the_original() {
+        use std::os::unix::fs::symlink;
+        let base = empty("shortcut");
+        let root = base.join("downloads");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/original.mp4"), b"v").unwrap();
+        fs::write(base.join("elsewhere.mp4"), b"v").unwrap();
+        symlink("sub/original.mp4", root.join("inside.mp4")).unwrap();
+        symlink(base.join("elsewhere.mp4"), root.join("outside.mp4")).unwrap();
+        for link in ["inside.mp4", "outside.mp4"] {
+            delete(&root, &root.join(link)).unwrap();
+            assert!(fs::symlink_metadata(root.join(link)).is_err(), "{link}");
+        }
+        assert!(root.join("sub/original.mp4").is_file());
+        assert!(base.join("elsewhere.mp4").is_file());
+        // A shortcut that lies outside is none of the app's business.
+        symlink("downloads/sub/original.mp4", base.join("link.mp4")).unwrap();
+        assert!(delete(&root, &root.join("../link.mp4")).is_err());
+        assert!(fs::symlink_metadata(base.join("link.mp4")).is_ok());
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// Really downloads a 19-second video, so it needs the internet:
@@ -3705,19 +3969,19 @@ mod tests {
         {
             let link = root.join("escape.mp4");
             std::os::unix::fs::symlink(&outside, &link).unwrap();
-            assert!(delete(&root, &link).is_err());
-            assert!(outside.exists());
-            let _ = fs::remove_file(&link);
+            assert!(path_inside(&root, &link).is_none());
+            delete(&root, &link).unwrap();
+            assert!(outside.exists() && fs::symlink_metadata(&link).is_err());
         }
 
-        // Valid file + sidecar inside root are deleted
+        // A file inside root is deleted; a subtitle nobody wrote down stays
         let inside = root.join("clip [jNQXAC9IVRw].mp4");
         let sub = root.join("clip [jNQXAC9IVRw].en.srt");
         fs::write(&inside, b"v").unwrap();
         fs::write(&sub, b"s").unwrap();
         delete(&root, &inside).unwrap();
         assert!(!inside.exists());
-        assert!(!sub.exists());
+        assert!(sub.exists());
         let _ = fs::remove_dir_all(&base);
     }
 
