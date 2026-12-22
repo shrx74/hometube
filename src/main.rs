@@ -5,6 +5,7 @@ mod alerts;
 mod api;
 mod app;
 mod backups;
+mod careful;
 mod chat;
 mod db;
 mod dearrow;

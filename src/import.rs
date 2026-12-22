@@ -367,7 +367,7 @@ pub fn parse_backup_json(content: &str) -> Result<Data, String> {
         }
         None => return Err(other.into()),
     }
-    serde_json::from_value::<Data>(v).map_err(|e| format!("That backup couldn't be read: {e}"))
+    Ok(crate::db::read_json(v))
 }
 
 /// What is in a library, for comparing two before one takes the other's place.
@@ -409,6 +409,8 @@ pub struct Sifted {
     pub kept: Vec<&'static str>,
     /// Videos that can't come along.
     pub left_out: usize,
+    /// What couldn't be read.
+    pub unread: usize,
 }
 
 /// Sanitizes an imported backup before applying it: strips invalid video IDs, files outside the
@@ -516,7 +518,19 @@ pub fn sanitize_backup(
         kept.push("stricter privacy switches");
     }
 
-    Sifted { kept, left_out }
+    // The page with the numbers goes through every day from the first one on.
+    let days = 0..=crate::stats::today() + 1;
+    let before = incoming.stats.len();
+    incoming
+        .stats
+        .retain(|r| days.contains(&r.day) && r.amount.is_finite() && r.amount >= 0.0);
+    let odd = before - incoming.stats.len();
+    let unread = std::mem::take(&mut incoming.unread);
+    Sifted {
+        kept,
+        left_out,
+        unread: unread.settings.len() + unread.things + odd,
+    }
 }
 
 // ---------------------------------------------------------------- file dialog workers (off UI thread)
@@ -742,11 +756,40 @@ mod tests {
         let sifted = sanitize_backup(&mut back, &Default::default(), &root);
         assert_eq!(back.history.len(), 2);
         assert_eq!(back.later, [own.clone(), moved]);
-        assert_eq!(back.liked, [own.clone()]);
+        assert_eq!(back.liked, std::slice::from_ref(&own));
         assert_eq!(back.lists[0].videos, [own]);
         assert_eq!(back.notes.len(), 1);
         assert_eq!(sifted.left_out, odd.len(), "and the person is told");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_backup_with_odd_numbers_is_no_trouble() {
+        let day = crate::stats::today();
+        let v = serde_json::json!({
+            "hometube_backup": 1,
+            "settings": { "zoom": 1e300, "volume": 1e300, "theme": "nord" },
+            "history": [{ "video": { "id": "abcdefghijk" }, "pos": null, "at": 5 }],
+            "stats": [
+                { "day": day, "kind": "video", "amount": 60.0 },
+                { "day": -9_000_000_000_i64, "kind": "video", "amount": 60.0 },
+                { "day": 9_000_000_000_i64, "kind": "video", "amount": 60.0 },
+            ],
+        });
+        let current = crate::store::Settings {
+            proxy: "socks5h://127.0.0.1:9050".into(),
+            ..Default::default()
+        };
+        let mut data = parse_backup_json(&v.to_string()).unwrap();
+        let sifted = sanitize_backup(&mut data, &current, Path::new("/v"));
+        assert_eq!(sifted.unread, 5);
+        assert_eq!((data.history.len(), data.stats.len()), (1, 1));
+        assert_eq!((data.settings.zoom, data.settings.volume), (1.0, 1.0));
+        // As the next start reads it.
+        let text = serde_json::to_string(&data.settings).unwrap();
+        let (again, bad) = crate::store::Settings::read(&text);
+        assert!(bad.is_empty());
+        assert_eq!((again.proxy, again.theme), (current.proxy, "nord".into()));
     }
 
     #[test]

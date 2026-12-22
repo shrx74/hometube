@@ -649,7 +649,7 @@ mod tests {
             let old = json!({
                 "discord": on, "discord_app": id, "discord_title": title, "discord_link": link,
             });
-            Settings::read(&old.to_string()).unwrap()
+            Settings::read(&old.to_string()).0
         };
         // Title off: only that a video is playing and how far it is, with or without the link.
         for link in [true, false] {
@@ -674,7 +674,7 @@ mod tests {
             discord: true,
             ..Default::default()
         };
-        let again = Settings::read(&serde_json::to_string(&now).unwrap()).unwrap();
+        let again = Settings::read(&serde_json::to_string(&now).unwrap()).0;
         assert!(again.discord && again.discord_title);
     }
 

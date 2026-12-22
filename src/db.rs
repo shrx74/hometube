@@ -724,23 +724,32 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
     let mut data = Data::default();
 
-    if let Ok(json) = conn.query_row("SELECT value FROM settings WHERE key = 'app'", [], |r| {
-        r.get::<_, String>(0)
-    }) {
-        if let Some(s) = Settings::read(&json) {
-            data.settings = s;
+    let kept = |name: &str| -> Option<String> {
+        let mut st = conn
+            .prepare("SELECT CAST(value AS BLOB) FROM settings WHERE key = ?1")
+            .ok()?;
+        // Whatever it is: a text that is damaged isn't a text that isn't there.
+        let bytes: Vec<u8> = st.query_row(params![name], |r| r.get(0)).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    if let Some(json) = kept("app") {
+        let bad;
+        (data.settings, bad) = Settings::read(&json);
+        if !bad.is_empty() {
+            data.unread.settings = bad;
+            data.unread.texts.push(("app-unread", json));
         }
     }
-    let kept = |name: &str| -> String {
-        conn.query_row(
-            "SELECT value FROM settings WHERE key = ?1",
-            params![name],
-            |r| r.get(0),
-        )
-        .unwrap_or_default()
-    };
-    data.tabs = kept("tabs");
-    data.alerts = serde_json::from_str(&kept("alerts")).unwrap_or_default();
+    data.tabs = kept("tabs").unwrap_or_default();
+    if let Some(json) = kept("alerts") {
+        let v = serde_json::from_str(&json).unwrap_or_default();
+        let bad;
+        (data.alerts, bad) = crate::careful::read(&v);
+        if !bad.is_empty() {
+            data.unread.things += bad.len();
+            data.unread.texts.push(("alerts-unread", json));
+        }
+    }
 
     if let Ok(mut st) =
         conn.prepare("SELECT channel_id, name, avatar FROM subscriptions ORDER BY LOWER(name) ASC")
@@ -1271,7 +1280,7 @@ fn put_later(conn: &Connection, videos: &[Video]) -> rusqlite::Result<()> {
 fn write_all_tx(conn: &Connection, data: &Data) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(
-        "DELETE FROM settings;
+        "DELETE FROM settings WHERE key NOT LIKE '%-unread';
          DELETE FROM profiles;
          DELETE FROM subscriptions;
          DELETE FROM profile_subscriptions;
@@ -1412,59 +1421,24 @@ fn write_all_tx(conn: &Connection, data: &Data) -> rusqlite::Result<()> {
 /// missing, null, or malformed.
 pub fn parse_legacy_json(path: &Path) -> Option<Data> {
     let bytes = std::fs::read(path).ok()?;
-    if let Ok(d) = serde_json::from_slice::<Data>(&bytes) {
-        return Some(d);
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v.is_object().then(|| read_json(v))
+}
+
+/// Reads a library from a backup, or from before SQLite. What can't be read is only counted.
+pub fn read_json(mut v: serde_json::Value) -> Data {
+    let settings = v.as_object_mut().and_then(|o| o.remove("settings"));
+    let (mut d, bad) = crate::careful::read::<Data>(&v);
+    if let Some(s) = settings {
+        (d.settings, d.unread.settings) = Settings::read(&s.to_string());
     }
-    let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let obj = val.as_object()?;
-    let mut d = Data::default();
-    if let Some(v) = obj.get("settings") {
-        if let Some(s) = Settings::read(&v.to_string()) {
-            d.settings = s;
-        }
-    }
-    if let Some(arr) = obj.get("subs").and_then(|v| v.as_array()) {
-        d.subs = arr
-            .iter()
-            .filter_map(|x| serde_json::from_value::<Sub>(x.clone()).ok())
-            .filter(|s| !s.id.is_empty())
-            .collect();
-    }
-    if let Some(arr) = obj.get("history").and_then(|v| v.as_array()) {
-        d.history = arr
-            .iter()
-            .filter_map(|x| serde_json::from_value::<Seen>(x.clone()).ok())
-            .filter(|h| !h.video.id.is_empty())
-            .collect();
-    }
-    if let Some(arr) = obj.get("liked").and_then(|v| v.as_array()) {
-        d.liked = arr
-            .iter()
-            .filter_map(|x| serde_json::from_value::<Video>(x.clone()).ok())
-            .filter(|v| !v.id.is_empty())
-            .collect();
-    }
-    if let Some(arr) = obj.get("later").and_then(|v| v.as_array()) {
-        d.later = arr
-            .iter()
-            .filter_map(|x| serde_json::from_value::<Video>(x.clone()).ok())
-            .filter(|v| !v.id.is_empty())
-            .collect();
-    }
-    if let Some(arr) = obj.get("lists").and_then(|v| v.as_array()) {
-        d.lists = arr
-            .iter()
-            .filter_map(|x| serde_json::from_value::<List>(x.clone()).ok())
-            .filter(|l| !l.id.is_empty())
-            .collect();
-    }
-    if let Some(arr) = obj.get("searches").and_then(|v| v.as_array()) {
-        d.searches = arr
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect();
-    }
-    Some(d)
+    d.unread.things = bad.len();
+    d.subs.retain(|s| !s.id.is_empty());
+    d.history.retain(|h| !h.video.id.is_empty());
+    d.liked.retain(|v| !v.id.is_empty());
+    d.later.retain(|v| !v.id.is_empty());
+    d.lists.retain(|l| !l.id.is_empty());
+    d
 }
 
 #[cfg(test)]

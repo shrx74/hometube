@@ -214,6 +214,8 @@ pub enum Dialog {
     RenameProfile(String),
     DeleteGroup(String),
     ImportSubs(Vec<Sub>),
+    /// What happened to the library. It stays until it is closed.
+    Notes(Vec<String>),
     /// A backup, and what of it can't be taken over.
     Restore(Box<Data>, crate::import::Sifted),
     NewAccount,
@@ -423,7 +425,6 @@ impl App {
                 -1.0,
             )
         });
-        let toast = toast.or(store.note.take().map(|n| (n, -1.0)));
         // Respect the OS display scaling (`native_pixels_per_point`) and apply any user zoom on top.
         let zoom = opts
             .zoom
@@ -849,15 +850,14 @@ impl App {
             self.api.set_servers(now.all_servers());
         }
         if now.proxy != before.proxy {
-            match self.api.set_proxy(&now.proxy) {
-                Ok(()) => {
-                    self.preview.set_proxy(&now.proxy);
-                    self.ahead.clear();
-                    for e in self.players() {
-                        e.set_proxy(&now.proxy);
-                    }
-                }
-                Err(e) => self.toast(&e),
+            if let Err(e) = self.api.set_proxy(&now.proxy) {
+                self.toast(&e);
+            }
+            // Also one that can't be used: then nothing may go on past it.
+            self.preview.set_proxy(&now.proxy);
+            self.ahead.clear();
+            for e in self.players() {
+                e.set_proxy(&now.proxy);
             }
         }
         if now.through_server != before.through_server || now.all_servers() != before.all_servers()
@@ -3069,6 +3069,16 @@ impl App {
                             keep = false;
                         }
                     }
+                    Dialog::Notes(notes) => {
+                        title(ui, "About your library");
+                        for n in notes {
+                            note(ui, n, &pal);
+                            ui.add_space(8.0);
+                        }
+                        let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
+                        let at = pos2(r.right() - pill_width(ui, false, "OK"), r.top());
+                        keep = !pill(ui, at, None, "OK", Tone::Strong, &pal).clicked();
+                    }
                     Dialog::Restore(data, sifted) => {
                         title(ui, "Replace your library?");
                         let now = crate::import::contents(&self.store.data);
@@ -3077,6 +3087,15 @@ impl App {
                         let new = crate::import::contents(data);
                         note(ui, &format!("What the backup has: {new}."), &pal);
                         ui.add_space(8.0);
+                        if sifted.unread > 0 {
+                            let n = count(sifted.unread, "thing");
+                            note(
+                                ui,
+                                &format!("Left out: {n} in it that can't be read."),
+                                &pal,
+                            );
+                            ui.add_space(8.0);
+                        }
                         if sifted.left_out > 0 {
                             let n = count(sifted.left_out, "file");
                             note(
@@ -3800,8 +3819,9 @@ impl eframe::App for App {
             app.tell_discord();
         });
         self.poll_password(ctx);
-        if let Some(note) = self.store.note.take() {
-            self.toast(&note);
+        if self.dialog.is_none() && !self.store.to_say.is_empty() {
+            let notes = std::mem::take(&mut self.store.to_say);
+            self.dialog = Some(Dialog::Notes(notes));
         }
         self.store.save_if_needed(false);
         if self.store.waiting() {

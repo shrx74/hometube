@@ -107,6 +107,9 @@ pub const LANDINGS: [(&str, &str); 5] = [
     ("history", "History"),
 ];
 
+/// Stands where a proxy was that couldn't be read.
+const UNREADABLE: &str = "couldn't be read:";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -253,12 +256,35 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Reads saved settings, also those an older HomeTube wrote.
-    pub fn read(json: &str) -> Option<Self> {
-        let raw: serde_json::Value = serde_json::from_str(json).ok()?;
-        let mut s = Self::deserialize(&raw).ok()?;
+    /// Reads saved settings, also those an older HomeTube wrote, and names what couldn't be read.
+    /// That has its usual value then, except where the usual one would let somebody know more:
+    /// there it takes the one that gives away the least.
+    pub fn read(json: &str) -> (Self, Vec<String>) {
+        let whole = serde_json::from_str::<serde_json::Value>(json).ok();
+        let whole = whole.filter(|v| v.is_object());
+        let raw = whole.clone().unwrap_or_default();
+        let (mut s, bad) = match &whole {
+            Some(v) => crate::careful::read::<Self>(v),
+            None => (Self::default(), vec!["all of them".to_string()]),
+        };
         s.carry_over(&raw);
-        Some(s)
+        let lost = |name: &str| whole.is_none() || bad.iter().any(|b| b == name);
+        for (name, mine, careful) in s.switches() {
+            if lost(name) {
+                *mine = careful;
+            }
+        }
+        if lost("lock_after") {
+            s.lock_after = 5;
+        }
+        if lost("proxy") {
+            // Never none at all: this is no address, so every connection is refused until the
+            // person has looked at it.
+            let was = raw.get("proxy").map(|v| v.to_string()).unwrap_or_default();
+            let was: String = was.chars().take(80).collect();
+            s.proxy = format!("{UNREADABLE} {was}").trim().into();
+        }
+        (s, bad)
     }
 
     /// What meant something else in 0.2.0. It had no application of its own at Discord: without
@@ -487,6 +513,19 @@ pub struct Data {
     /// The open tabs, as `kept.rs` writes them. Not part of a backup.
     #[serde(skip)]
     pub tabs: String,
+    /// What was there but couldn't be read.
+    #[serde(skip)]
+    pub unread: Unread,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Unread {
+    /// The settings, by their names in the file.
+    pub settings: Vec<String>,
+    /// Everything else.
+    pub things: usize,
+    /// The text they were in, under the name its copy is kept by.
+    pub texts: Vec<(&'static str, String)>,
 }
 
 pub struct Store {
@@ -502,8 +541,8 @@ pub struct Store {
     key: Option<Key>,
     /// The last thing taken off Watch later, until the app has offered to put it back.
     pub removed: Option<Removed>,
-    /// Something about the library that the person has to know, until the app has said it.
-    pub note: Option<String>,
+    /// What the person has to know about the library, until the app has said it.
+    pub to_say: Vec<String>,
 }
 
 /// Where the app keeps its files.
@@ -544,7 +583,8 @@ pub fn default_screenshot_dir(data_dir: &Path) -> PathBuf {
 
 impl Store {
     pub fn open(root_dir: &Path, read_only: bool, key: Option<Key>) -> Self {
-        let mut reg = load_accounts_file(root_dir);
+        let mut notes = Vec::new();
+        let mut reg = load_accounts(root_dir, key.as_ref(), read_only, &mut notes);
         if reg.accounts.is_empty() {
             reg.accounts.push(AccountMeta {
                 id: "default".into(),
@@ -556,14 +596,13 @@ impl Store {
         if reg.active.is_empty() || !reg.accounts.iter().any(|a| a.id == reg.active) {
             reg.active = reg.accounts[0].id.clone();
         }
-        let mut note = None;
         if let Some(key) = key.as_ref().filter(|_| !read_only) {
             // Finishes the job if the computer went off while a password was being set.
             for dir in every_dir(root_dir, &reg.accounts, Some(key)) {
                 match crate::db::finish_sealing(&dir, key) {
-                    Ok(said) => note = said.map(String::from).or(note),
+                    Ok(said) => notes.extend(said.map(String::from)),
                     Err(e) => {
-                        note = Some(format!(
+                        notes.push(format!(
                             "A part of your library isn't encrypted yet, and is still readable in HomeTube's folder. It is tried again at the next start. ({e})"
                         ));
                     }
@@ -581,7 +620,7 @@ impl Store {
                 a.tint = data.settings.tint;
             }
         }
-        Self {
+        let mut store = Self {
             data,
             root_dir: root_dir.to_path_buf(),
             dir,
@@ -592,7 +631,33 @@ impl Store {
             accounts: reg.accounts,
             key,
             removed: None,
-            note,
+            to_say: notes,
+        };
+        store.mind_unread();
+        store
+    }
+
+    /// Keeps a copy of what couldn't be read in the library, and says what it was.
+    fn mind_unread(&mut self) {
+        let unread = std::mem::take(&mut self.data.unread);
+        if self.read_only {
+            return;
+        }
+        for (name, text) in unread.texts {
+            self.db.send(DbOp::Keep(name, text));
+        }
+        if !unread.settings.is_empty() {
+            // Written again, or the next start would say the same.
+            self.touch();
+            let mut said = format!(
+                "Some settings couldn't be read: {}. They are back to the usual, or to the more private choice where that matters.",
+                unread.settings.join(", ")
+            );
+            if self.data.settings.proxy.starts_with(UNREADABLE) {
+                said +=
+                    " HomeTube connects to nothing until you have checked the proxy in Settings.";
+            }
+            self.to_say.push(said);
         }
     }
 
@@ -624,7 +689,7 @@ impl Store {
             self.key = Some(new.key);
             for d in &dirs {
                 if let Err(e) = crate::db::drop_readable(d) {
-                    self.note = Some(format!(
+                    self.to_say.push(format!(
                         "Your library is encrypted, but the readable one couldn't be deleted. HomeTube tries again at the next start. ({e})"
                     ));
                 }
@@ -653,7 +718,7 @@ impl Store {
             // The password stays, so nothing readable may.
             for d in &dirs {
                 if let Err(e) = crate::db::finish_sealing(d, &key) {
-                    self.note = Some(format!(
+                    self.to_say.push(format!(
                         "A readable copy of your library is still in HomeTube's folder. It is deleted at the next start. ({e})"
                     ));
                 }
@@ -686,17 +751,11 @@ impl Store {
         if self.read_only {
             return;
         }
-        let _ = std::fs::create_dir_all(&self.root_dir);
         let file = AccountsFile {
             active: self.active_account_id.clone(),
             accounts: self.accounts.clone(),
         };
-        if let Ok(json) = serde_json::to_string_pretty(&file) {
-            let tmp = self.root_dir.join("accounts.json.tmp");
-            if crate::util::write_private_file(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, self.root_dir.join("accounts.json"));
-            }
-        }
+        let _ = write_accounts(&self.root_dir, &file);
     }
 
     /// Creates a new isolated user profile inheriting server/proxy/theme/zoom settings.
@@ -776,6 +835,7 @@ impl Store {
         self.data = data;
         self.active_account_id = id.into();
         self.settings_dirty = false;
+        self.mind_unread();
         self.save_accounts_registry();
         true
     }
@@ -1697,11 +1757,96 @@ fn every_dir(root_dir: &Path, accounts: &[AccountMeta], key: Option<&Key>) -> Ve
     out
 }
 
-fn load_accounts_file(root_dir: &Path) -> AccountsFile {
-    std::fs::read(root_dir.join("accounts.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// Reads the list of profiles. If a part of it can't be read, the profiles whose folders are
+/// still there come back all the same, and a copy of the file is kept.
+fn load_accounts(
+    root_dir: &Path,
+    key: Option<&Key>,
+    read_only: bool,
+    notes: &mut Vec<String>,
+) -> AccountsFile {
+    let path = root_dir.join("accounts.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(Vec::new()),
+    };
+    let (mut reg, bad) = match &bytes {
+        Some(b) => {
+            let v = serde_json::from_slice(b).unwrap_or_default();
+            crate::careful::read::<AccountsFile>(&v)
+        }
+        None => Default::default(),
+    };
+    let had = reg.accounts.len();
+    reg.accounts
+        .retain(|a| a.id == "default" || safe_account_id(&a.id));
+    if bytes.is_some() && bad.is_empty() && reg.accounts.len() == had && had > 0 {
+        return reg;
+    }
+    let found = |dir: &Path, id: &str, usual: &str| {
+        crate::db::can_be_read(dir, key).then(|| {
+            let data = Db::open(dir, true, key).1;
+            let name = data.settings.name.trim();
+            AccountMeta {
+                id: id.into(),
+                name: if name.is_empty() { usual } else { name }.into(),
+                tint: data.settings.tint,
+                bio: String::new(),
+            }
+        })
+    };
+    let before = reg.accounts.len();
+    if !reg.accounts.iter().any(|a| a.id == "default") {
+        if let Some(a) = found(root_dir, "default", "Default") {
+            reg.accounts.insert(0, a);
+        }
+    }
+    let mut ids: Vec<String> = std::fs::read_dir(root_dir.join("profiles"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|id| safe_account_id(id) && !reg.accounts.iter().any(|a| a.id == *id))
+        .collect();
+    ids.sort();
+    for id in ids {
+        let dir = account_dir(root_dir, &id);
+        reg.accounts.extend(found(&dir, &id, "Profile"));
+    }
+    for a in &mut reg.accounts {
+        if a.name.trim().is_empty() {
+            a.name = "Profile".into();
+        }
+    }
+    // Without a list and with one profile, this is a first start or an old library.
+    if read_only || (bytes.is_none() && reg.accounts.len() <= 1) {
+        return reg;
+    }
+    if let Some(b) = bytes.filter(|b| !b.is_empty()) {
+        let _ = crate::vault::write_whole(&root_dir.join("accounts.json.unread"), &b);
+    }
+    if reg.active.is_empty() {
+        reg.active = reg.accounts.first().map_or(String::new(), |a| a.id.clone());
+    }
+    let _ = write_accounts(root_dir, &reg);
+    let back = reg.accounts.len() - before;
+    notes.push(format!(
+        "The list of profiles couldn't be read completely. {} found again by their folders. Check the names in Settings.",
+        match back {
+            0 => "None had to be".to_string(),
+            1 => "One was".to_string(),
+            n => format!("{n} were"),
+        }
+    ));
+    reg
+}
+
+fn write_accounts(root_dir: &Path, file: &AccountsFile) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(root_dir)
+        .and_then(|_| crate::vault::write_whole(&root_dir.join("accounts.json"), json.as_bytes()))
+        .map_err(|e| e.to_string())
 }
 
 fn toggle(list: &mut Vec<Video>, v: &Video) -> bool {
@@ -2399,7 +2544,7 @@ mod tests {
         let key = crate::vault::unlock(&dir, "a password").unwrap();
         let s = Store::open(&dir, false, Some(key));
         assert_eq!(s.data.lists.len(), 2);
-        assert!(s.note.is_some(), "and says so");
+        assert!(!s.to_say.is_empty(), "and says so");
         assert!(!dir.join("library.db").exists());
         let kept = std::fs::read_dir(dir.join("backups")).unwrap().count();
         assert_eq!(kept, 1);
@@ -2443,5 +2588,118 @@ mod tests {
             drop(s);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Runs SQL on a library that isn't open.
+    fn sql(dir: &Path, text: &str) {
+        let c = rusqlite::Connection::open(dir.join("library.db")).unwrap();
+        c.execute_batch(text).unwrap();
+    }
+
+    #[test]
+    fn one_bad_setting_costs_only_itself() {
+        let dir = tmp_dir("badset");
+        let mut s = Store::open(&dir, false, None);
+        s.data.settings.theme = "nord".into();
+        s.data.settings.proxy = "socks5h://127.0.0.1:9050".into();
+        s.data.settings.strict_server_only = true;
+        s.data.settings.keep_history = false;
+        s.data.settings.dl.height = 720;
+        s.touch();
+        s.save_if_needed(true);
+        drop(s);
+        let set = |key: &str, value: &str| {
+            sql(
+                &dir,
+                &format!("UPDATE settings SET value = json_set(value, '$.{key}', json('{value}')) WHERE key = 'app'"),
+            )
+        };
+        for (key, value) in [
+            ("zoom", "null"),
+            ("zoom", "1e300"),
+            ("quality", "\"best\""),
+            ("dl.container", "4"),
+        ] {
+            set(key, value);
+            let mut s = Store::open(&dir, false, None);
+            let st = &s.data.settings;
+            assert_eq!(st.theme, "nord", "{key}: {value}");
+            assert_eq!(st.proxy, "socks5h://127.0.0.1:9050");
+            assert!(st.strict_server_only && !st.keep_history);
+            assert_eq!((st.zoom, st.quality, st.dl.height), (1.0, 1080, 720));
+            assert!(!s.to_say.is_empty(), "and it is said");
+            assert!(s.to_say[0].contains(key));
+            s.save_if_needed(true);
+            drop(s);
+            let again = Store::open(&dir, false, None);
+            assert!(again.to_say.is_empty(), "but only once");
+            assert_eq!(again.data.settings.theme, "nord");
+        }
+        let c = rusqlite::Connection::open(dir.join("library.db")).unwrap();
+        let copy: String = c
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'app-unread'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(copy.contains("\"container\":4"), "what was there is kept");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_never_less_private() {
+        for (json, all) in [
+            (r#"{"proxy": 9050, "theme": "nord"}"#, false),
+            (r#"{"proxy": null, "theme": "nord"}"#, false),
+            (r#"{"proxy": "socks5h://127.0.0.1:90"#, true),
+            ("7", true),
+            ("", true),
+        ] {
+            let (s, bad) = Settings::read(json);
+            assert!(!bad.is_empty());
+            assert!(
+                crate::api::validate_proxy(&s.proxy).is_err(),
+                "{json} became {:?}",
+                s.proxy
+            );
+            assert_eq!(s.strict_server_only && !s.keep_history, all, "{json}");
+            assert_eq!(s.lock_after > 0, all, "{json}");
+        }
+        let (s, _) = Settings::read(
+            r#"{"strict_server_only": 1, "keep_history": "no", "lock_after": -1, "discord": 0}"#,
+        );
+        assert!(s.strict_server_only && !s.keep_history && !s.discord);
+        assert_eq!((s.lock_after, s.proxy.as_str()), (5, ""));
+        // Nothing is wrong with what isn't there.
+        assert_eq!(Settings::read("{}"), (Settings::default(), Vec::new()));
+    }
+
+    #[test]
+    fn profiles_come_back_when_their_list_is_damaged() {
+        let dir = tmp_dir("badacc");
+        let other = two_profiles(&dir);
+        let list = dir.join("accounts.json");
+        let good = std::fs::read_to_string(&list).unwrap();
+        let bad_tint = good.replacen("\"tint\": 1", "\"tint\": -1", 1);
+        assert_ne!(good, bad_tint);
+        for damaged in [&bad_tint, "{ \"active\": \"acc", "", "[]", "null"] {
+            std::fs::write(&list, damaged).unwrap();
+            let mut s = Store::open(&dir, false, None);
+            let ids: Vec<_> = s.accounts.iter().map(|a| a.id.clone()).collect();
+            assert_eq!(ids, ["default".to_string(), other.clone()], "{damaged}");
+            assert_eq!(s.accounts[1].name, "Other", "{damaged}");
+            assert!(!s.to_say.is_empty());
+            s.switch_account(&other);
+            assert_eq!(s.data.lists[0].name, "Theirs");
+            drop(s);
+            if !damaged.is_empty() {
+                let copy = std::fs::read_to_string(dir.join("accounts.json.unread")).unwrap();
+                assert_eq!(copy, *damaged);
+            }
+            assert!(Store::open(&dir, false, None).to_say.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
