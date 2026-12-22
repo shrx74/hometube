@@ -183,7 +183,13 @@ pub const INVIDIOUS: &str = "https://redirect.invidious.io";
 
 /// The addresses to share a video by, starting at a second if that isn't 0.
 pub fn share_links(id: &str, start: i64) -> [(&'static str, String); 2] {
-    let at = |sign: char| if start > 0 { format!("{sign}t={start}") } else { String::new() };
+    let at = |sign: char| {
+        if start > 0 {
+            format!("{sign}t={start}")
+        } else {
+            String::new()
+        }
+    };
     [
         ("Invidious", format!("{INVIDIOUS}/watch?v={id}{}", at('&'))),
         ("YouTube", format!("https://youtu.be/{id}{}", at('?'))),
@@ -229,7 +235,13 @@ pub fn parse_link(text: &str) -> Option<Link> {
         return None;
     }
     // Names are looked up by their address on YouTube.
-    let named = || Link::Named(if there { format!("https://www.youtube.com/{first}") } else { url.into() });
+    let named = || {
+        Link::Named(if there {
+            format!("https://www.youtube.com/{first}")
+        } else {
+            url.into()
+        })
+    };
     if let Some(v) = param(query, "v").filter(|v| is_id(v)) {
         return Some(Link::Video(v.into(), start));
     }
@@ -314,11 +326,8 @@ mod tests {
     fn private_file_permissions_are_0600() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!(
-            "hometube-priv-{}-{}",
-            std::process::id(),
-            now_ms()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("hometube-priv-{}-{}", std::process::id(), now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
 
         let fresh = dir.join("fresh.txt");
@@ -379,8 +388,14 @@ mod tests {
         for (_, link) in share_links(id, 42) {
             assert_eq!(parse_link(&link), v(42.0), "{link}");
         }
-        assert_eq!(share_links(id, 0)[0].1, format!("https://redirect.invidious.io/watch?v={id}"));
-        assert_eq!(parse_link(&format!("https://inv.nadeko.net/watch?v={id}")), v(0.0));
+        assert_eq!(
+            share_links(id, 0)[0].1,
+            format!("https://redirect.invidious.io/watch?v={id}")
+        );
+        assert_eq!(
+            parse_link(&format!("https://inv.nadeko.net/watch?v={id}")),
+            v(0.0)
+        );
         assert_eq!(
             parse_link("https://yewtu.be/@someone"),
             Some(Link::Named("https://www.youtube.com/@someone".into()))

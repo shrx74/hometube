@@ -44,7 +44,11 @@ mod tests {
     #[test]
     fn keeps_sane_sizes_and_refuses_odd_ones() {
         let dir = std::env::temp_dir().join(format!("hometube-window-{}", std::process::id()));
-        let g = Geometry { w: 1200.0, h: 800.0, maximized: true };
+        let g = Geometry {
+            w: 1200.0,
+            h: 800.0,
+            maximized: true,
+        };
         save(&dir, g);
         assert_eq!(load(&dir), Some(g));
         std::fs::write(dir.join(FILE), br#"{"w":5,"h":99999}"#).unwrap();

@@ -104,7 +104,10 @@ impl Live {
 
     /// Call often. `chosen` is the speed the person picked, used only away from now.
     pub fn look(&mut self, now: f64, s: &Status, chosen: f32) -> Want {
-        let mut want = Want { speed: 1.0, jump: false };
+        let mut want = Want {
+            speed: 1.0,
+            jump: false,
+        };
         if !s.loaded || s.cached_to <= 0.0 {
             return want;
         }
@@ -196,11 +199,20 @@ mod tests {
                 cached_to: 100.0,
                 ..Default::default()
             };
-            Tv { live: Live::default(), s, t: 0.0, len, lost: 0.0 }
+            Tv {
+                live: Live::default(),
+                s,
+                t: 0.0,
+                len,
+                lost: 0.0,
+            }
         }
 
         fn run(&mut self, secs: f64, chosen: f32) -> Want {
-            let mut last = Want { speed: 1.0, jump: false };
+            let mut last = Want {
+                speed: 1.0,
+                jump: false,
+            };
             for _ in 0..(secs * 10.0) as usize {
                 self.t += 0.1;
                 let made = 100.0 + ((self.t - self.lost) / self.len).floor() * self.len;
@@ -226,7 +238,14 @@ mod tests {
             let mut tv = Tv::new(len);
             let w = tv.run(120.0, 2.0);
             assert!(tv.live.following, "{len}");
-            assert_eq!(w, Want { speed: 1.0, jump: false }, "{len}");
+            assert_eq!(
+                w,
+                Want {
+                    speed: 1.0,
+                    jump: false
+                },
+                "{len}"
+            );
             assert_eq!(tv.live.behind(tv.t, tv.s.pos), 0.0);
             assert!((tv.gap() - 2.0 * len).abs() < 0.3, "{len}: {}", tv.gap());
         }
@@ -294,7 +313,12 @@ mod tests {
         tv.lost = 40.0;
         tv.run(140.0, 1.0);
         assert!(tv.live.following);
-        assert!(tv.gap() < tv.live.home() + 2.5, "{} {}", tv.gap(), tv.live.home());
+        assert!(
+            tv.gap() < tv.live.home() + 2.5,
+            "{} {}",
+            tv.gap(),
+            tv.live.home()
+        );
     }
 
     /// Plays a real livestream for 50 seconds: joins, goes back, returns to now.

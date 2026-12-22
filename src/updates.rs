@@ -41,7 +41,10 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 /// (never through a shell) and are cut short.
 pub fn notify(summary: &str, body: &str) {
     let cut = |s: &str, n: usize| -> String {
-        let s: String = s.chars().filter(|c| !c.is_control() || *c == '\n').collect();
+        let s: String = s
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .collect();
         if s.chars().count() > n {
             s.chars().take(n).collect::<String>() + "…"
         } else {
@@ -52,15 +55,21 @@ pub fn notify(summary: &str, body: &str) {
     #[cfg(target_os = "linux")]
     {
         let started = crate::downloads::quiet("notify-send")
-            .args(["--app-name=HomeTube", "--icon=video-x-generic", "--", &summary, &body])
+            .args([
+                "--app-name=HomeTube",
+                "--icon=video-x-generic",
+                "--",
+                &summary,
+                &body,
+            ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
-                if let Ok(child) = started {
-                    crate::util::let_go(child);
-                }
-            }
+        if let Ok(child) = started {
+            crate::util::let_go(child);
+        }
+    }
     #[cfg(not(target_os = "linux"))]
     let _ = (summary, body);
 }

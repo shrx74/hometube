@@ -3,13 +3,13 @@
 
 use crate::api::Video;
 use crate::store::{BlockedChannel, Data, List, Note, Profile, Seen, Settings, Sub};
+use crate::vault::{self, Key};
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use crate::vault::{self, Key};
 
 const DB_FILE: &str = "library.db";
 const LEGACY_FILE: &str = "library.json";
@@ -129,10 +129,7 @@ impl Db {
             } else {
                 Data::default()
             };
-            return (
-                Self::without_file(path, false),
-                data,
-            );
+            return (Self::without_file(path, false), data);
         }
 
         let _ = std::fs::create_dir_all(dir);
@@ -247,7 +244,8 @@ impl Db {
             loop {
                 let op = match due {
                     None => rx.recv().ok(),
-                    Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                    Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now()))
+                    {
                         Ok(op) => Some(op),
                         Err(mpsc::RecvTimeoutError::Disconnected) => None,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -297,7 +295,10 @@ impl Db {
     }
 
     /// Asks the thread that owns the encrypted library, and waits for the answer.
-    fn ask<T: Send + 'static>(&self, f: impl FnOnce(&Connection) -> T + Send + 'static) -> Option<T> {
+    fn ask<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> T + Send + 'static,
+    ) -> Option<T> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.send(DbOp::Read(Box::new(move |c| {
             let _ = tx.send(f(c));
@@ -373,11 +374,8 @@ impl Drop for Db {
 
 /// The whole database as one piece of memory.
 fn image_of(conn: &mut Connection) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
-    let mut img = zeroize::Zeroizing::new(
-        conn.serialize("main")
-            .map_err(|e| e.to_string())?
-            .to_vec(),
-    );
+    let mut img =
+        zeroize::Zeroizing::new(conn.serialize("main").map_err(|e| e.to_string())?.to_vec());
     // "Uses a write-ahead log" can't be true of a database in memory.
     if img.len() > 20 {
         img[18] = 1;
@@ -417,7 +415,9 @@ pub fn encrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
     if plain.exists() {
         if read_vault(&locked, key).is_err() {
             if locked.exists() {
-                return Err("There is an encrypted library that this password doesn't open.".into());
+                return Err(
+                    "There is an encrypted library that this password doesn't open.".into(),
+                );
             }
             let img = {
                 let from = open_rw(&plain).map_err(|e| e.to_string())?;
@@ -445,9 +445,12 @@ pub fn encrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
     // The library from before SQLite holds the same things.
     let old = dir.join(LEGACY_BACKUP);
     if let Ok(bytes) = std::fs::read(&old) {
-        vault::write_whole(&dir.join(VAULT_BACKUP), &vault::seal(key, FOR_BACKUP, &bytes))
-            .and_then(|_| std::fs::remove_file(&old))
-            .map_err(|e| e.to_string())?;
+        vault::write_whole(
+            &dir.join(VAULT_BACKUP),
+            &vault::seal(key, FOR_BACKUP, &bytes),
+        )
+        .and_then(|_| std::fs::remove_file(&old))
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -457,8 +460,8 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
     let locked = dir.join(VAULT_FILE);
     if locked.exists() {
         let sealed = std::fs::read(&locked).map_err(|e| e.to_string())?;
-        let img = vault::unseal(key, FOR_LIBRARY, &sealed)
-            .ok_or("The library can't be decrypted.")?;
+        let img =
+            vault::unseal(key, FOR_LIBRARY, &sealed).ok_or("The library can't be decrypted.")?;
         let plain = dir.join(DB_FILE);
         vault::write_whole(&plain, &img).map_err(|e| e.to_string())?;
         open_rw(&plain)
@@ -626,25 +629,27 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
     let mut data = Data::default();
 
-    if let Ok(json) = conn.query_row(
-        "SELECT value FROM settings WHERE key = 'app'",
-        [],
-        |r| r.get::<_, String>(0),
-    ) {
+    if let Ok(json) = conn.query_row("SELECT value FROM settings WHERE key = 'app'", [], |r| {
+        r.get::<_, String>(0)
+    }) {
         if let Ok(s) = serde_json::from_str::<Settings>(&json) {
             data.settings = s;
         }
     }
     let kept = |name: &str| -> String {
-        conn.query_row("SELECT value FROM settings WHERE key = ?1", params![name], |r| r.get(0))
-            .unwrap_or_default()
+        conn.query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![name],
+            |r| r.get(0),
+        )
+        .unwrap_or_default()
     };
     data.tabs = kept("tabs");
     data.alerts = serde_json::from_str(&kept("alerts")).unwrap_or_default();
 
-    if let Ok(mut st) = conn.prepare(
-        "SELECT channel_id, name, avatar FROM subscriptions ORDER BY LOWER(name) ASC",
-    ) {
+    if let Ok(mut st) =
+        conn.prepare("SELECT channel_id, name, avatar FROM subscriptions ORDER BY LOWER(name) ASC")
+    {
         if let Ok(rows) = st.query_map([], |r| {
             Ok(Sub {
                 id: r.get(0)?,
@@ -657,9 +662,7 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
     }
 
     let mut profile_map: HashMap<String, Vec<String>> = HashMap::new();
-    if let Ok(mut st) =
-        conn.prepare("SELECT profile_id, channel_id FROM profile_subscriptions")
-    {
+    if let Ok(mut st) = conn.prepare("SELECT profile_id, channel_id FROM profile_subscriptions") {
         if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         {
             for (pid, cid) in rows.flatten() {
@@ -667,9 +670,9 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
             }
         }
     }
-    if let Ok(mut st) = conn.prepare(
-        "SELECT id, name, color_idx FROM profiles ORDER BY position ASC, LOWER(name) ASC",
-    ) {
+    if let Ok(mut st) = conn
+        .prepare("SELECT id, name, color_idx FROM profiles ORDER BY position ASC, LOWER(name) ASC")
+    {
         if let Ok(rows) = st.query_map([], |r| {
             let id: String = r.get(0)?;
             Ok(Profile {
@@ -683,9 +686,9 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
         }
     }
 
-    if let Ok(mut st) = conn.prepare(
-        "SELECT video_json, pos, watched, at FROM history ORDER BY at DESC LIMIT 3000",
-    ) {
+    if let Ok(mut st) =
+        conn.prepare("SELECT video_json, pos, watched, at FROM history ORDER BY at DESC LIMIT 3000")
+    {
         if let Ok(rows) = st.query_map([], |r| {
             let vj: String = r.get(0)?;
             let pos: f64 = r.get(1)?;
@@ -706,9 +709,7 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
         }
     }
 
-    if let Ok(mut st) =
-        conn.prepare("SELECT video_json FROM liked ORDER BY added_at DESC")
-    {
+    if let Ok(mut st) = conn.prepare("SELECT video_json FROM liked ORDER BY added_at DESC") {
         if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
             data.liked = rows
                 .flatten()
@@ -717,9 +718,7 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
         }
     }
 
-    if let Ok(mut st) =
-        conn.prepare("SELECT video_json FROM watch_later ORDER BY added_at DESC")
-    {
+    if let Ok(mut st) = conn.prepare("SELECT video_json FROM watch_later ORDER BY added_at DESC") {
         if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
             data.later = rows
                 .flatten()
@@ -728,9 +727,7 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
         }
     }
 
-    if let Ok(mut st) =
-        conn.prepare("SELECT id, name FROM playlists ORDER BY created_at DESC")
-    {
+    if let Ok(mut st) = conn.prepare("SELECT id, name FROM playlists ORDER BY created_at DESC") {
         let lists: Vec<(String, String)> = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .map(|r| r.flatten().collect())
@@ -759,9 +756,9 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
         }
     }
 
-    if let Ok(mut st) = conn.prepare(
-        "SELECT channel_id, name FROM blocked_channels ORDER BY added_at DESC",
-    ) {
+    if let Ok(mut st) =
+        conn.prepare("SELECT channel_id, name FROM blocked_channels ORDER BY added_at DESC")
+    {
         if let Ok(rows) = st.query_map([], |r| {
             Ok(BlockedChannel {
                 id: r.get(0)?,
@@ -780,9 +777,9 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
         }
     }
 
-    if let Ok(mut st) = conn.prepare(
-        "SELECT channel_id, name FROM sponsor_allowlist ORDER BY LOWER(name) ASC",
-    ) {
+    if let Ok(mut st) =
+        conn.prepare("SELECT channel_id, name FROM sponsor_allowlist ORDER BY LOWER(name) ASC")
+    {
         if let Ok(rows) = st.query_map([], |r| {
             Ok(BlockedChannel {
                 id: r.get(0)?,
@@ -793,7 +790,9 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
         }
     }
 
-    if let Ok(mut st) = conn.prepare("SELECT id, video_id, at, text, made FROM notes ORDER BY made ASC") {
+    if let Ok(mut st) =
+        conn.prepare("SELECT id, video_id, at, text, made FROM notes ORDER BY made ASC")
+    {
         if let Ok(rows) = st.query_map([], |r| {
             Ok(Note {
                 id: r.get(0)?,
@@ -806,7 +805,9 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
             data.notes = rows.flatten().collect();
         }
     }
-    if let Ok(mut st) = conn.prepare("SELECT day, kind, key, name, amount FROM stats ORDER BY day ASC") {
+    if let Ok(mut st) =
+        conn.prepare("SELECT day, kind, key, name, amount FROM stats ORDER BY day ASC")
+    {
         if let Ok(rows) = st.query_map([], |r| {
             Ok(crate::stats::Row {
                 day: r.get(0)?,
@@ -896,7 +897,10 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
             )?;
         }
         DbOp::DeleteSub(id) => {
-            conn.execute("DELETE FROM subscriptions WHERE channel_id = ?1", params![id])?;
+            conn.execute(
+                "DELETE FROM subscriptions WHERE channel_id = ?1",
+                params![id],
+            )?;
             conn.execute(
                 "DELETE FROM profile_subscriptions WHERE channel_id = ?1",
                 params![id],
@@ -1476,7 +1480,9 @@ mod tests {
         for c in 0..20 {
             db.send(DbOp::SaveFeedCache {
                 channel_id: format!("busy{c}"),
-                videos: (0..25).map(|n| video(format!("b{c}-{n}"), 1000 + n)).collect(),
+                videos: (0..25)
+                    .map(|n| video(format!("b{c}-{n}"), 1000 + n))
+                    .collect(),
                 fetched_at: 1,
                 meta: None,
             });
@@ -1584,10 +1590,19 @@ mod tests {
     fn the_library_can_be_locked_and_unlocked_again() {
         let dir = tmp_dir("vault");
         let secret = "Knitting for astronauts";
-        let video = |id: &str| Video { id: id.into(), title: secret.into(), ..Default::default() };
+        let video = |id: &str| Video {
+            id: id.into(),
+            title: secret.into(),
+            ..Default::default()
+        };
         let (db, _) = Db::open(&dir, false, None);
         db.send(DbOp::UpsertLater(video("v1"), 5));
-        db.send(DbOp::SaveFeedCache { channel_id: "c".into(), videos: vec![video("f1")], fetched_at: 1, meta: None });
+        db.send(DbOp::SaveFeedCache {
+            channel_id: "c".into(),
+            videos: vec![video("f1")],
+            fetched_at: 1,
+            meta: None,
+        });
         drop(db);
         std::fs::write(dir.join(LEGACY_BACKUP), secret).unwrap();
 
@@ -1608,7 +1623,13 @@ mod tests {
         assert_eq!(data.later.len(), 1);
         assert_eq!(db.load_feed_cache(&[]).len(), 1);
         db.send(DbOp::UpsertLater(video("v2"), 9));
-        db.send(DbOp::UpsertNote(Note { id: "n".into(), video: "v2".into(), at: 12.5, text: secret.into(), made: 1 }));
+        db.send(DbOp::UpsertNote(Note {
+            id: "n".into(),
+            video: "v2".into(),
+            at: 12.5,
+            text: secret.into(),
+            made: 1,
+        }));
         db.flush();
         assert!(!readable(&dir));
         drop(db);
@@ -1629,9 +1650,15 @@ mod tests {
         decrypt_dir(&dir, &key).unwrap();
         forget_vault(&dir);
         let (db, data) = Db::open(&dir, false, None);
-        assert_eq!(data.later.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["v2", "v1"]);
+        assert_eq!(
+            data.later.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["v2", "v1"]
+        );
         assert_eq!((data.notes.len(), data.notes[0].at), (1, 12.5));
-        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_BACKUP)).unwrap(), secret);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(LEGACY_BACKUP)).unwrap(),
+            secret
+        );
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1639,7 +1666,13 @@ mod tests {
     #[test]
     fn stats_add_up_and_can_be_deleted() {
         let dir = tmp_dir("stats");
-        let row = |amount| crate::stats::Row { day: 3, kind: "video".into(), key: "c".into(), name: "C".into(), amount };
+        let row = |amount| crate::stats::Row {
+            day: 3,
+            kind: "video".into(),
+            key: "c".into(),
+            name: "C".into(),
+            amount,
+        };
         let (db, _) = Db::open(&dir, false, None);
         db.send(DbOp::AddStat(row(10.0)));
         db.send(DbOp::AddStat(row(5.5)));

@@ -108,7 +108,9 @@ impl LiveChat {
             let api = api.clone();
             let id = self.video_id.clone();
             let tok = self.next.clone();
-            self.busy = Some(Fetch::run(ctx, move || fetch_chat(&api, &id, tok.as_deref())));
+            self.busy = Some(Fetch::run(ctx, move || {
+                fetch_chat(&api, &id, tok.as_deref())
+            }));
         } else if let Some(t) = self.last_poll {
             let left = Duration::from_secs(5).saturating_sub(t.elapsed());
             ctx.request_repaint_after(left);
@@ -118,7 +120,11 @@ impl LiveChat {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, height: f32) {
         let pal = cx.pal;
         let width = ui.available_width();
-        let panel_h = if self.collapsed { 48.0 } else { height.clamp(240.0, 540.0) };
+        let panel_h = if self.collapsed {
+            48.0
+        } else {
+            height.clamp(240.0, 540.0)
+        };
         let (box_rect, _) = ui.allocate_exact_size(vec2(width, panel_h), Sense::hover());
         ui.painter().rect(
             box_rect,
@@ -204,8 +210,7 @@ impl LiveChat {
                             &spec(regular(13.0), pal.text, w.max(80.0), 6, 18.0),
                         );
                         let h = (g.size().y + 22.0).max(38.0);
-                        let (r, _) =
-                            ui.allocate_exact_size(vec2(body.width(), h), Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(vec2(body.width(), h), Sense::hover());
                         if !ui.is_rect_visible(r) {
                             continue;
                         }
@@ -224,8 +229,7 @@ impl LiveChat {
                             &m.author,
                             spec(medium(12.0), name_color, w.max(80.0), 1, 16.0),
                         );
-                        ui.painter()
-                            .galley(r.min + vec2(44.0, 20.0), g, pal.text);
+                        ui.painter().galley(r.min + vec2(44.0, 20.0), g, pal.text);
                     }
                     ui.add_space(8.0);
                 });

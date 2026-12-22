@@ -3,8 +3,8 @@
 use crate::api::{thumb_url, Api, Channel, Feed, Item, Playlist, Video};
 use crate::dearrow::DeArrowCache;
 use crate::images::Images;
-use crate::store::{Store, Sub};
 use crate::motion;
+use crate::store::{Store, Sub};
 use crate::theme::*;
 use crate::util::*;
 use eframe::egui::{
@@ -266,7 +266,8 @@ pub fn pill_shaped(
     };
     // Gives a little under the finger.
     let press = motion::hover(ui, r.id.with("press"), r.is_pointer_button_down_on());
-    ui.painter().rect_filled(rect.shrink(1.5 * press), corners, fill);
+    ui.painter()
+        .rect_filled(rect.shrink(1.5 * press), corners, fill);
     let mut x = rect.left() + if label.is_empty() { 6.0 } else { 12.0 };
     if let Some(ic) = ic {
         icon(ui.painter(), pos2(x + 12.0, rect.center().y), ic, 22.0, ink);
@@ -301,7 +302,8 @@ pub fn chip(ui: &Ui, pos: Pos2, label: &str, on: bool, pal: &Pal) -> Response {
     let fill = mix(mix(pal.fill, pal.fill_hover, t), pal.strong, sel);
     let ink = mix(pal.text, pal.on_strong, sel);
     let press = motion::hover(ui, r.id.with("press"), r.is_pointer_button_down_on());
-    ui.painter().rect_filled(rect.shrink(1.5 * press), round(8.0), fill);
+    ui.painter()
+        .rect_filled(rect.shrink(1.5 * press), round(8.0), fill);
     text(
         ui.painter(),
         pos2(rect.left() + 12.0, rect.center().y - 10.0),
@@ -354,8 +356,11 @@ pub fn menu_item(ui: &mut Ui, ic: Option<MaterialIcon>, label: &str, pal: &Pal) 
     let (rect, r) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
     let t = motion::hover(ui, r.id, r.hovered());
-    ui.painter()
-        .rect_filled(rect.shrink2(vec2(6.0, 0.0)), round(8.0), pal.fill_hover.gamma_multiply(t));
+    ui.painter().rect_filled(
+        rect.shrink2(vec2(6.0, 0.0)),
+        round(8.0),
+        pal.fill_hover.gamma_multiply(t),
+    );
     let mut x = rect.left() + 16.0;
     if let Some(ic) = ic {
         icon(
@@ -390,13 +395,21 @@ pub fn dropdown(button: &Response, width: f32, pal: &Pal, content: impl FnOnce(&
             t
         })
         .inspect(|m| {
-            motion::grow_in(&button.ctx, &m.response, button.rect.center_bottom(), m.inner);
+            motion::grow_in(
+                &button.ctx,
+                &m.response,
+                button.rect.center_bottom(),
+                m.inner,
+            );
         });
 }
 
 /// Copies a link to a video for Invidious or YouTube, or where the file is if it has neither.
 fn share_items(ui: &mut Ui, id: &str, start: i64, pal: &Pal, acts: &mut Vec<Act>) -> bool {
-    let choices = match (crate::downloads::real_id(id), crate::downloads::local_path(id)) {
+    let choices = match (
+        crate::downloads::real_id(id),
+        crate::downloads::local_path(id),
+    ) {
         (Some(id), _) => crate::util::share_links(id, start)
             .map(|(site, link)| (format!("Copy {site} link"), link))
             .to_vec(),
@@ -434,19 +447,22 @@ pub fn share_menu(button: &Response, id: &str, at: Option<f64>, pal: &Pal, acts:
             let Some(t) = at else { return };
             let (div, _) = ui.allocate_exact_size(vec2(W, 9.0), Sense::hover());
             let line = (div.left() + 12.0)..=(div.right() - 12.0);
-            ui.painter().hline(line, div.center().y, Stroke::new(1.0, pal.line));
+            ui.painter()
+                .hline(line, div.center().y, Stroke::new(1.0, pal.line));
             let (row, r) = ui.allocate_exact_size(vec2(W, 36.0), Sense::click());
             let r = r.on_hover_cursor(CursorIcon::PointingHand);
             let over = motion::hover(ui, r.id, r.hovered());
             let back = pal.fill_hover.gamma_multiply(over);
-            ui.painter().rect_filled(row.shrink2(vec2(6.0, 0.0)), round(8.0), back);
+            ui.painter()
+                .rect_filled(row.shrink2(vec2(6.0, 0.0)), round(8.0), back);
             text(
                 ui.painter(),
                 pos2(row.left() + 16.0, row.center().y - 10.0),
                 &format!("Start at {}", crate::util::clock(t)),
                 spec(regular(14.0), pal.text, W - 88.0, 1, 20.0),
             );
-            let switch = Rect::from_center_size(pos2(row.right() - 36.0, row.center().y), vec2(40.0, 22.0));
+            let switch =
+                Rect::from_center_size(pos2(row.right() - 36.0, row.center().y), vec2(40.0, 22.0));
             if r.clicked() {
                 on = !on;
                 ui.ctx().data_mut(|d| d.insert_temp(key, on));
@@ -576,7 +592,13 @@ pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
                 r.clicked()
             };
 
-            let notes = cx.store.data.notes.iter().filter(|n| n.video == v.id).count();
+            let notes = cx
+                .store
+                .data
+                .notes
+                .iter()
+                .filter(|n| n.video == v.id)
+                .count();
             if check_row(ui, "Watch later", None, later_on) {
                 cx.store.toggle_later(v);
             }
@@ -602,7 +624,10 @@ pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
             );
 
             // Notes are written right here, one after the other.
-            let (nr, _) = ui.allocate_exact_size(vec2(SAVE_W, 32.0 + crate::notes::LINE + 8.0), Sense::hover());
+            let (nr, _) = ui.allocate_exact_size(
+                vec2(SAVE_W, 32.0 + crate::notes::LINE + 8.0),
+                Sense::hover(),
+            );
             let label = match notes {
                 0 => "Notes".to_string(),
                 n => format!("Notes · {n} saved"),
@@ -614,7 +639,9 @@ pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
                 spec(medium(13.0), pal.sub, SAVE_W - 32.0, 1, 18.0),
             );
             let at = nr.min + vec2(12.0, 30.0);
-            if let Some((when, words)) = crate::notes::compose(ui, &v.id, "save", at, SAVE_W - 24.0, &pal) {
+            if let Some((when, words)) =
+                crate::notes::compose(ui, &v.id, "save", at, SAVE_W - 24.0, &pal)
+            {
                 cx.store.add_note(v, when, &words);
             }
             let (div, _) = ui.allocate_exact_size(vec2(SAVE_W, 9.0), Sense::hover());
@@ -795,13 +822,7 @@ pub fn picture(ui: &Ui, rect: Rect, tex: &egui::TextureHandle, corners: CornerRa
 }
 
 /// Draws any registered texture ID (including zero-copy OpenGL textures) filling `rect`.
-pub fn picture_id(
-    ui: &Ui,
-    rect: Rect,
-    tex_id: egui::TextureId,
-    size: Vec2,
-    corners: CornerRadius,
-) {
+pub fn picture_id(ui: &Ui, rect: Rect, tex_id: egui::TextureId, size: Vec2, corners: CornerRadius) {
     picture_tinted(ui, rect, tex_id, size, corners, 1.0);
 }
 
@@ -862,7 +883,11 @@ pub fn thumb_preview(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32) {
 
 fn thumb_ex(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32, allow_preview: bool) {
     // The "Rounded corners" setting: square pictures when it is off.
-    let radius = if cx.store.data.settings.round_corners { radius } else { 0.0 };
+    let radius = if cx.store.data.settings.round_corners {
+        radius
+    } else {
+        0.0
+    };
     let corners = round(radius);
     ui.painter().rect_filled(rect, corners, cx.pal.skeleton);
     if allow_preview {
@@ -887,8 +912,10 @@ fn thumb_ex(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32, allow_prev
                 clip.with_clip_rect(part.intersect(clip.clip_rect()))
                     .rect_filled(rect, corners, cx.pal.red);
             }
-            let badge_rect =
-                Rect::from_min_size(pos2(rect.right() - 30.0, rect.top() + 8.0), Vec2::splat(22.0));
+            let badge_rect = Rect::from_min_size(
+                pos2(rect.right() - 30.0, rect.top() + 8.0),
+                Vec2::splat(22.0),
+            );
             ui.painter()
                 .rect_filled(badge_rect, round(6.0), Color32::from_black_alpha(175));
             icon(
@@ -911,7 +938,14 @@ fn thumb_ex(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32, allow_prev
     // Pictures that were still loading fade in; ones already here are simply there.
     let shown = motion::hover(ui, Id::unique(("thumb-in", &url)), tex.is_some());
     if let Some(t) = tex {
-        picture_tinted(ui, rect, t.id(), t.resolution_vec2(), corners, motion::ease(shown));
+        picture_tinted(
+            ui,
+            rect,
+            t.id(),
+            t.resolution_vec2(),
+            corners,
+            motion::ease(shown),
+        );
     } else if let Some(path) = crate::downloads::local_path(&v.id) {
         // A song without a cover, or a file whose picture is still being made.
         let ic = if crate::downloads::is_audio(path) {
@@ -979,8 +1013,7 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
                 cx.acts.push(Act::Reveal(path.into()));
             }
             if menu_item(ui, Some(ICON_DELETE.outlined()), "Delete file", &pal) {
-                cx.acts
-                    .push(Act::DeleteFile(path.into(), v.title.clone()));
+                cx.acts.push(Act::DeleteFile(path.into(), v.title.clone()));
             }
         }
         let (shown, v) = (v, own);
@@ -992,7 +1025,11 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
         if menu_item(ui, Some(ICON_SCHEDULE.outlined()), later, &pal) {
             cx.acts.push(Act::Later(v.clone()));
         }
-        let noted = if cx.store.is_later(&v.id) { "Add a note" } else { "Save with a note" };
+        let noted = if cx.store.is_later(&v.id) {
+            "Add a note"
+        } else {
+            "Save with a note"
+        };
         if menu_item(ui, Some(ICON_STICKY_NOTE_2.outlined()), noted, &pal) {
             cx.acts.push(Act::Note(v.clone()));
         }
@@ -1009,8 +1046,7 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
             && !v.upcoming
             && menu_item(ui, Some(ICON_DOWNLOAD), "Download", &pal)
         {
-            cx.acts
-                .push(Act::Download(vec![v.clone()], String::new()));
+            cx.acts.push(Act::Download(vec![v.clone()], String::new()));
         }
         share_items(ui, &v.id, 0, &pal, cx.acts);
         let v = shown;
@@ -1031,12 +1067,7 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
         ) {
             cx.acts.push(Act::MarkWatched(v.clone(), !watched));
         }
-        if menu_item(
-            ui,
-            Some(ICON_OPEN_IN_NEW),
-            "Open in external player",
-            &pal,
-        ) {
+        if menu_item(ui, Some(ICON_OPEN_IN_NEW), "Open in external player", &pal) {
             cx.acts.push(Act::OpenExternal {
                 url: match file {
                     Some(p) => p.display().to_string(),
@@ -1091,7 +1122,9 @@ fn channel_name(ui: &Ui, cx: &mut Cx, pos: Pos2, v: &Video, size: f32, width: f3
         verified(ui, pos2(rect.right() + 11.0, rect.center().y), cx.pal.sub);
     }
     if !v.author_id.is_empty() {
-        link(&r, &cx.pal, cx.acts, &v.author, || Act::Go(Route::Channel(v.author_id.clone())));
+        link(&r, &cx.pal, cx.acts, &v.author, || {
+            Act::Go(Route::Channel(v.author_id.clone()))
+        });
     }
     rect.width() + if v.verified { 20.0 } else { 0.0 }
 }
@@ -1115,7 +1148,11 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
     if over > 0.0 {
         ui.painter().rect_filled(
             rect.expand(7.0),
-            round(if cx.store.data.settings.round_corners { 16.0 } else { 0.0 }),
+            round(if cx.store.data.settings.round_corners {
+                16.0
+            } else {
+                0.0
+            }),
             cx.pal.fill.gamma_multiply(over * 0.6),
         );
     }
@@ -1129,7 +1166,9 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
         face(ui, cx, at, &known, &v.author);
         if !v.author_id.is_empty() {
             let r = hit(ui, at, ("face", &v.id));
-            link(&r, &cx.pal, cx.acts, &v.author, || Act::Go(Route::Channel(v.author_id.clone())));
+            link(&r, &cx.pal, cx.acts, &v.author, || {
+                Act::Go(Route::Channel(v.author_id.clone()))
+            });
         }
         x += 44.0;
     }
@@ -1336,7 +1375,9 @@ pub fn grid(ui: &mut Ui, cx: &mut Cx, items: &[Item], waiting: usize, with_face:
 
 pub fn playlist_item(ui: &Ui, cx: &mut Cx, rect: Rect, p: &Playlist) {
     let r = playlist_card(ui, cx, rect, &p.title, &p.thumb, p.count, &p.author);
-    link(&r, &cx.pal, cx.acts, &p.title, || Act::Go(Route::Playlist(p.id.clone())));
+    link(&r, &cx.pal, cx.acts, &p.title, || {
+        Act::Go(Route::Playlist(p.id.clone()))
+    });
 }
 
 fn channel_tile(ui: &Ui, cx: &mut Cx, rect: Rect, c: &Channel) {
@@ -1354,7 +1395,9 @@ fn channel_tile(ui: &Ui, cx: &mut Cx, rect: Rect, c: &Channel) {
         medium(16.0),
         cx.pal.text,
     );
-    link(&r, &cx.pal, cx.acts, &c.name, || Act::Go(Route::Channel(c.id.clone())));
+    link(&r, &cx.pal, cx.acts, &c.name, || {
+        Act::Go(Route::Channel(c.id.clone()))
+    });
 }
 
 /// Draws a growing list as a grid, asking for more near its end.
@@ -1462,7 +1505,11 @@ pub fn subscribe_button(ui: &Ui, cx: &mut Cx, pos: Pos2, sub: Sub) -> f32 {
         return r.rect.width();
     }
     let quiet = cx.store.data.alerts.is_quiet(&sub.id);
-    let ic = if quiet { ICON_NOTIFICATIONS_OFF } else { ICON_NOTIFICATIONS };
+    let ic = if quiet {
+        ICON_NOTIFICATIONS_OFF
+    } else {
+        ICON_NOTIFICATIONS
+    };
     let r = pill(ui, pos, Some(ic.outlined()), "Subscribed", Tone::Soft, &pal);
     dropdown(&r, 260.0, &pal, |ui| {
         let (ic, label) = if quiet {

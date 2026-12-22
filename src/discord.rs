@@ -16,7 +16,11 @@ const APP: &str = "1584960985687392358";
 
 /// The application to use: the one built in, or the person's own.
 pub fn app_id(own: &str) -> &str {
-    if own.is_empty() { APP } else { own }
+    if own.is_empty() {
+        APP
+    } else {
+        own
+    }
 }
 
 /// Discord takes about one change every four seconds.
@@ -48,7 +52,11 @@ impl Activity {
         };
         near(self.start, b.start)
             && near(self.end, b.end)
-            && Self { start: b.start, end: b.end, ..self.clone() } == *b
+            && Self {
+                start: b.start,
+                end: b.end,
+                ..self.clone()
+            } == *b
     }
 }
 
@@ -60,7 +68,11 @@ pub fn public_face(url: &str) -> String {
         return format!("{HOME}{rest}");
     }
     let known = [HOME, "https://yt3.googleusercontent.com/"];
-    if known.iter().any(|h| url.starts_with(h)) { url.into() } else { String::new() }
+    if known.iter().any(|h| url.starts_with(h)) {
+        url.into()
+    } else {
+        String::new()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,7 +203,11 @@ fn open(path: &Path) -> Option<Pipe> {
         Some(s)
     }
     #[cfg(not(unix))]
-    std::fs::OpenOptions::new().read(true).write(true).open(path).ok()
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .ok()
 }
 
 fn send(p: &mut Pipe, op: u32, body: &Value) -> std::io::Result<()> {
@@ -270,7 +286,11 @@ fn message(a: Option<&Activity>, nonce: u64) -> Value {
             v["state"] = json!(fit(&a.channel));
         }
         // The channel's picture sits in the corner of the video's, or takes its place.
-        let (large, small) = if a.picture.is_empty() { (&a.face, &a.picture) } else { (&a.picture, &a.face) };
+        let (large, small) = if a.picture.is_empty() {
+            (&a.face, &a.picture)
+        } else {
+            (&a.picture, &a.face)
+        };
         if !large.is_empty() {
             v["assets"]["large_image"] = json!(large);
         }
@@ -354,7 +374,10 @@ fn run(rx: &Receiver<Option<Activity>>, id: &str, state: &Mutex<State>, places: 
             // Not every client knows all of it; the title alone always works.
             Some(a) if !taken => {
                 nonce += 1;
-                let plain = Activity { title: a.title.clone(), ..Default::default() };
+                let plain = Activity {
+                    title: a.title.clone(),
+                    ..Default::default()
+                };
                 tell(p, Some(&plain), nonce).map(|_| ())
             }
             _ => Ok(()),
@@ -387,7 +410,12 @@ fn tell(p: &mut Pipe, a: Option<&Activity>, nonce: u64) -> std::io::Result<bool>
             Ok((3, v)) => send(p, 4, &v)?,
             Ok(_) => {}
             // Some clients don't answer; that is fine.
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
                 return Ok(true)
             }
             Err(e) => return Err(e),
@@ -432,11 +460,16 @@ mod tests {
             let (mut c, _) = l.accept().unwrap();
             let (op, hello) = receive(&mut c).unwrap();
             assert_eq!((op, hello["client_id"].as_str()), (0, Some(ID)));
-            let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"user": {"username": "sam"}}});
+            let ready =
+                json!({"cmd": "DISPATCH", "evt": "READY", "data": {"user": {"username": "sam"}}});
             send(&mut c, 1, &ready).unwrap();
             let mut got = Vec::new();
             while let Ok((_, v)) = receive(&mut c) {
-                let _ = send(&mut c, 1, &json!({"cmd": "SET_ACTIVITY", "nonce": v["nonce"]}));
+                let _ = send(
+                    &mut c,
+                    1,
+                    &json!({"cmd": "SET_ACTIVITY", "nonce": v["nonce"]}),
+                );
                 got.push(v["args"]["activity"].clone());
             }
             got
@@ -458,13 +491,26 @@ mod tests {
         worker.join().unwrap();
         let got = server.join().unwrap();
         assert_eq!(*state.lock().unwrap(), State::On("sam".into()));
-        assert_eq!(got.len(), 2, "one note for the last video, one to take it off: {got:?}");
+        assert_eq!(
+            got.len(),
+            2,
+            "one note for the last video, one to take it off: {got:?}"
+        );
         assert_eq!(got[0]["details"], "Second");
         assert_eq!(got[0]["type"], 3);
-        assert_eq!(got[0]["timestamps"], json!({"start": 1_000_000, "end": 1_600_000}));
+        assert_eq!(
+            got[0]["timestamps"],
+            json!({"start": 1_000_000, "end": 1_600_000})
+        );
         assert_eq!(got[0]["state"], "Pine & Paper");
-        assert_eq!(got[0]["assets"]["small_image"], "https://yt3.ggpht.com/abc=s88");
-        assert_eq!(got[0]["buttons"][0]["url"], "https://redirect.invidious.io/watch?v=x");
+        assert_eq!(
+            got[0]["assets"]["small_image"],
+            "https://yt3.ggpht.com/abc=s88"
+        );
+        assert_eq!(
+            got[0]["buttons"][0]["url"],
+            "https://redirect.invidious.io/watch?v=x"
+        );
         assert!(got[1].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -477,7 +523,12 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut c, _) = l.accept().unwrap();
             receive(&mut c).unwrap();
-            send(&mut c, 1, &json!({"evt": "READY", "data": {"user": {"username": "sam"}}})).unwrap();
+            send(
+                &mut c,
+                1,
+                &json!({"evt": "READY", "data": {"user": {"username": "sam"}}}),
+            )
+            .unwrap();
             let (_, a) = receive(&mut c).unwrap();
             send(&mut c, 1, &json!({"evt": "ERROR", "nonce": a["nonce"]})).unwrap();
             let (_, b) = receive(&mut c).unwrap();
@@ -499,17 +550,42 @@ mod tests {
 
     #[test]
     fn only_what_is_switched_on_is_told_and_never_the_own_server() {
-        let plain = message(Some(&Activity { title: "T1".into(), ..Default::default() }), 1);
+        let plain = message(
+            Some(&Activity {
+                title: "T1".into(),
+                ..Default::default()
+            }),
+            1,
+        );
         assert_eq!(plain["args"]["activity"].as_object().unwrap().len(), 4);
-        let faced = Activity { picture: String::new(), ..activity("T1") };
+        let faced = Activity {
+            picture: String::new(),
+            ..activity("T1")
+        };
         let m = message(Some(&faced), 1);
-        assert_eq!(m["args"]["activity"]["assets"], json!({"large_image": faced.face}));
-        assert_eq!(public_face("http://192.168.1.5:3000/ggpht/ab-c=s88"), "https://yt3.ggpht.com/ab-c=s88");
-        assert_eq!(public_face("https://yt3.ggpht.com/ab"), "https://yt3.ggpht.com/ab");
+        assert_eq!(
+            m["args"]["activity"]["assets"],
+            json!({"large_image": faced.face})
+        );
+        assert_eq!(
+            public_face("http://192.168.1.5:3000/ggpht/ab-c=s88"),
+            "https://yt3.ggpht.com/ab-c=s88"
+        );
+        assert_eq!(
+            public_face("https://yt3.ggpht.com/ab"),
+            "https://yt3.ggpht.com/ab"
+        );
         assert_eq!(public_face("http://192.168.1.5:3000/other/ab"), "");
-        let later = Activity { start: Some(1002), end: Some(1602), ..activity("T1") };
+        let later = Activity {
+            start: Some(1002),
+            end: Some(1602),
+            ..activity("T1")
+        };
         assert!(activity("T1").same(&later));
-        assert!(!activity("T1").same(&Activity { start: Some(1010), ..later }));
+        assert!(!activity("T1").same(&Activity {
+            start: Some(1010),
+            ..later
+        }));
     }
 
     #[test]
@@ -519,7 +595,12 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut c, _) = l.accept().unwrap();
             receive(&mut c).unwrap();
-            send(&mut c, 2, &json!({"code": 4000, "message": "Invalid Client ID"})).unwrap();
+            send(
+                &mut c,
+                2,
+                &json!({"code": 4000, "message": "Invalid Client ID"}),
+            )
+            .unwrap();
         });
         let r = connect(&places_in(std::slice::from_ref(&dir)), ID).unwrap();
         assert_eq!(r.err().as_deref(), Some("Invalid Client ID"));

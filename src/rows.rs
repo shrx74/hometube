@@ -139,13 +139,7 @@ pub const LANGS: [(&str, &str); 28] = [
     ("vi", "Vietnamese"),
 ];
 
-pub fn panel_card(
-    ui: &mut Ui,
-    pal: &Pal,
-    title: &str,
-    salt: &str,
-    body: impl FnOnce(&mut Ui),
-) {
+pub fn panel_card(ui: &mut Ui, pal: &Pal, title: &str, salt: &str, body: impl FnOnce(&mut Ui)) {
     INDEX.with_borrow_mut(|x| x.card = title.into());
     ui.push_id(salt, |ui| {
         let stroke = if pal.dark {
@@ -168,11 +162,8 @@ pub fn panel_card(
                     title,
                     spec(bold(18.0), pal.text, hr.width(), 1, 24.0),
                 );
-                ui.painter().hline(
-                    hr.x_range(),
-                    hr.bottom() - 2.0,
-                    Stroke::new(1.0, pal.line),
-                );
+                ui.painter()
+                    .hline(hr.x_range(), hr.bottom() - 2.0, Stroke::new(1.0, pal.line));
                 ui.add_space(12.0);
                 body(ui);
             });
@@ -193,7 +184,9 @@ pub fn sub_heading(ui: &mut Ui, title: &str, pal: &Pal) {
 fn lay_row(ui: &mut Ui, label: &str, about: &str, control: Vec2, pal: &Pal) -> (Rect, Rect) {
     let w = ui.available_width();
     let measure = |s: &str, f: egui::FontId| {
-        galley(ui.painter(), s, &spec(f, pal.text, f32::INFINITY, 1, 20.0)).size().x
+        galley(ui.painter(), s, &spec(f, pal.text, f32::INFINITY, 1, 20.0))
+            .size()
+            .x
     };
     let need = measure(label, medium(14.5)).max(if about.is_empty() {
         0.0
@@ -203,8 +196,13 @@ fn lay_row(ui: &mut Ui, label: &str, about: &str, control: Vec2, pal: &Pal) -> (
     let beside = w - control.x - 20.0;
     let below = beside < need;
     let text_w = if below { w } else { beside };
-    let about_g = (!about.is_empty())
-        .then(|| galley(ui.painter(), about, &spec(regular(12.5), pal.sub, text_w, 3, 17.0)));
+    let about_g = (!about.is_empty()).then(|| {
+        galley(
+            ui.painter(),
+            about,
+            &spec(regular(12.5), pal.sub, text_w, 3, 17.0),
+        )
+    });
     let text_h = 20.0 + about_g.as_ref().map_or(0.0, |g| g.size().y + 1.0);
     let h = if below {
         8.0 + text_h + 8.0 + control.y + 8.0
@@ -213,7 +211,11 @@ fn lay_row(ui: &mut Ui, label: &str, about: &str, control: Vec2, pal: &Pal) -> (
     };
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     mark(ui, r, label, about, pal);
-    let top = if below { r.top() + 8.0 } else { r.center().y - text_h / 2.0 };
+    let top = if below {
+        r.top() + 8.0
+    } else {
+        r.center().y - text_h / 2.0
+    };
     text(
         ui.painter(),
         pos2(r.left(), top),
@@ -228,7 +230,10 @@ fn lay_row(ui: &mut Ui, label: &str, about: &str, control: Vec2, pal: &Pal) -> (
     } else {
         pos2(r.right() - control.x, r.center().y - control.y / 2.0)
     };
-    (r, Rect::from_min_size(at, vec2(control.x.min(w), control.y)))
+    (
+        r,
+        Rect::from_min_size(at, vec2(control.x.min(w), control.y)),
+    )
 }
 
 /// One switch with its label; pressing anywhere on it counts.
@@ -249,8 +254,13 @@ fn toggle_cell(ui: &Ui, r: Rect, label: &str, about: &str, value: &mut bool, pal
         );
     }
     let tw = (r.width() - 60.0).max(80.0);
-    let about_g = (!about.is_empty())
-        .then(|| galley(ui.painter(), about, &spec(regular(12.5), pal.sub, tw, 2, 17.0)));
+    let about_g = (!about.is_empty()).then(|| {
+        galley(
+            ui.painter(),
+            about,
+            &spec(regular(12.5), pal.sub, tw, 2, 17.0),
+        )
+    });
     let h = 20.0 + about_g.as_ref().map_or(0.0, |g| g.size().y + 1.0);
     let top = r.center().y - h / 2.0;
     text(
@@ -265,7 +275,10 @@ fn toggle_cell(ui: &Ui, r: Rect, label: &str, about: &str, value: &mut bool, pal
     if resp.clicked() {
         *value = !*value;
     }
-    let sw = Rect::from_min_size(pos2(r.right() - 40.0, r.center().y - 11.0), vec2(40.0, 22.0));
+    let sw = Rect::from_min_size(
+        pos2(r.right() - 40.0, r.center().y - 11.0),
+        vec2(40.0, 22.0),
+    );
     paint_switch(ui, sw, *value, id, t, pal);
 }
 
@@ -307,7 +320,14 @@ pub fn toggle_grid(ui: &mut Ui, pal: &Pal, items: &mut [(&str, &str, &mut bool)]
         let (r, _) = ui.allocate_exact_size(vec2(avail, h), Sense::hover());
         for (i, (label, about, val)) in pair.iter_mut().enumerate() {
             let at = pos2(r.left() + i as f32 * (col + gap), r.top());
-            toggle_cell(ui, Rect::from_min_size(at, vec2(col, h)), label, about, val, pal);
+            toggle_cell(
+                ui,
+                Rect::from_min_size(at, vec2(col, h)),
+                label,
+                about,
+                val,
+                pal,
+            );
         }
     }
 }
@@ -361,9 +381,7 @@ pub fn slider_row(
     let t = motion::glide(ui.ctx(), id, t);
     let grow = motion::hover(ui, id, resp.hovered() || resp.dragged());
     let knob = pos2(x0 + t * (x1 - x0), track.center().y);
-    let bar = |to: f32| {
-        Rect::from_min_max(pos2(x0, knob.y - 2.0), pos2(to, knob.y + 2.0))
-    };
+    let bar = |to: f32| Rect::from_min_max(pos2(x0, knob.y - 2.0), pos2(to, knob.y + 2.0));
     let p = ui.painter();
     p.rect_filled(bar(x1), round(2.0), mix(pal.fill_hover, pal.text, 0.08));
     p.rect_filled(bar(knob.x), round(2.0), pal.strong);
@@ -374,7 +392,10 @@ pub fn slider_row(
 
     let g = galley(p, display, &spec(medium(13.5), pal.text, readout, 1, 18.0));
     p.galley(
-        pos2(track.left() - 12.0 - g.size().x, at.center().y - g.size().y / 2.0),
+        pos2(
+            track.left() - 12.0 - g.size().x,
+            at.center().y - g.size().y / 2.0,
+        ),
         g,
         pal.text,
     );
@@ -388,7 +409,10 @@ pub fn sub_preview(ui: &mut Ui, s: &crate::store::Settings, pal: &Pal) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 168.0), Sense::hover());
     // A dusk-coloured "video" so light and dark choices both show.
     // A rounded rectangle filled top to bottom, as a fan of triangles from its centre.
-    let (top, low) = (Color32::from_rgb(64, 96, 140), Color32::from_rgb(196, 128, 88));
+    let (top, low) = (
+        Color32::from_rgb(64, 96, 140),
+        Color32::from_rgb(196, 128, 88),
+    );
     let shade = |y: f32| {
         let t = ((y - r.top()) / r.height()).clamp(0.0, 1.0);
         crate::theme::mix(top, low, t)
@@ -419,7 +443,12 @@ pub fn sub_preview(ui: &mut Ui, s: &crate::store::Settings, pal: &Pal) {
     let _ = pal;
 
     let rgba = |rgb: [u8; 3], opacity: u8| {
-        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (opacity.min(100) as u32 * 255 / 100) as u8)
+        Color32::from_rgba_unmultiplied(
+            rgb[0],
+            rgb[1],
+            rgb[2],
+            (opacity.min(100) as u32 * 255 / 100) as u8,
+        )
     };
     // The player measures size against a 720-line picture; scale that to this preview.
     let size = (s.caption_size as f32 * r.height() / 300.0).clamp(10.0, 40.0);
@@ -431,9 +460,14 @@ pub fn sub_preview(ui: &mut Ui, s: &crate::store::Settings, pal: &Pal) {
         medium(size)
     };
     let ink = rgba(st.text_rgb(), st.text_opacity.max(10));
-    let g = ui.painter().layout_no_wrap("Subtitles look like this".into(), font.clone(), ink);
+    let g = ui
+        .painter()
+        .layout_no_wrap("Subtitles look like this".into(), font.clone(), ink);
     let lift = [0.0, 0.08, 0.16][st.position.min(2)] * r.height();
-    let pos = pos2(r.center().x - g.size().x / 2.0, r.bottom() - 18.0 - lift - g.size().y);
+    let pos = pos2(
+        r.center().x - g.size().x / 2.0,
+        r.bottom() - 18.0 - lift - g.size().y,
+    );
     if s.caption_bg > 0 {
         let pad = vec2(6.0, 2.0);
         ui.painter().rect_filled(
@@ -484,7 +518,11 @@ pub fn stepper_row(
     let round_btn = |ui: &Ui, cx: f32, ic: MaterialIcon, tip: &str, enabled: bool| -> bool {
         let c = pos2(cx, cy);
         let rect = Rect::from_center_size(c, Vec2::splat(btn));
-        let resp = ui.interact(rect, ui.scope_id().with(("step", id_salt, tip)), Sense::click());
+        let resp = ui.interact(
+            rect,
+            ui.scope_id().with(("step", id_salt, tip)),
+            Sense::click(),
+        );
         let over = enabled && (resp.hovered() || resp.is_pointer_button_down_on());
         ui.painter()
             .circle_filled(c, btn / 2.0, if over { pal.fill_hover } else { pal.fill });
@@ -499,7 +537,13 @@ pub fn stepper_row(
         }
     };
 
-    if round_btn(ui, x0 + btn / 2.0, ICON_REMOVE, "Smaller", value > ZOOM_MIN + 0.005) {
+    if round_btn(
+        ui,
+        x0 + btn / 2.0,
+        ICON_REMOVE,
+        "Smaller",
+        value > ZOOM_MIN + 0.005,
+    ) {
         out = Some(zoom_step(value, false));
     }
     let g = galley(
@@ -508,8 +552,11 @@ pub fn stepper_row(
         &spec(medium(14.0), pal.text, readout_w, 1, 20.0),
     );
     let rx = x0 + btn + readout_w / 2.0;
-    ui.painter()
-        .galley(pos2(rx - g.size().x / 2.0, cy - g.size().y / 2.0), g, pal.text);
+    ui.painter().galley(
+        pos2(rx - g.size().x / 2.0, cy - g.size().y / 2.0),
+        g,
+        pal.text,
+    );
     if round_btn(
         ui,
         x0 + btn + readout_w + btn / 2.0,
@@ -522,16 +569,18 @@ pub fn stepper_row(
 
     // Reset keeps its place even when hidden, so the other buttons never move.
     if (value - 1.0).abs() > 0.005 {
-        let rect = Rect::from_min_size(
-            pos2(r.left(), cy - 16.0),
-            vec2(reset_w, 32.0),
-        );
+        let rect = Rect::from_min_size(pos2(r.left(), cy - 16.0), vec2(reset_w, 32.0));
         let resp = ui
-            .interact(rect, ui.scope_id().with(("step-reset", id_salt)), Sense::click())
+            .interact(
+                rect,
+                ui.scope_id().with(("step-reset", id_salt)),
+                Sense::click(),
+            )
             .on_hover_cursor(CursorIcon::PointingHand);
         {
             let t = motion::hover(ui, resp.id, resp.hovered());
-            ui.painter().rect_filled(rect, round(16.0), pal.fill_hover.gamma_multiply(t));
+            ui.painter()
+                .rect_filled(rect, round(16.0), pal.fill_hover.gamma_multiply(t));
         }
         let g = galley(
             ui.painter(),
@@ -597,14 +646,16 @@ pub fn dropdown_row(
     let resp = menu_box(ui, at, id, current, pal);
     let mut picked = None;
     crate::widgets::dropdown(&resp, at.width(), pal, |ui| {
-        egui::ScrollArea::vertical().max_height(324.0).show(ui, |ui| {
-            ui.set_width(at.width());
-            for (i, opt) in options.iter().enumerate() {
-                if choice_item(ui, i == selected, opt, pal) {
-                    picked = Some(i);
+        egui::ScrollArea::vertical()
+            .max_height(324.0)
+            .show(ui, |ui| {
+                ui.set_width(at.width());
+                for (i, opt) in options.iter().enumerate() {
+                    if choice_item(ui, i == selected, opt, pal) {
+                        picked = Some(i);
+                    }
                 }
-            }
-        });
+            });
     });
     picked
 }
@@ -615,11 +666,20 @@ pub fn choice_item(ui: &mut Ui, on: bool, label: &str, pal: &Pal) -> bool {
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
     {
         let t = motion::hover(ui, r.id, r.hovered());
-        ui.painter()
-            .rect_filled(rect.shrink2(vec2(6.0, 0.0)), round(8.0), pal.fill_hover.gamma_multiply(t));
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(6.0, 0.0)),
+            round(8.0),
+            pal.fill_hover.gamma_multiply(t),
+        );
     }
     if on {
-        icon(ui.painter(), pos2(rect.left() + 22.0, rect.center().y), ICON_CHECK, 18.0, pal.text);
+        icon(
+            ui.painter(),
+            pos2(rect.left() + 22.0, rect.center().y),
+            ICON_CHECK,
+            18.0,
+            pal.text,
+        );
     }
     text(
         ui.painter(),
@@ -669,7 +729,11 @@ pub fn language_row(
 }
 
 fn segment_width(ui: &Ui, options: &[&str], compact: bool) -> f32 {
-    let (size, pad, least) = if compact { (12.5, 11.0, 46.0) } else { (13.0, 14.0, 54.0) };
+    let (size, pad, least) = if compact {
+        (12.5, 11.0, 46.0)
+    } else {
+        (13.0, 14.0, 54.0)
+    };
     options
         .iter()
         .map(|o| {
@@ -722,8 +786,11 @@ fn segments(
                 .on_hover_cursor(CursorIcon::PointingHand);
             let t = motion::hover(ui, id.with(i), r.hovered() && i != selected);
             if t > 0.0 {
-                ui.painter()
-                    .rect_filled(cell(i as f32), round(7.0), mix(pal.fill, pal.fill_hover, t));
+                ui.painter().rect_filled(
+                    cell(i as f32),
+                    round(7.0),
+                    mix(pal.fill, pal.fill_hover, t),
+                );
             }
             r
         })
@@ -734,7 +801,11 @@ fn segments(
     let mut picked = None;
     for (i, (opt, r)) in options.iter().zip(&resps).enumerate() {
         // How much of the highlight lies under this one decides its ink.
-        let under = if some { (1.0 - (here - i as f32).abs()).clamp(0.0, 1.0) } else { 0.0 };
+        let under = if some {
+            (1.0 - (here - i as f32).abs()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         ui.painter().text(
             cell(i as f32).center(),
             Align2::CENTER_CENTER,
@@ -773,16 +844,30 @@ pub fn kind_row(ui: &mut Ui, i: usize, mode: u8, pal: &Pal) -> Option<u8> {
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(20.0);
-            ui.vertical(|ui| lay_row(ui, k.label, k.about, size, pal)).inner
+            ui.vertical(|ui| lay_row(ui, k.label, k.about, size, pal))
+                .inner
         })
         .inner;
     ui.painter().circle_filled(
         pos2(row.0.left() - 14.0, row.0.top() + 18.0),
         5.0,
-        if mode == 0 { mix(pal.card, k.color, 0.35) } else { k.color },
+        if mode == 0 {
+            mix(pal.card, k.color, 0.35)
+        } else {
+            k.color
+        },
     );
     let id = ui.scope_id().with(("sb-kind", i));
-    segments(ui, id, row.1, &labels, (2 - mode.min(2)) as usize, true, pal).map(|j| (2 - j) as u8)
+    segments(
+        ui,
+        id,
+        row.1,
+        &labels,
+        (2 - mode.min(2)) as usize,
+        true,
+        pal,
+    )
+    .map(|j| (2 - j) as u8)
 }
 
 /// Colours to pick from. `None` is "whatever the theme uses", drawn in `auto`.
@@ -802,7 +887,10 @@ pub fn swatch_row(
     let (_, at) = lay_row(ui, label, name, size, pal);
     let mut picked = None;
     for (i, (name, color)) in options.iter().enumerate() {
-        let c = pos2(at.left() + 3.0 + dot / 2.0 + i as f32 * (dot + gap), at.center().y);
+        let c = pos2(
+            at.left() + 3.0 + dot / 2.0 + i as f32 * (dot + gap),
+            at.center().y,
+        );
         let id = ui.scope_id().with((id_salt, i));
         let r = ui
             .interact(
@@ -821,11 +909,19 @@ pub fn swatch_row(
         if color.is_none() {
             let v = color.unwrap_or(auto);
             let lum = v.r() as u32 * 299 + v.g() as u32 * 587 + v.b() as u32 * 114;
-            let ink = if lum > 140_000 { Color32::BLACK } else { Color32::WHITE };
+            let ink = if lum > 140_000 {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
             icon(p, c, ICON_AUTO_AWESOME, 12.0, ink);
         }
         if on > 0.0 {
-            p.circle_stroke(c, dot / 2.0 + 1.0, Stroke::new(2.0, pal.text.gamma_multiply(on)));
+            p.circle_stroke(
+                c,
+                dot / 2.0 + 1.0,
+                Stroke::new(2.0, pal.text.gamma_multiply(on)),
+            );
         }
         if r.on_hover_text(*name).clicked() {
             picked = Some(i);
@@ -835,7 +931,13 @@ pub fn swatch_row(
 }
 
 /// Small pictures of the themes for light or dark.
-pub fn theme_tiles(ui: &mut Ui, current: &str, dark: bool, accent: usize, pal: &Pal) -> Option<usize> {
+pub fn theme_tiles(
+    ui: &mut Ui,
+    current: &str,
+    dark: bool,
+    accent: usize,
+    pal: &Pal,
+) -> Option<usize> {
     let list: Vec<usize> = (0..theme::THEMES.len())
         .filter(|i| theme::THEMES[*i].dark == dark)
         .collect();
@@ -946,12 +1048,20 @@ pub fn action_row(
 /// Fields give up some width before they move below their label.
 fn field_width(ui: &Ui, label: &str, pal: &Pal) -> f32 {
     let w = ui.available_width();
-    let l = galley(ui.painter(), label, &spec(medium(14.5), pal.text, f32::INFINITY, 1, 20.0))
-        .size()
-        .x
-        .max(150.0);
+    let l = galley(
+        ui.painter(),
+        label,
+        &spec(medium(14.5), pal.text, f32::INFINITY, 1, 20.0),
+    )
+    .size()
+    .x
+    .max(150.0);
     let beside = w - l - 21.0;
-    if beside >= 170.0 { beside.min(300.0) } else { w.min(300.0) }
+    if beside >= 170.0 {
+        beside.min(300.0)
+    } else {
+        w.min(300.0)
+    }
 }
 
 /// A label with a text field at its end.
@@ -998,8 +1108,13 @@ pub fn saved_field_row(
         let over = motion::hover(ui, id.with("b"), br.hovered());
         ui.painter()
             .rect_filled(b, round(18.0), mix(pal.strong, pal.on_strong, over * 0.15));
-        ui.painter()
-            .text(b.center(), Align2::CENTER_CENTER, "Save", medium(14.0), pal.on_strong);
+        ui.painter().text(
+            b.center(),
+            Align2::CENTER_CENTER,
+            "Save",
+            medium(14.0),
+            pal.on_strong,
+        );
         press = br.clicked();
     }
     changed && (press || enter)
@@ -1180,10 +1295,20 @@ pub fn keys_row(
     let y = at.center().y - 12.0;
     let small = |ui: &Ui, x: f32, ic: MaterialIcon, tip: &str, shown: bool| -> bool {
         let c = pos2(x + 12.0, at.center().y);
-        let b = hit(ui, Rect::from_center_size(c, Vec2::splat(24.0)), (label, tip));
+        let b = hit(
+            ui,
+            Rect::from_center_size(c, Vec2::splat(24.0)),
+            (label, tip),
+        );
         let t = motion::hover(ui, b.id.with("row"), shown || b.hovered());
         let h = motion::hover(ui, b.id, b.hovered());
-        icon(ui.painter(), c, ic, 17.0, mix(pal.sub, pal.text, h).gamma_multiply(0.35 + 0.65 * t));
+        icon(
+            ui.painter(),
+            c,
+            ic,
+            17.0,
+            mix(pal.sub, pal.text, h).gamma_multiply(0.35 + 0.65 * t),
+        );
         b.on_hover_text(tip).clicked()
     };
     if changed {
@@ -1210,7 +1335,11 @@ pub fn keys_row(
             continue;
         }
         let w = wide(ui, combo);
-        let b = hit(ui, Rect::from_min_size(pos2(x, y), vec2(w, 24.0)), (label, "key", combo));
+        let b = hit(
+            ui,
+            Rect::from_min_size(pos2(x, y), vec2(w, 24.0)),
+            (label, "key", combo),
+        );
         let mut cx = x;
         for (i, cap) in crate::keys::caps(combo).iter().enumerate() {
             if i > 0 {
@@ -1314,4 +1443,3 @@ pub fn shortcut_row(ui: &mut Ui, label: &str, combos: &[&[&str]], pal: &Pal) {
         }
     }
 }
-

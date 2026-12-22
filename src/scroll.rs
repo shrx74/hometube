@@ -231,7 +231,8 @@ impl Scroller {
                 modifiers: Modifiers::NONE,
             })
         };
-        let coasting = self.left != Vec2::ZERO || self.finger != Vec2::ZERO || self.fling != Vec2::ZERO;
+        let coasting =
+            self.left != Vec2::ZERO || self.finger != Vec2::ZERO || self.fling != Vec2::ZERO;
         if out != Vec2::ZERO {
             if !self.open {
                 self.open = true;
@@ -251,8 +252,7 @@ pub enum SwipeDir {
     Forward,
 }
 
-#[derive(Clone, Copy, Debug)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default)]
 enum SwipeState {
     #[default]
     Idle,
@@ -273,7 +273,6 @@ enum SwipeState {
         last: f64,
     },
 }
-
 
 /// Two-finger horizontal swipe navigation with axis lock, rubber-band drag, and spring-back.
 #[derive(Default)]
@@ -647,7 +646,10 @@ mod tests {
         assert!(ready && progress >= 1.0);
 
         let mut end = vec![tp_wheel(0.0, 0.0, TouchPhase::End)];
-        assert_eq!(nav.frame(t, &mut end, true, true, true), Some(SwipeDir::Back));
+        assert_eq!(
+            nav.frame(t, &mut end, true, true, true),
+            Some(SwipeDir::Back)
+        );
         assert_eq!(end, [tp_wheel(0.0, 0.0, TouchPhase::Cancel)]);
         assert!(!nav.moving());
     }
@@ -717,15 +719,25 @@ mod tests {
                 ev.push(wheel(MouseWheelUnit::Point, -5.0, TouchPhase::Move));
             }
             s.frame(t, &mut ev);
-            seen.push(ev.iter().map(|e| match e {
-                Event::MouseWheel { delta, .. } => -delta.y,
-                _ => 0.0,
-            }).sum::<f32>());
+            seen.push(
+                ev.iter()
+                    .map(|e| match e {
+                        Event::MouseWheel { delta, .. } => -delta.y,
+                        _ => 0.0,
+                    })
+                    .sum::<f32>(),
+            );
         }
         let far = sent as f32 * 5.0 * TOUCHPAD;
-        assert!(far - seen.iter().sum::<f32>() < 45.0, "stays close to the fingers");
+        assert!(
+            far - seen.iter().sum::<f32>() < 45.0,
+            "stays close to the fingers"
+        );
         let usual = far / 165.0;
-        assert!(seen[20..].iter().all(|d| (d / usual - 1.0).abs() < 0.5), "{seen:?}");
+        assert!(
+            seen[20..].iter().all(|d| (d / usual - 1.0).abs() < 0.5),
+            "{seen:?}"
+        );
     }
 
     #[test]

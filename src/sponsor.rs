@@ -217,11 +217,7 @@ pub fn read(v: &Value, id: &str) -> Vec<Segment> {
             };
             let cat = s["category"].as_str().unwrap_or("");
             let kind = KINDS.iter().position(|k| k.key == cat);
-            let description = s["description"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let description = s["description"].as_str().unwrap_or("").trim().to_string();
             let from = s["segment"][0].as_f64().unwrap_or(0.0);
             let to = s["segment"][1].as_f64().unwrap_or(from);
 
@@ -310,14 +306,8 @@ mod tests {
         ]);
         let s = read(&v, "mine");
         assert_eq!(s.len(), 7);
-        assert_eq!(
-            s.iter().filter(|x| x.action == Action::Skip).count(),
-            2
-        );
-        assert_eq!(
-            s.iter().filter(|x| x.action == Action::Mute).count(),
-            1
-        );
+        assert_eq!(s.iter().filter(|x| x.action == Action::Skip).count(), 2);
+        assert_eq!(s.iter().filter(|x| x.action == Action::Mute).count(), 1);
         assert_eq!(highlight_time(&s), Some(42.0));
         assert_eq!(full_labels(&s).len(), 1);
         assert_eq!(full_labels(&s)[0].0, "Self-promotion");

@@ -373,7 +373,9 @@ impl Player {
 
         if gl_state.is_none() {
             // Fall back cleanly to `"sw"` software rendering (e.g. wgpu or headless GL failure).
-            unsafe { (fns.set_property_string)(handle, c("hwdec").as_ptr(), c("auto-copy-safe").as_ptr()) };
+            unsafe {
+                (fns.set_property_string)(handle, c("hwdec").as_ptr(), c("auto-copy-safe").as_ptr())
+            };
             let api = c("sw");
             let mut params = [
                 RenderParam {
@@ -937,18 +939,17 @@ pub fn build_external_args(
     if target.is_empty() || target.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
         return Err("Refused to open an unsupported address in the external player.".into());
     }
-    let (final_target, is_local_file) = if let Some(root) =
-        allow_local_root.filter(|_| Path::new(target).is_absolute())
-    {
-        let Some(canon) = crate::downloads::path_inside(root, Path::new(target)) else {
-            return Err("Refused to open a file outside the download folder.".into());
+    let (final_target, is_local_file) =
+        if let Some(root) = allow_local_root.filter(|_| Path::new(target).is_absolute()) {
+            let Some(canon) = crate::downloads::path_inside(root, Path::new(target)) else {
+                return Err("Refused to open a file outside the download folder.".into());
+            };
+            (canon.to_string_lossy().into_owned(), true)
+        } else if crate::api::is_http_url(target) {
+            (target.to_string(), false)
+        } else {
+            return Err("Refused to open an unsupported address in the external player.".into());
         };
-        (canon.to_string_lossy().into_owned(), true)
-    } else if crate::api::is_http_url(target) {
-        (target.to_string(), false)
-    } else {
-        return Err("Refused to open an unsupported address in the external player.".into());
-    };
 
     let program = parts.remove(0);
     let mut args = parts;
@@ -1310,7 +1311,9 @@ mod tests {
 
         assert!(build_external_args("mpv", "", "file:///etc/passwd", "", 0.0, None, "").is_err());
         assert!(build_external_args("mpv", "", "edl://foo", "", 0.0, None, "").is_err());
-        assert!(build_external_args("mpv", "", "--script=/tmp/evil.lua", "", 0.0, None, "").is_err());
+        assert!(
+            build_external_args("mpv", "", "--script=/tmp/evil.lua", "", 0.0, None, "").is_err()
+        );
         assert!(build_external_args(
             "mpv",
             "",
@@ -1332,42 +1335,20 @@ mod tests {
     fn build_external_args_handles_proxy_flags() {
         let target = "https://youtu.be/dQw4w9WgXcQ";
 
-        let (_, mpv_http) = build_external_args(
-            "mpv",
-            "",
-            target,
-            "",
-            0.0,
-            None,
-            "http://127.0.0.1:8080",
-        )
-        .unwrap();
+        let (_, mpv_http) =
+            build_external_args("mpv", "", target, "", 0.0, None, "http://127.0.0.1:8080").unwrap();
         assert!(mpv_http.contains(&"--http-proxy=http://127.0.0.1:8080".to_string()));
-        assert!(mpv_http
-            .contains(&"--ytdl-raw-options-append=proxy=http://127.0.0.1:8080".to_string()));
+        assert!(
+            mpv_http.contains(&"--ytdl-raw-options-append=proxy=http://127.0.0.1:8080".to_string())
+        );
 
-        let (_, vlc_http) = build_external_args(
-            "vlc",
-            "",
-            target,
-            "",
-            0.0,
-            None,
-            "http://127.0.0.1:8080",
-        )
-        .unwrap();
+        let (_, vlc_http) =
+            build_external_args("vlc", "", target, "", 0.0, None, "http://127.0.0.1:8080").unwrap();
         assert!(vlc_http.contains(&"--http-proxy=http://127.0.0.1:8080".to_string()));
 
-        let (_, mpv_socks) = build_external_args(
-            "mpv",
-            "",
-            target,
-            "",
-            0.0,
-            None,
-            "socks5://127.0.0.1:9050",
-        )
-        .unwrap();
+        let (_, mpv_socks) =
+            build_external_args("mpv", "", target, "", 0.0, None, "socks5://127.0.0.1:9050")
+                .unwrap();
         assert!(mpv_socks
             .contains(&"--ytdl-raw-options-append=proxy=socks5h://127.0.0.1:9050".to_string()));
         assert!(!mpv_socks.iter().any(|a| a.starts_with("--http-proxy=")));

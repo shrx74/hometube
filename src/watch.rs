@@ -1,13 +1,13 @@
 //! The video player and the page around it.
 
-use crate::live::Live;
 use crate::api::*;
 use crate::app::{cx, App};
 use crate::chat::LiveChat;
 use crate::downloads;
+use crate::live::Live;
+use crate::motion;
 use crate::mpv::{Player, Status};
 use crate::sponsor::{community_chapters, full_labels, highlight_time, Action, Segment, SKIP};
-use crate::motion;
 use crate::theme::*;
 use crate::util::*;
 use crate::widgets::*;
@@ -311,13 +311,22 @@ fn heard(lines: &[(f64, String)], i: usize, needle: &str) -> bool {
     if here.contains(needle) {
         return true;
     }
-    let Some(next) = lines.get(i + 1) else { return false };
+    let Some(next) = lines.get(i + 1) else {
+        return false;
+    };
     let next = next.1.to_lowercase();
     !next.contains(needle) && format!("{here} {next}").contains(needle)
 }
 
 /// Lights up the words that were searched for.
-fn mark_words(p: &egui::Painter, at: egui::Pos2, g: &egui::Galley, line: &str, needle: &str, color: Color32) {
+fn mark_words(
+    p: &egui::Painter,
+    at: egui::Pos2,
+    g: &egui::Galley,
+    line: &str,
+    needle: &str,
+    color: Color32,
+) {
     if needle.is_empty() {
         return;
     }
@@ -333,7 +342,11 @@ fn mark_words(p: &egui::Painter, at: egui::Pos2, g: &egui::Galley, line: &str, n
         let place = |n: usize| g.pos_from_cursor(egui::text::CCursor::new(n));
         let (a, b) = (place(i), place(i + want.len()));
         // Words cut by a line break are marked up to the end of the first line.
-        let right = if (a.top() - b.top()).abs() < 1.0 { b.left() } else { g.size().x };
+        let right = if (a.top() - b.top()).abs() < 1.0 {
+            b.left()
+        } else {
+            g.size().x
+        };
         p.rect_filled(
             Rect::from_min_max(pos2(a.left() - 1.0, a.top()), pos2(right + 1.0, a.bottom()))
                 .translate(at.to_vec2()),
@@ -359,7 +372,9 @@ impl App {
                 .and_then(|i| w.details.ready()?.captions.get(i))
                 .map(|c| (std::path::PathBuf::from(&c.url), c.label.clone()))
         } else {
-            w.sub_active.as_ref().map(|s| (s.path.clone(), s.label.clone()))
+            w.sub_active
+                .as_ref()
+                .map(|s| (s.path.clone(), s.label.clone()))
         };
         if let Some((path, label)) = shown {
             show_subtitles(e, &self.store.data.settings, short, &path, &label);
@@ -420,11 +435,7 @@ impl App {
         let sponsor_allowed = self.store.is_sponsor_allowed(&video.author_id);
         let segments = if !local && st.sponsor_block && !sponsor_allowed {
             if let Some(yt) = marks {
-                let (api, id, at) = (
-                    self.api.clone(),
-                    yt,
-                    st.sponsor_server.clone(),
-                );
+                let (api, id, at) = (self.api.clone(), yt, st.sponsor_server.clone());
                 Load::start(ctx, move || api.segments(&at, &id))
             } else {
                 Load::Idle
@@ -448,7 +459,12 @@ impl App {
                     Some(n) => (&files[..n], &files[n + 1..]),
                     None => (&files[..0], &files[..]),
                 };
-                let related: Vec<Video> = after.iter().chain(before).take(40).map(|i| i.card()).collect();
+                let related: Vec<Video> = after
+                    .iter()
+                    .chain(before)
+                    .take(40)
+                    .map(|i| i.card())
+                    .collect();
                 let (item, v) = (item.cloned(), video.clone());
                 (
                     Load::start(ctx, move || {
@@ -489,82 +505,81 @@ impl App {
         let strict_server_only = self.store.data.settings.strict_server_only;
         let allow_ytdlp = self.downloads.allowed && !strict_server_only;
         Load::start(ctx, move || {
-                // The server has no addresses for livestreams, so both are asked at once.
-                let early = (on_air && allow_ytdlp).then(|| {
-                    let (dl, id) = (dl.clone(), id.clone());
-                    std::thread::spawn(move || dl.fetch_ytdlp_details(&id))
-                });
-                let ask = |early: Option<std::thread::JoinHandle<_>>| {
-                    early
-                        .and_then(|t| t.join().ok())
-                        .unwrap_or_else(|| dl.fetch_ytdlp_details(&id))
-                };
-                match api.details(&id, via) {
-                    Ok(mut d) => {
-                        let empty =
-                            d.qualities.is_empty() && d.hls.is_none() && d.dash.is_none();
-                        if (d.video.live || empty) && !d.video.upcoming {
-                            if allow_ytdlp {
-                                match ask(early) {
-                                    Ok(yt) => {
-                                        if yt.hls.is_some() {
-                                            d.hls = yt.hls;
-                                        }
-                                        if !yt.qualities.is_empty() {
-                                            d.qualities = yt.qualities;
-                                        }
-                                        if yt.audio.is_some() {
-                                            d.audio = yt.audio;
-                                        }
-                                        if !yt.audio_tracks.is_empty() {
-                                            d.audio_tracks = yt.audio_tracks;
-                                        }
-                                        if yt.video.live {
-                                            d.video.live = true;
-                                        }
-                                        if d.hls.is_some()
-                                            || !d.qualities.is_empty()
-                                            || d.dash.is_some()
-                                        {
-                                            d.problem = None;
-                                        }
+            // The server has no addresses for livestreams, so both are asked at once.
+            let early = (on_air && allow_ytdlp).then(|| {
+                let (dl, id) = (dl.clone(), id.clone());
+                std::thread::spawn(move || dl.fetch_ytdlp_details(&id))
+            });
+            let ask = |early: Option<std::thread::JoinHandle<_>>| {
+                early
+                    .and_then(|t| t.join().ok())
+                    .unwrap_or_else(|| dl.fetch_ytdlp_details(&id))
+            };
+            match api.details(&id, via) {
+                Ok(mut d) => {
+                    let empty = d.qualities.is_empty() && d.hls.is_none() && d.dash.is_none();
+                    if (d.video.live || empty) && !d.video.upcoming {
+                        if allow_ytdlp {
+                            match ask(early) {
+                                Ok(yt) => {
+                                    if yt.hls.is_some() {
+                                        d.hls = yt.hls;
                                     }
-                                    Err(e) => {
-                                        if d.video.live {
-                                            d.problem =
-                                                Some(format!("Couldn't open this livestream: {e}"));
-                                        }
+                                    if !yt.qualities.is_empty() {
+                                        d.qualities = yt.qualities;
+                                    }
+                                    if yt.audio.is_some() {
+                                        d.audio = yt.audio;
+                                    }
+                                    if !yt.audio_tracks.is_empty() {
+                                        d.audio_tracks = yt.audio_tracks;
+                                    }
+                                    if yt.video.live {
+                                        d.video.live = true;
+                                    }
+                                    if d.hls.is_some()
+                                        || !d.qualities.is_empty()
+                                        || d.dash.is_some()
+                                    {
+                                        d.problem = None;
                                     }
                                 }
-                            } else if strict_server_only && empty {
-                                d.problem = Some(
+                                Err(e) => {
+                                    if d.video.live {
+                                        d.problem =
+                                            Some(format!("Couldn't open this livestream: {e}"));
+                                    }
+                                }
+                            }
+                        } else if strict_server_only && empty {
+                            d.problem = Some(
                                     "This stream isn't available from your server, and direct YouTube fallback is turned off in Privacy settings."
                                         .into(),
                                 );
-                            }
                         }
-                        Ok(d)
                     }
-                    Err(server_err) => {
-                        if allow_ytdlp {
-                            match ask(early) {
-                                Ok(yt) => Ok(yt),
-                                Err(yt_err) => {
-                                    if server_err.contains("no answer") {
-                                        Err(format!(
+                    Ok(d)
+                }
+                Err(server_err) => {
+                    if allow_ytdlp {
+                        match ask(early) {
+                            Ok(yt) => Ok(yt),
+                            Err(yt_err) => {
+                                if server_err.contains("no answer") {
+                                    Err(format!(
                                             "Couldn't load this video from your server or yt-dlp: {yt_err}"
                                         ))
-                                    } else {
-                                        Err(server_err)
-                                    }
+                                } else {
+                                    Err(server_err)
                                 }
                             }
-                        } else {
-                            Err(server_err)
                         }
+                    } else {
+                        Err(server_err)
                     }
                 }
-            })
+            }
+        })
     }
 
     /// Goes on with this tab's video now that the tab is looked at again.
@@ -712,7 +727,12 @@ impl App {
 
             let mut loaded_stream = false;
             if w.is_local {
-                if let Some(q) = d.qualities.iter().find(|q| !w.tried.contains(&q.url)).cloned() {
+                if let Some(q) = d
+                    .qualities
+                    .iter()
+                    .find(|q| !w.tried.contains(&q.url))
+                    .cloned()
+                {
                     w.tried.push(q.url.clone());
                     engine.load_file(std::path::Path::new(&q.url), start_at, audio_only);
                     w.current = Some(q);
@@ -817,7 +837,11 @@ impl App {
         }
         if let Some((lang, allow_ytdlp)) = sub_request {
             // Those already here cost nothing. Others wait, so the video has the line to itself.
-            let id = self.watch.as_ref().map(|w| w.video.id.clone()).unwrap_or_default();
+            let id = self
+                .watch
+                .as_ref()
+                .map(|w| w.video.id.clone())
+                .unwrap_or_default();
             if crate::subtitles::cached_path(&sub_cache, &id, &lang).is_some() {
                 self.request_subtitles_with(ctx, &lang, allow_ytdlp);
             } else if let Some(w) = &mut self.watch {
@@ -865,14 +889,20 @@ impl App {
     /// Fetches the beginning of the streams that would be played if this video were opened.
     fn open_early(&self, id: &str) {
         let s = &self.store.data.settings;
-        let Some(d) = self.ahead.known(id).filter(|d| !d.video.live) else { return };
+        let Some(d) = self.ahead.known(id).filter(|d| !d.video.live) else {
+            return;
+        };
         let sound = select_audio_track(&d.audio_tracks, &s.audio_lang)
             .and_then(|i| d.audio_tracks.get(i))
             .map(|t| &t.url)
             .or(d.audio.as_ref());
         let picture = fitting(d.qualities.iter(), s.quality).filter(|_| !s.audio_only);
         let whole = picture.is_some_and(|q| q.has_audio);
-        for url in picture.map(|q| &q.url).into_iter().chain(sound.filter(|_| !whole)) {
+        for url in picture
+            .map(|q| &q.url)
+            .into_iter()
+            .chain(sound.filter(|_| !whole))
+        {
             crate::stream::early(url, s.proxy.trim());
         }
     }
@@ -891,18 +921,27 @@ impl App {
     /// Puts new addresses in place of the old ones, once they are here.
     fn take_renewal(&mut self, ctx: &egui::Context) {
         let Some(w) = &mut self.watch else { return };
-        let Some((got, at)) = w.renewal.as_ref().and_then(|(f, at)| Some((f.take()?, *at))) else {
+        let Some((got, at)) = w
+            .renewal
+            .as_ref()
+            .and_then(|(f, at)| Some((f.take()?, *at)))
+        else {
             return;
         };
         w.renewal = None;
         if let (Ok(new), Load::Ready(d)) = (got, &mut w.details) {
             if !new.qualities.is_empty() {
                 let label = w.current.take().map(|q| q.label);
-                w.current = new.qualities.iter().find(|q| Some(&q.label) == label.as_ref()).cloned();
+                w.current = new
+                    .qualities
+                    .iter()
+                    .find(|q| Some(&q.label) == label.as_ref())
+                    .cloned();
                 if new.audio_tracks.len() != d.audio_tracks.len() {
                     w.audio_track = None;
                 }
-                (d.qualities, d.audio, d.audio_tracks) = (new.qualities, new.audio, new.audio_tracks);
+                (d.qualities, d.audio, d.audio_tracks) =
+                    (new.qualities, new.audio, new.audio_tracks);
                 d.dash = new.dash;
                 w.tried.clear();
                 w.asked_at = now();
@@ -947,7 +986,9 @@ impl App {
                 .or_else(|| caps.first().cloned());
             match cap {
                 Some(c) => Load::start(ctx, read(std::path::PathBuf::from(c.url))),
-                None => Load::Failed("This video has no subtitles, so there is no transcript.".into()),
+                None => {
+                    Load::Failed("This video has no subtitles, so there is no transcript.".into())
+                }
             }
         } else {
             let id = w.video.id.clone();
@@ -959,7 +1000,13 @@ impl App {
             w.sub_attempted.insert(lang.clone());
             Load::start(ctx, move || {
                 let res = crate::subtitles::fetch_subtitle(
-                    &api, &dl, &cache, &id, &lang, &caps, allow_ytdlp,
+                    &api,
+                    &dl,
+                    &cache,
+                    &id,
+                    &lang,
+                    &caps,
+                    allow_ytdlp,
                 )?;
                 read(res.path)()
             })
@@ -1040,7 +1087,10 @@ impl App {
                     .collect();
                 if jump && !needle.is_empty() {
                     // The next place after now, so Enter again goes on to the one after.
-                    let next = hits.iter().find(|i| lines[**i].0 > now + 0.5).or(hits.first());
+                    let next = hits
+                        .iter()
+                        .find(|i| lines[**i].0 > now + 0.5)
+                        .or(hits.first());
                     seek = next.map(|i| lines[*i].0);
                 }
                 if hits.is_empty() {
@@ -1069,9 +1119,17 @@ impl App {
                                 ui.allocate_exact_size(vec2(width - 2.0, h), Sense::click());
                             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                             if Some(i) == current {
-                                ui.painter().rect_filled(r.shrink2(vec2(8.0, 0.0)), round(8.0), pal.fill);
+                                ui.painter().rect_filled(
+                                    r.shrink2(vec2(8.0, 0.0)),
+                                    round(8.0),
+                                    pal.fill,
+                                );
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(r.shrink2(vec2(8.0, 0.0)), round(8.0), pal.fill_hover);
+                                ui.painter().rect_filled(
+                                    r.shrink2(vec2(8.0, 0.0)),
+                                    round(8.0),
+                                    pal.fill_hover,
+                                );
                             }
                             let stamp = crate::util::clock(*start);
                             let sg = galley(
@@ -1087,7 +1145,14 @@ impl App {
                             ui.painter()
                                 .galley(pill_r.min + vec2(6.0, 0.0), sg, pal.text);
                             let at = pos2(r.left() + 88.0, r.top() + 8.0);
-                            mark_words(ui.painter(), at, &g, line, &needle, pal.link.gamma_multiply(0.3));
+                            mark_words(
+                                ui.painter(),
+                                at,
+                                &g,
+                                line,
+                                &needle,
+                                pal.link.gamma_multiply(0.3),
+                            );
                             ui.painter().galley(at, g, pal.text);
                             if resp.clicked() {
                                 seek = Some(*start);
@@ -1110,7 +1175,8 @@ impl App {
                     "Getting the transcript…",
                     spec(regular(14.0), pal.sub, width - 32.0, 1, 20.0),
                 );
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(200));
             }
         }
         if close {
@@ -1321,7 +1387,13 @@ impl App {
                             let path = std::path::PathBuf::from(&c.url);
                             if loaded {
                                 if let Some(e) = &self.engine {
-                                    show_subtitles(e, &self.store.data.settings, short, &path, &c.label);
+                                    show_subtitles(
+                                        e,
+                                        &self.store.data.settings,
+                                        short,
+                                        &path,
+                                        &c.label,
+                                    );
                                 }
                             } else {
                                 self.caption_due = Some(PendingCaption::File(path, c.label));
@@ -1369,7 +1441,11 @@ impl App {
                     .details
                     .ready()
                     .filter(|d| !d.captions.is_empty())
-                    .map(|d| d.captions[preferred_caption(&d.captions, &cap_lang)].lang.clone())
+                    .map(|d| {
+                        d.captions[preferred_caption(&d.captions, &cap_lang)]
+                            .lang
+                            .clone()
+                    })
                     .unwrap_or(cap_lang);
                 (false, false, false, Some(lang), None)
             }
@@ -1487,7 +1563,11 @@ impl App {
         }
         if self.engine.is_some() && s.dur > 0.0 {
             let to = s.pos + by;
-            self.seek_to(if is_live { to } else { to.clamp(0.0, (s.dur - 0.2).max(0.0)) });
+            self.seek_to(if is_live {
+                to
+            } else {
+                to.clamp(0.0, (s.dur - 0.2).max(0.0))
+            });
             // With the pointer on the video, the bar comes up and shows where it went.
             self.screen.moved = self.clock();
         }
@@ -1515,7 +1595,9 @@ impl App {
     /// Goes to a tenth of the video, counted from its start.
     pub fn seek_to_part(&mut self, part: f64) {
         let s = self.status();
-        let (lo, hi) = self.live_span(&s).map_or((0.0, s.dur), |(lo, hi, _)| (lo, hi));
+        let (lo, hi) = self
+            .live_span(&s)
+            .map_or((0.0, s.dur), |(lo, hi, _)| (lo, hi));
         if hi > lo {
             self.seek_to(lo + (hi - lo) * part);
         }
@@ -1547,13 +1629,21 @@ impl App {
     /// How fast the video goes right now.
     fn speed_now(&self) -> f32 {
         let usual = self.store.data.settings.speed.max(0.1);
-        if self.held.is_some_and(|h| h.fast) { usual.max(FAST) } else { usual }
+        if self.held.is_some_and(|h| h.fast) {
+            usual.max(FAST)
+        } else {
+            usual
+        }
     }
 
     /// Space goes down: let go soon, it is play or pause; held, the video goes faster meanwhile.
     pub fn hold_down(&mut self) {
         if self.held.is_none() {
-            self.held = Some(Held { since: self.clock(), fast: false, paused: false });
+            self.held = Some(Held {
+                since: self.clock(),
+                fast: false,
+                paused: false,
+            });
         }
     }
 
@@ -1590,7 +1680,11 @@ impl App {
         if s.paused {
             self.hold_others();
         }
-        self.held = Some(Held { fast: true, paused: s.paused, ..h });
+        self.held = Some(Held {
+            fast: true,
+            paused: s.paused,
+            ..h
+        });
         if let Some(e) = &self.engine {
             e.set_speed(self.speed_now());
             e.set_paused(false);
@@ -1615,7 +1709,8 @@ impl App {
     }
 
     pub fn nudge_speed(&mut self, delta: f32) {
-        let next = ((self.store.data.settings.speed + delta).clamp(0.25, 4.0) * 20.0).round() / 20.0;
+        let next =
+            ((self.store.data.settings.speed + delta).clamp(0.25, 4.0) * 20.0).round() / 20.0;
         self.set_speed(next);
         self.toast(&format!("Speed {next:.2}x"));
     }
@@ -1701,7 +1796,10 @@ impl App {
         let mut sub_err: Option<String> = None;
         // An answer from the server alone that is no use: ask the long way round.
         if let Some(w) = &mut self.watch {
-            if w.guessed && w.details.poll() && w.details.ready().is_none_or(|d| d.qualities.is_empty()) {
+            if w.guessed
+                && w.details.poll()
+                && w.details.ready().is_none_or(|d| d.qualities.is_empty())
+            {
                 let (id, on_air) = (w.video.id.clone(), w.video.live);
                 w.guessed = false;
                 let again = self.look_up(ctx, &id, on_air);
@@ -1803,7 +1901,11 @@ impl App {
         let s = self.status();
         // The video comes first. What only goes with it waits until it plays, or can't.
         let mut subs = None;
-        if let Some(w) = self.watch.as_mut().filter(|w| s.loaded || w.problem.is_some()) {
+        if let Some(w) = self
+            .watch
+            .as_mut()
+            .filter(|w| s.loaded || w.problem.is_some())
+        {
             w.begin_paused = false;
             if let Some(url) = w.previews_later.take() {
                 let api = self.api.clone();
@@ -1855,7 +1957,9 @@ impl App {
                 if may {
                     renew = true;
                 } else {
-                    w.problem = Some("The connection to this video was lost. Try again in a moment.".into());
+                    w.problem = Some(
+                        "The connection to this video was lost. Try again in a moment.".into(),
+                    );
                 }
             } else if w.started && s.error.is_some() && w.problem.is_none() {
                 let refused = w.playing.iter().any(|u| crate::stream::refused(u));
@@ -2028,8 +2132,11 @@ impl App {
                     ui.interact(r, ui.scope_id().with("skip-note"), Sense::click());
                     ui.painter()
                         .rect_filled(r, round(24.0), Color32::from_black_alpha(200));
-                    ui.painter()
-                        .circle_filled(pos2(r.left() + 20.0, r.center().y), 5.0, seg.color());
+                    ui.painter().circle_filled(
+                        pos2(r.left() + 20.0, r.center().y),
+                        5.0,
+                        seg.color(),
+                    );
                     ui.painter()
                         .galley(pos2(r.left() + 34.0, r.center().y - 10.0), g, WHITE);
                     let at = pos2(r.right() - bw - 6.0, r.center().y - 18.0);
@@ -2094,7 +2201,10 @@ impl App {
             } else {
                 720
             };
-            if let Some(t) = self.img.get(&thumb_url(&self.api.base(), &w.video.id), max_w) {
+            if let Some(t) = self
+                .img
+                .get(&thumb_url(&self.api.base(), &w.video.id), max_w)
+            {
                 picture(ui, rect, &t, round(radius));
             }
             ui.painter()
@@ -2116,13 +2226,7 @@ impl App {
                 ctx.request_repaint();
             }
         } else if let Some((tex_id, [tw, th])) = self.screen.gl_tex {
-            picture_id(
-                ui,
-                rect,
-                tex_id,
-                vec2(tw as f32, th as f32),
-                round(radius),
-            );
+            picture_id(ui, rect, tex_id, vec2(tw as f32, th as f32), round(radius));
         } else if let Some(t) = &self.screen.tex {
             picture(ui, rect, t, round(radius));
         } else if w.problem.is_none() {
@@ -2131,7 +2235,10 @@ impl App {
             } else {
                 720
             };
-            if let Some(t) = self.img.get(&thumb_url(&self.api.base(), &w.video.id), max_w) {
+            if let Some(t) = self
+                .img
+                .get(&thumb_url(&self.api.base(), &w.video.id), max_w)
+            {
                 picture(ui, rect, &t, round(radius));
                 ui.painter()
                     .rect_filled(rect, round(radius), Color32::from_black_alpha(90));
@@ -2188,11 +2295,25 @@ impl App {
         }
         if self.held.is_some_and(|h| h.fast) && mode != Mode::Mini {
             // Small and out of the way, for as long as the key is down.
-            let note = Rect::from_center_size(rect.center_top() + vec2(0.0, 32.0), vec2(62.0, 28.0));
-            ui.painter().rect_filled(note, round(14.0), Color32::from_black_alpha(150));
+            let note =
+                Rect::from_center_size(rect.center_top() + vec2(0.0, 32.0), vec2(62.0, 28.0));
+            ui.painter()
+                .rect_filled(note, round(14.0), Color32::from_black_alpha(150));
             let mid = note.center();
-            ui.painter().text(mid - vec2(9.0, 0.0), Align2::CENTER_CENTER, "2x", medium(13.0), WHITE);
-            icon(ui.painter(), mid + vec2(12.0, 0.0), ICON_FAST_FORWARD, 17.0, WHITE);
+            ui.painter().text(
+                mid - vec2(9.0, 0.0),
+                Align2::CENTER_CENTER,
+                "2x",
+                medium(13.0),
+                WHITE,
+            );
+            icon(
+                ui.painter(),
+                mid + vec2(12.0, 0.0),
+                ICON_FAST_FORWARD,
+                17.0,
+                WHITE,
+            );
         }
         if w.ended_at.is_some() && !w.stay && mode != Mode::Short {
             self.up_next_card(ui, rect, now, mode);
@@ -2555,7 +2676,10 @@ impl App {
         let live = self.watch.as_ref().is_some_and(|w| w.video.live);
         if live {
             let now = self.clock();
-            let behind = self.watch.as_ref().map_or(0.0, |w| w.live.behind(now, s.pos));
+            let behind = self
+                .watch
+                .as_ref()
+                .map_or(0.0, |w| w.live.behind(now, s.pos));
             let is_behind = self.watch.as_ref().is_some_and(|w| !w.live.following);
             let label = if is_behind {
                 format!("Live  -{}", clock(behind))
@@ -2775,9 +2899,7 @@ impl App {
         let span = self.live_span(s);
         let is_live = span.is_some();
         let (lo, hi, playing) = span.unwrap_or((0.0, s.dur, s.pos));
-        let at = |x: f32| {
-            lo + ((x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * (hi - lo)
-        };
+        let at = |x: f32| lo + ((x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * (hi - lo);
         if r.is_pointer_button_down_on() {
             if let Some(p) = r.interact_pointer_pos() {
                 self.screen.drag = Some(at(p.x));
@@ -2791,7 +2913,11 @@ impl App {
             .ctx()
             .animate_bool(ui.scope_id().with("seek-grow"), hover.is_some());
 
-        let chapters = if is_live { Vec::new() } else { self.effective_chapters() };
+        let chapters = if is_live {
+            Vec::new()
+        } else {
+            self.effective_chapters()
+        };
         let x_of =
             |t: f64| bar.left() + bar.width() * ((t - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
         let mut cuts: Vec<f64> = if chapters.is_empty() {
@@ -2853,8 +2979,11 @@ impl App {
                 }
                 Action::Poi => {
                     let cx = x_of(seg.from);
-                    ui.painter()
-                        .circle_filled(pos2(cx, bar.center().y), 4.5 + grow * 1.5, seg.color());
+                    ui.painter().circle_filled(
+                        pos2(cx, bar.center().y),
+                        4.5 + grow * 1.5,
+                        seg.color(),
+                    );
                 }
                 _ => {}
             }
@@ -2961,7 +3090,13 @@ impl App {
             .watch
             .as_ref()
             .and_then(|w| w.details.ready())
-            .map(|d| (d.captions.clone(), d.qualities.clone(), d.audio_tracks.clone()))
+            .map(|d| {
+                (
+                    d.captions.clone(),
+                    d.qualities.clone(),
+                    d.audio_tracks.clone(),
+                )
+            })
             .unwrap_or_default();
         let current = self.watch.as_ref().and_then(|w| w.current.clone());
         let audio_idx = self.watch.as_ref().and_then(|w| w.audio_track);
@@ -3019,8 +3154,11 @@ impl App {
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
             {
                 let t = motion::hover(ui, resp.id, resp.hovered());
-                ui.painter()
-                    .rect_filled(r.shrink2(vec2(6.0, 0.0)), round(8.0), Color32::from_white_alpha(28).gamma_multiply(t));
+                ui.painter().rect_filled(
+                    r.shrink2(vec2(6.0, 0.0)),
+                    round(8.0),
+                    Color32::from_white_alpha(28).gamma_multiply(t),
+                );
             }
             let p = ui.painter();
             if let Some(ic) = ic {
@@ -3136,7 +3274,12 @@ impl App {
                             e.set_loop(self.screen.looping);
                         }
                     }
-                    if row(ui, Some(ICON_BEDTIME.outlined()), "Sleep timer", &sleep_value) {
+                    if row(
+                        ui,
+                        Some(ICON_BEDTIME.outlined()),
+                        "Sleep timer",
+                        &sleep_value,
+                    ) {
                         next = Some(Menu::Sleep);
                     }
                     if row(
@@ -3171,7 +3314,12 @@ impl App {
                             next = None;
                         }
                     }
-                    if row(ui, tick(sleep == Some(Sleep::EndOfVideo)), "End of video", "") {
+                    if row(
+                        ui,
+                        tick(sleep == Some(Sleep::EndOfVideo)),
+                        "End of video",
+                        "",
+                    ) {
                         self.sleep = Some(Sleep::EndOfVideo);
                         self.toast("Stopping when this video ends");
                         next = None;
@@ -3227,17 +3375,17 @@ impl App {
                     for (i, c) in captions.iter().enumerate() {
                         let on = caption == Some(i)
                             || (sub_wanted
-                                && sub_active
-                                    .as_ref()
-                                    .is_some_and(|s| s.lang == crate::subtitles::clean_lang(&c.lang)));
+                                && sub_active.as_ref().is_some_and(|s| {
+                                    s.lang == crate::subtitles::clean_lang(&c.lang)
+                                }));
                         if row(ui, tick(on), &c.label, "") {
                             self.choose_caption(&ctx, Some(i));
                             next = None;
                         }
                     }
                     if show_pref {
-                        let on = sub_wanted
-                            && sub_active.as_ref().is_some_and(|s| s.lang == pref_lang);
+                        let on =
+                            sub_wanted && sub_active.as_ref().is_some_and(|s| s.lang == pref_lang);
                         if row(ui, tick(on), &pref_lang.to_uppercase(), "") {
                             self.store.data.settings.captions = true;
                             self.store.touch();
@@ -3390,16 +3538,16 @@ impl App {
         }
 
         // Apply DeArrow title on Watch page unless the user toggled "Show original".
-        let dearrow_title = if cx.store.data.settings.dearrow && cx.store.data.settings.dearrow_titles
-        {
-            let tc = cx.store.data.settings.dearrow_title_case;
-            let server = cx.store.data.settings.dearrow_server.clone();
-            cx.dearrow
-                .get(ui.ctx(), cx.api, &server, &v.id)
-                .and_then(|b| b.display_title(tc))
-        } else {
-            None
-        };
+        let dearrow_title =
+            if cx.store.data.settings.dearrow && cx.store.data.settings.dearrow_titles {
+                let tc = cx.store.data.settings.dearrow_title_case;
+                let server = cx.store.data.settings.dearrow_server.clone();
+                cx.dearrow
+                    .get(ui.ctx(), cx.api, &server, &v.id)
+                    .and_then(|b| b.display_title(tc))
+            } else {
+                None
+            };
         let shown_title = if !w.show_original_branding {
             dearrow_title.clone().unwrap_or_else(|| v.title.clone())
         } else {
@@ -3481,7 +3629,13 @@ impl App {
         let at = Rect::from_min_size(area.min, Vec2::splat(40.0));
         if file.is_some() && v.author.is_empty() {
             ui.painter().circle_filled(at.center(), 20.0, pal.fill);
-            icon(ui.painter(), at.center(), ICON_FOLDER.outlined(), 22.0, pal.sub);
+            icon(
+                ui.painter(),
+                at.center(),
+                ICON_FOLDER.outlined(),
+                22.0,
+                pal.sub,
+            );
         } else {
             let known = face_of(cx, &v);
             face(ui, cx, at, &known, &v.author);
@@ -3579,7 +3733,11 @@ impl App {
             Tone::Soft,
             &pal,
         );
-        let at = self.engine.as_ref().filter(|_| !v.live).map(|e| e.status().pos);
+        let at = self
+            .engine
+            .as_ref()
+            .filter(|_| !v.live)
+            .map(|e| e.status().pos);
         crate::widgets::share_menu(&r, &v.id, at, &pal, cx.acts);
         x += share_w + 8.0;
         if show_dl {
@@ -3617,13 +3775,11 @@ impl App {
                         cx.acts.push(Act::Reveal(path.clone()));
                     }
                     if menu_item(ui, Some(ICON_DELETE.outlined()), "Delete file", &pal) {
-                        cx.acts
-                            .push(Act::DeleteFile(path.clone(), v.title.clone()));
+                        cx.acts.push(Act::DeleteFile(path.clone(), v.title.clone()));
                     }
                 });
             } else if r.clicked() {
-                cx.acts
-                    .push(Act::Download(vec![v.clone()], String::new()));
+                cx.acts.push(Act::Download(vec![v.clone()], String::new()));
             }
             x += dl_w;
         }
@@ -3669,26 +3825,30 @@ impl App {
             ) {
                 cx.acts.push(Act::MarkWatched(v.clone(), !watched));
             }
-            if menu_item(
-                ui,
-                Some(ICON_OPEN_IN_NEW),
-                "Open in external player",
-                &pal,
-            ) {
+            if menu_item(ui, Some(ICON_OPEN_IN_NEW), "Open in external player", &pal) {
                 cx.acts.push(Act::OpenExternal {
                     url: stream_url.clone(),
                     title: v.title.clone(),
                     pos: cur_pos,
                 });
             }
-            if menu_item(ui, Some(ICON_PHOTO_CAMERA.outlined()), "Save video screenshot", &pal) {
+            if menu_item(
+                ui,
+                Some(ICON_PHOTO_CAMERA.outlined()),
+                "Save video screenshot",
+                &pal,
+            ) {
                 cx.acts.push(Act::ScreenshotVideo);
             }
             let shown = w.transcript.is_some();
             if menu_item(
                 ui,
                 Some(ICON_NOTES),
-                if shown { "Hide transcript" } else { "Show transcript" },
+                if shown {
+                    "Hide transcript"
+                } else {
+                    "Show transcript"
+                },
                 &pal,
             ) {
                 cx.acts.push(Act::Transcript);
@@ -3708,8 +3868,10 @@ impl App {
                     },
                     &pal,
                 ) {
-                    cx.acts
-                        .push(Act::ToggleSponsorAllow(v.author_id.clone(), v.author.clone()));
+                    cx.acts.push(Act::ToggleSponsorAllow(
+                        v.author_id.clone(),
+                        v.author.clone(),
+                    ));
                 }
             }
             if !v.author_id.is_empty()
@@ -3811,7 +3973,8 @@ impl App {
                 let resp = hit(ui, r, ("chapter", i));
                 {
                     let t = motion::hover(ui, resp.id, resp.hovered());
-                    ui.painter().rect_filled(r, round(6.0), pal.fill_hover.gamma_multiply(t));
+                    ui.painter()
+                        .rect_filled(r, round(6.0), pal.fill_hover.gamma_multiply(t));
                 }
                 text(
                     ui.painter(),
@@ -3943,7 +4106,9 @@ impl App {
             .iter()
             .filter(|v| w.related_filter == 0 || v.author == who)
         {
-            link(&side_row(ui, cx, v), &pal, &mut clicked, &v.title, || play(v));
+            link(&side_row(ui, cx, v), &pal, &mut clicked, &v.title, || {
+                play(v)
+            });
         }
         cx.acts.extend(clicked);
     }
@@ -4058,11 +4223,7 @@ impl App {
                         continue;
                     }
                     let on = i == w.queue_at;
-                    let over = r.contains(
-                        ui.ctx()
-                            .pointer_hover_pos()
-                            .unwrap_or(pos2(-1.0, -1.0)),
-                    );
+                    let over = r.contains(ui.ctx().pointer_hover_pos().unwrap_or(pos2(-1.0, -1.0)));
                     if on || over {
                         ui.painter()
                             .rect_filled(r, 0, if on { pal.fill } else { pal.fill_hover });
@@ -4099,12 +4260,21 @@ impl App {
                     }
                     let mut btn_hit = false;
                     if over {
-                        let small_btn = |ui: &Ui, center: egui::Pos2, ic: MaterialIcon, salt: (&str, usize), tip: &str| -> bool {
+                        let small_btn = |ui: &Ui,
+                                         center: egui::Pos2,
+                                         ic: MaterialIcon,
+                                         salt: (&str, usize),
+                                         tip: &str|
+                         -> bool {
                             let br = Rect::from_center_size(center, Vec2::splat(22.0));
                             let hr = hit(ui, br, salt).on_hover_text(tip);
                             {
                                 let t = motion::hover(ui, hr.id, hr.hovered());
-                                ui.painter().circle_filled(center, 11.0, pal.fill.gamma_multiply(t));
+                                ui.painter().circle_filled(
+                                    center,
+                                    11.0,
+                                    pal.fill.gamma_multiply(t),
+                                );
                             }
                             icon(ui.painter(), center, ic, 16.0, pal.text);
                             hr.clicked()
@@ -4134,13 +4304,15 @@ impl App {
                             btn_hit = true;
                         }
                         // What is playing stays, or "next" would skip the video after it.
-                        if !on && small_btn(
-                            ui,
-                            pos2(r.right() - 16.0, r.center().y),
-                            ICON_CLOSE,
-                            ("qrm", i),
-                            "Remove from queue",
-                        ) {
+                        if !on
+                            && small_btn(
+                                ui,
+                                pos2(r.right() - 16.0, r.center().y),
+                                ICON_CLOSE,
+                                ("qrm", i),
+                                "Remove from queue",
+                            )
+                        {
                             remove_idx = Some(i);
                             btn_hit = true;
                         }
@@ -4532,7 +4704,11 @@ impl App {
             ui.painter().circle_filled(
                 c,
                 24.0,
-                mix(pal.fill, pal.fill_hover, motion::hover(ui, r.id, r.hovered())),
+                mix(
+                    pal.fill,
+                    pal.fill_hover,
+                    motion::hover(ui, r.id, r.hovered()),
+                ),
             );
             icon(ui.painter(), c, ic, 24.0, pal.text);
             ui.painter().text(
@@ -4575,7 +4751,11 @@ impl App {
             ui.painter().circle_filled(
                 c,
                 28.0,
-                mix(pal.fill, pal.fill_hover, motion::hover(ui, r.id, r.hovered())),
+                mix(
+                    pal.fill,
+                    pal.fill_hover,
+                    motion::hover(ui, r.id, r.hovered()),
+                ),
             );
             icon(ui.painter(), c, ic, 24.0, pal.text);
             if r.clicked() {
@@ -4688,8 +4868,11 @@ fn link_pill(
     let r = hit(ui, rect, ("link-pill", salt));
     {
         let t = motion::hover(ui, r.id, r.hovered());
-        ui.painter()
-            .rect_filled(rect, round(18.0), pal.link.gamma_multiply(0.2).gamma_multiply(t));
+        ui.painter().rect_filled(
+            rect,
+            round(18.0),
+            pal.link.gamma_multiply(0.2).gamma_multiply(t),
+        );
     }
     icon(
         ui.painter(),
@@ -4763,9 +4946,13 @@ fn comment_row(
         ui.painter().galley(name.min, g, ink);
     }
     if !c.author_id.is_empty() {
-        link(&hit(ui, name.union(at), ("by", salt)), &pal, cx.acts, &c.author, || {
-            Act::Go(Route::Channel(c.author_id.clone()))
-        });
+        link(
+            &hit(ui, name.union(at), ("by", salt)),
+            &pal,
+            cx.acts,
+            &c.author,
+            || Act::Go(Route::Channel(c.author_id.clone())),
+        );
     }
     let mut nx = name.right() + 6.0;
     if c.verified {

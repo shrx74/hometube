@@ -16,14 +16,24 @@ const LONGEST: u64 = 4096;
 
 /// Gives `what` to the window that is open, if there is one.
 pub fn hand_over(dir: &Path, what: Option<&str>) -> bool {
-    let Ok(text) = std::fs::read_to_string(dir.join(FILE)) else { return false };
-    let Some((port, secret)) = text.trim().split_once(' ') else { return false };
-    let Ok(port) = port.parse::<u16>() else { return false };
+    let Ok(text) = std::fs::read_to_string(dir.join(FILE)) else {
+        return false;
+    };
+    let Some((port, secret)) = text.trim().split_once(' ') else {
+        return false;
+    };
+    let Ok(port) = port.parse::<u16>() else {
+        return false;
+    };
     let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let Ok(mut c) = TcpStream::connect_timeout(&to, WAIT) else { return false };
+    let Ok(mut c) = TcpStream::connect_timeout(&to, WAIT) else {
+        return false;
+    };
     let _ = c.set_read_timeout(Some(WAIT));
     let what = what.unwrap_or_default().replace(['\n', '\r'], " ");
-    if c.write_all(format!("{HELLO} {secret} {what}\n").as_bytes()).is_err() {
+    if c.write_all(format!("{HELLO} {secret} {what}\n").as_bytes())
+        .is_err()
+    {
         return false;
     }
     let mut answer = String::new();
@@ -51,7 +61,9 @@ impl Window {
         let (tx, asked) = channel();
         std::thread::spawn(move || {
             for c in l.incoming().flatten() {
-                let Some(what) = answer(c, &secret) else { continue };
+                let Some(what) = answer(c, &secret) else {
+                    continue;
+                };
                 if tx.send(what).is_err() {
                     break;
                 }
@@ -79,8 +91,13 @@ fn answer(mut c: TcpStream, secret: &str) -> Option<Option<String>> {
     c.set_read_timeout(Some(WAIT)).ok()?;
     c.set_write_timeout(Some(WAIT)).ok()?;
     let mut line = String::new();
-    BufReader::new((&c).take(LONGEST)).read_line(&mut line).ok()?;
-    let rest = line.strip_suffix('\n')?.strip_prefix(HELLO)?.strip_prefix(' ')?;
+    BufReader::new((&c).take(LONGEST))
+        .read_line(&mut line)
+        .ok()?;
+    let rest = line
+        .strip_suffix('\n')?
+        .strip_prefix(HELLO)?
+        .strip_prefix(' ')?;
     let what = rest.strip_prefix(secret)?.strip_prefix(' ')?.trim();
     c.write_all(format!("{HELLO}\n").as_bytes()).ok()?;
     Some((!what.is_empty()).then(|| what.to_string()))
@@ -98,7 +115,10 @@ mod tests {
         let w = Window::listen(&d, || {}).unwrap();
         assert!(hand_over(&d, Some("https://youtu.be/abcdefghijk")));
         assert!(hand_over(&d, None));
-        assert_eq!(w.asked.recv().unwrap().as_deref(), Some("https://youtu.be/abcdefghijk"));
+        assert_eq!(
+            w.asked.recv().unwrap().as_deref(),
+            Some("https://youtu.be/abcdefghijk")
+        );
         assert_eq!(w.asked.recv().unwrap(), None);
         // Somebody who only guesses.
         let port = w.text.split(' ').next().unwrap().to_string();

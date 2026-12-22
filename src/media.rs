@@ -79,7 +79,10 @@ impl Media {
         if let Some(c) = &mut self.controls {
             use souvlaki::{MediaMetadata, MediaPlayback, MediaPosition};
             use std::time::Duration;
-            if now.id != self.shown.id || now.title != self.shown.title || now.length != self.shown.length {
+            if now.id != self.shown.id
+                || now.title != self.shown.title
+                || now.length != self.shown.length
+            {
                 let _ = c.set_metadata(MediaMetadata {
                     title: Some(&now.title),
                     artist: Some(&now.artist),

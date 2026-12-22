@@ -16,6 +16,7 @@ mod kept;
 mod keys;
 mod live;
 mod lock;
+mod media;
 mod motion;
 mod mpv;
 mod notes;
@@ -29,25 +30,24 @@ mod scroll;
 mod server;
 mod settings_ui;
 mod sponsor;
+mod stats;
+mod stats_ui;
 mod store;
 mod stream;
+mod substyle;
 mod subtitles;
 mod tabs;
 mod theme;
-mod stats;
-mod stats_ui;
+mod updates;
 mod util;
 mod vault;
 mod watch;
-mod media;
-mod substyle;
-mod updates;
 mod widgets;
 mod window;
 
 use app::{Options, NAME};
-use lock::Root;
 use eframe::{egui, Renderer};
+use lock::Root;
 
 const HELP: &str = "HomeTube, a video front end for your own Invidious server
 
@@ -173,7 +173,10 @@ fn main() -> eframe::Result {
     // Open at the size it had last time, unless told otherwise.
     let mut maximized = false;
     if !size_given && !checking {
-        let dir = opts.data_dir.clone().unwrap_or_else(crate::store::default_dir);
+        let dir = opts
+            .data_dir
+            .clone()
+            .unwrap_or_else(crate::store::default_dir);
         if let Some(g) = window::load(&dir) {
             size = [g.w, g.h];
             maximized = g.maximized;

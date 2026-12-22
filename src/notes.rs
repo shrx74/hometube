@@ -27,30 +27,58 @@ pub struct Draft {
 
 /// Where the video on screen is, for notes about this moment: its id and the time.
 fn now_playing(ctx: &egui::Context) -> Option<(String, f64)> {
-    ctx.data(|d| d.get_temp(egui::Id::unique("now-playing"))).flatten()
+    ctx.data(|d| d.get_temp(egui::Id::unique("now-playing")))
+        .flatten()
 }
 
 /// The time a note about this video could get right now.
 fn moment(ctx: &egui::Context, video: &str) -> Option<f64> {
-    now_playing(ctx).filter(|(id, _)| id == video).map(|(_, at)| at)
+    now_playing(ctx)
+        .filter(|(id, _)| id == video)
+        .map(|(_, at)| at)
 }
 
 /// Says whether a note belongs to a moment or to the whole video; a press changes it.
-pub fn time_chip(ui: &Ui, salt: &str, at: egui::Pos2, time: f64, timed: bool, pal: &Pal) -> egui::Response {
+pub fn time_chip(
+    ui: &Ui,
+    salt: &str,
+    at: egui::Pos2,
+    time: f64,
+    timed: bool,
+    pal: &Pal,
+) -> egui::Response {
     let (ic, label) = if timed {
         (ICON_SCHEDULE.outlined(), clock(time))
     } else {
         (ICON_MOVIE.outlined(), "Whole video".to_string())
     };
     let ink = if timed { pal.link } else { pal.sub };
-    let g = galley(ui.painter(), &label, &spec(medium(13.0), ink, 120.0, 1, 18.0));
+    let g = galley(
+        ui.painter(),
+        &label,
+        &spec(medium(13.0), ink, 120.0, 1, 18.0),
+    );
     let r = Rect::from_min_size(at, vec2(32.0 + g.size().x + 12.0, 30.0));
     let b = hit(ui, r, ("time-chip", salt));
     let t = motion::hover(ui, b.id, b.hovered());
-    let back = if timed { pal.link.gamma_multiply(0.16 + 0.08 * t) } else { mix(pal.fill, pal.fill_hover, t) };
+    let back = if timed {
+        pal.link.gamma_multiply(0.16 + 0.08 * t)
+    } else {
+        mix(pal.fill, pal.fill_hover, t)
+    };
     ui.painter().rect_filled(r, round(15.0), back);
-    icon(ui.painter(), pos2(r.left() + 17.0, r.center().y), ic, 17.0, ink);
-    ui.painter().galley(pos2(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, ink);
+    icon(
+        ui.painter(),
+        pos2(r.left() + 17.0, r.center().y),
+        ic,
+        17.0,
+        ink,
+    );
+    ui.painter().galley(
+        pos2(r.left() + 30.0, r.center().y - g.size().y / 2.0),
+        g,
+        ink,
+    );
     b.on_hover_text(if timed {
         "Saved with this time. Click to make it about the whole video."
     } else {
@@ -79,7 +107,10 @@ impl Typing {
 
     /// The note, ready to be saved; what is typed next is another one.
     fn take(&mut self, now: Option<f64>) -> Option<(f64, String)> {
-        let at = now.filter(|_| self.timed).map(|n| self.time(n)).unwrap_or(-1.0);
+        let at = now
+            .filter(|_| self.timed)
+            .map(|n| self.time(n))
+            .unwrap_or(-1.0);
         if self.text.trim().is_empty() && at < 0.0 {
             return None;
         }
@@ -93,10 +124,21 @@ pub const LINE: f32 = 40.0;
 
 /// A line to write notes in, one after the other. Answers with a finished one: its time, below
 /// zero if it is about the whole video, and its words.
-pub fn compose(ui: &mut Ui, video: &str, salt: &str, at: egui::Pos2, width: f32, pal: &Pal) -> Option<(f64, String)> {
+pub fn compose(
+    ui: &mut Ui,
+    video: &str,
+    salt: &str,
+    at: egui::Pos2,
+    width: f32,
+    pal: &Pal,
+) -> Option<(f64, String)> {
     let id = egui::Id::unique(("note-line", salt, video));
     let ctx = ui.ctx().clone();
-    let new = Typing { text: String::new(), timed: true, held: None };
+    let new = Typing {
+        text: String::new(),
+        timed: true,
+        held: None,
+    };
     let mut s: Typing = ctx.data(|d| d.get_temp(id)).unwrap_or(new);
     let now = moment(&ctx, video);
     let r = Rect::from_min_size(at, vec2(width, LINE));
@@ -112,10 +154,17 @@ pub fn compose(ui: &mut Ui, video: &str, salt: &str, at: egui::Pos2, width: f32,
         }
         left = chip.rect.right() + 10.0;
     }
-    let inner = Rect::from_min_max(pos2(left, r.top() + 8.0), pos2(r.right() - 42.0, r.bottom() - 8.0));
+    let inner = Rect::from_min_max(
+        pos2(left, r.top() + 8.0),
+        pos2(r.right() - 42.0, r.bottom() - 8.0),
+    );
     let edge = crate::rows::field_edge(ui, Rect::from_min_max(pos2(left, r.top()), inner.max));
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(id));
-    let hint = if now.is_some() && s.timed { "Note this moment" } else { "Add a note" };
+    let hint = if now.is_some() && s.timed {
+        "Note this moment"
+    } else {
+        "Add a note"
+    };
     let edit = c.put(
         inner,
         egui::TextEdit::singleline(&mut s.text)
@@ -132,18 +181,36 @@ pub fn compose(ui: &mut Ui, video: &str, salt: &str, at: egui::Pos2, width: f32,
     }
     let ready = !s.text.trim().is_empty() || (now.is_some() && s.timed);
     let spot = pos2(r.right() - 20.0, r.center().y);
-    let b = hit(ui, Rect::from_center_size(spot, vec2(32.0, 32.0)), ("note-save", salt));
+    let b = hit(
+        ui,
+        Rect::from_center_size(spot, vec2(32.0, 32.0)),
+        ("note-save", salt),
+    );
     let t = motion::hover(ui, b.id, b.hovered() && ready);
     let on = motion::hover(ui, b.id.with("ready"), !s.text.trim().is_empty());
-    ui.painter().circle_filled(spot, 15.0, mix(mix(pal.fill, pal.strong, on), pal.text, t * 0.15));
-    let ink = if ready { mix(pal.text, pal.on_strong, on) } else { pal.sub };
+    ui.painter().circle_filled(
+        spot,
+        15.0,
+        mix(mix(pal.fill, pal.strong, on), pal.text, t * 0.15),
+    );
+    let ink = if ready {
+        mix(pal.text, pal.on_strong, on)
+    } else {
+        pal.sub
+    };
     icon(ui.painter(), spot, ICON_ARROW_UPWARD, 18.0, ink);
     let b = b.on_hover_text("Save the note");
     let f = motion::hover(ui, edit.id, edit.has_focus());
     let edge = Stroke::new(1.0 + 0.5 * f, mix(pal.field_line, pal.text, f));
     ui.painter().set(
         slot,
-        egui::Shape::Rect(egui::epaint::RectShape::new(r, round(LINE / 2.0), pal.field, edge, egui::StrokeKind::Inside)),
+        egui::Shape::Rect(egui::epaint::RectShape::new(
+            r,
+            round(LINE / 2.0),
+            pal.field,
+            edge,
+            egui::StrokeKind::Inside,
+        )),
     );
     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let done = (b.clicked() || enter).then(|| s.take(now)).flatten();
@@ -164,19 +231,30 @@ fn indent(ui: &Ui, notes: &[Note]) -> f32 {
         .filter(|n| n.at >= 0.0)
         .map(|n| stamp(ui, n.at, Color32::WHITE).size().x)
         .fold(0.0, f32::max);
-    if widest > 0.0 { 4.0 + 14.0 + widest + 12.0 } else { 28.0 }
+    if widest > 0.0 {
+        4.0 + 14.0 + widest + 12.0
+    } else {
+        28.0
+    }
 }
 
 fn stamp(ui: &Ui, at: f64, ink: Color32) -> std::sync::Arc<egui::Galley> {
-    galley(ui.painter(), &clock(at), &spec(medium(12.0), ink, 90.0, 1, 20.0))
+    galley(
+        ui.painter(),
+        &clock(at),
+        &spec(medium(12.0), ink, 90.0, 1, 20.0),
+    )
 }
 
 /// What the notes say, in one line.
 fn gist(notes: &[Note]) -> String {
-    let each = notes.iter().map(|n| match n.text.split_whitespace().collect::<Vec<_>>().join(" ") {
-        t if t.is_empty() => clock(n.at),
-        t => t,
-    });
+    let each =
+        notes.iter().map(
+            |n| match n.text.split_whitespace().collect::<Vec<_>>().join(" ") {
+                t if t.is_empty() => clock(n.at),
+                t => t,
+            },
+        );
     each.collect::<Vec<_>>().join(" \u{b7} ")
 }
 
@@ -185,40 +263,102 @@ pub const FOLD: f32 = 28.0;
 
 /// One line for several notes: how many, and what they say while they are folded. True when it
 /// was pressed, to unfold or fold them.
-pub fn fold_line(ui: &Ui, video: &str, notes: &[Note], at: egui::Pos2, width: f32, open: bool, pal: &Pal) -> bool {
+pub fn fold_line(
+    ui: &Ui,
+    video: &str,
+    notes: &[Note],
+    at: egui::Pos2,
+    width: f32,
+    open: bool,
+    pal: &Pal,
+) -> bool {
     let label = crate::util::count(notes.len(), "note");
-    let g = galley(ui.painter(), &label, &spec(medium(12.5), pal.text, 120.0, 1, 18.0));
+    let g = galley(
+        ui.painter(),
+        &label,
+        &spec(medium(12.5), pal.text, 120.0, 1, 18.0),
+    );
     let pill = Rect::from_min_size(at, vec2(30.0 + g.size().x + 26.0, FOLD));
     let words_w = (width - pill.width() - 12.0).max(0.0);
-    let t = motion::glide(ui.ctx(), ui.scope_id().with(("fold", video)), if open { 1.0 } else { 0.0 });
-    let words = galley(ui.painter(), &gist(notes), &spec(regular(13.5), pal.sub, words_w, 1, 19.0));
+    let t = motion::glide(
+        ui.ctx(),
+        ui.scope_id().with(("fold", video)),
+        if open { 1.0 } else { 0.0 },
+    );
+    let words = galley(
+        ui.painter(),
+        &gist(notes),
+        &spec(regular(13.5), pal.sub, words_w, 1, 19.0),
+    );
     let mut line = pill;
     if !open {
         line.set_right(pill.right() + 12.0 + words.size().x);
     }
     let b = hit(ui, line, ("notes-fold", video));
     let over = motion::hover(ui, b.id, b.hovered());
-    ui.painter().rect_filled(pill, round(FOLD / 2.0), mix(pal.fill, pal.fill_hover, 0.5 + 0.5 * over));
+    ui.painter().rect_filled(
+        pill,
+        round(FOLD / 2.0),
+        mix(pal.fill, pal.fill_hover, 0.5 + 0.5 * over),
+    );
     let mid = pill.center().y;
-    icon(ui.painter(), pos2(pill.left() + 17.0, mid), ICON_STICKY_NOTE_2.outlined(), 16.0, pal.sub);
-    ui.painter().galley(pos2(pill.left() + 30.0, mid - g.size().y / 2.0), g, pal.text);
-    let arrow = if open { ICON_KEYBOARD_ARROW_UP } else { ICON_KEYBOARD_ARROW_DOWN };
-    icon(ui.painter(), pos2(pill.right() - 14.0, mid), arrow, 18.0, pal.sub);
+    icon(
+        ui.painter(),
+        pos2(pill.left() + 17.0, mid),
+        ICON_STICKY_NOTE_2.outlined(),
+        16.0,
+        pal.sub,
+    );
+    ui.painter().galley(
+        pos2(pill.left() + 30.0, mid - g.size().y / 2.0),
+        g,
+        pal.text,
+    );
+    let arrow = if open {
+        ICON_KEYBOARD_ARROW_UP
+    } else {
+        ICON_KEYBOARD_ARROW_DOWN
+    };
+    icon(
+        ui.painter(),
+        pos2(pill.right() - 14.0, mid),
+        arrow,
+        18.0,
+        pal.sub,
+    );
     if t < 1.0 {
         let ink = mix(pal.sub, pal.text, over * 0.6).gamma_multiply(1.0 - t);
         let at = pos2(pill.right() + 12.0, mid - words.size().y / 2.0);
         ui.painter().galley_with_override_text_color(at, words, ink);
     }
-    b.on_hover_text(if open { "Hide the notes" } else { "Show all notes" }).clicked()
+    b.on_hover_text(if open {
+        "Hide the notes"
+    } else {
+        "Show all notes"
+    })
+    .clicked()
 }
 
-fn words(ui: &Ui, n: &Note, left: f32, width: f32, rows: usize, pal: &Pal) -> std::sync::Arc<egui::Galley> {
+fn words(
+    ui: &Ui,
+    n: &Note,
+    left: f32,
+    width: f32,
+    rows: usize,
+    pal: &Pal,
+) -> std::sync::Arc<egui::Galley> {
     let shown = if n.text.is_empty() { "Marked" } else { &n.text };
     let ink = if n.text.is_empty() { pal.sub } else { pal.text };
     galley(
         ui.painter(),
         shown,
-        &spec(regular(13.5), ink, (width - left - BUTTONS_W).max(60.0), rows, 19.0),
+        &spec(
+            regular(13.5),
+            ink,
+            (width - left - BUTTONS_W).max(60.0),
+            rows,
+            19.0,
+        ),
     )
 }
 
@@ -232,7 +372,14 @@ pub fn height(ui: &Ui, notes: &[Note], width: f32, lines: usize, pal: &Pal) -> f
 }
 
 /// The notes one below the other, from `at` down.
-pub fn rows(ui: &Ui, notes: &[Note], at: egui::Pos2, width: f32, lines: usize, pal: &Pal) -> Option<Pressed> {
+pub fn rows(
+    ui: &Ui,
+    notes: &[Note],
+    at: egui::Pos2,
+    width: f32,
+    lines: usize,
+    pal: &Pal,
+) -> Option<Pressed> {
     let mut out = None;
     let mut y = at.y;
     let left = indent(ui, notes);
@@ -255,8 +402,10 @@ pub fn rows(ui: &Ui, notes: &[Note], at: egui::Pos2, width: f32, lines: usize, p
         if n.at >= 0.0 {
             let sg = stamp(ui, n.at, pal.link);
             let chip = Rect::from_min_size(r.min + vec2(4.0, 5.0), vec2(sg.size().x + 14.0, 20.0));
-            ui.painter().rect_filled(chip, round(10.0), pal.link.gamma_multiply(0.16));
-            ui.painter().galley(pos2(chip.left() + 7.0, r.top() + 5.0), sg, pal.link);
+            ui.painter()
+                .rect_filled(chip, round(10.0), pal.link.gamma_multiply(0.16));
+            ui.painter()
+                .galley(pos2(chip.left() + 7.0, r.top() + 5.0), sg, pal.link);
         } else {
             icon(
                 ui.painter(),
@@ -266,7 +415,8 @@ pub fn rows(ui: &Ui, notes: &[Note], at: egui::Pos2, width: f32, lines: usize, p
                 pal.sub,
             );
         }
-        ui.painter().galley(pos2(r.left() + left, r.top() + 5.0), g, pal.text);
+        ui.painter()
+            .galley(pos2(r.left() + left, r.top() + 5.0), g, pal.text);
         if row.clicked() {
             out = Some(if n.at >= 0.0 {
                 Pressed::Jump(n.at)
@@ -275,14 +425,27 @@ pub fn rows(ui: &Ui, notes: &[Note], at: egui::Pos2, width: f32, lines: usize, p
             });
         }
         if t > 0.01 {
-            for (i, (ic, tip)) in [(ICON_EDIT.outlined(), "Edit"), (ICON_DELETE.outlined(), "Delete")]
-                .into_iter()
-                .enumerate()
+            for (i, (ic, tip)) in [
+                (ICON_EDIT.outlined(), "Edit"),
+                (ICON_DELETE.outlined(), "Delete"),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let c = pos2(r.right() - 44.0 + 28.0 * i as f32, r.top() + 15.0);
-                let b = hit(ui, Rect::from_center_size(c, vec2(28.0, 28.0)), ("note-do", &n.id, i));
+                let b = hit(
+                    ui,
+                    Rect::from_center_size(c, vec2(28.0, 28.0)),
+                    ("note-do", &n.id, i),
+                );
                 let bt = motion::hover(ui, b.id, b.hovered());
-                icon(ui.painter(), c, ic, 17.0, mix(pal.sub, pal.text, bt).gamma_multiply(t));
+                icon(
+                    ui.painter(),
+                    c,
+                    ic,
+                    17.0,
+                    mix(pal.sub, pal.text, bt).gamma_multiply(t),
+                );
                 if b.on_hover_text(tip).clicked() {
                     out = Some(if i == 0 {
                         Pressed::Edit(n.clone())
@@ -314,7 +477,11 @@ impl App {
         let at = self.moment_of(&own.id);
         self.dialog_text.clear();
         self.note_timed = at >= 0.0;
-        self.dialog = Some(crate::app::Dialog::Note(Box::new(Draft { video: own, id: None, at })));
+        self.dialog = Some(crate::app::Dialog::Note(Box::new(Draft {
+            video: own,
+            id: None,
+            at,
+        })));
     }
 
     fn moment_of(&self, video: &str) -> f64 {
@@ -323,7 +490,11 @@ impl App {
             .watch
             .as_ref()
             .is_some_and(|w| !w.video.live && crate::downloads::online(&w.video).id == video);
-        if here && s.loaded { s.pos.max(0.0) } else { -1.0 }
+        if here && s.loaded {
+            s.pos.max(0.0)
+        } else {
+            -1.0
+        }
     }
 
     pub fn note_pressed(&mut self, v: &crate::api::Video, p: Pressed) {
@@ -341,7 +512,11 @@ impl App {
                     video: v.clone(),
                     id: Some(n.id),
                     // One without a time can still get this moment.
-                    at: if n.at >= 0.0 { n.at } else { self.moment_of(&crate::downloads::online(v).id) },
+                    at: if n.at >= 0.0 {
+                        n.at
+                    } else {
+                        self.moment_of(&crate::downloads::online(v).id)
+                    },
                 })));
             }
             Pressed::Delete(id) => self.store.delete_note(&id),
@@ -362,7 +537,8 @@ impl App {
         let width = ui.available_width();
         let h = height(ui, &notes, width - 16.0, 8, &pal);
         let t = motion::appear(ui.ctx(), egui::Id::unique(("notes-in", &own.id)), 0.2);
-        let (r, _) = ui.allocate_exact_size(vec2(width, 48.0 + LINE + 8.0 + h + 8.0), Sense::hover());
+        let (r, _) =
+            ui.allocate_exact_size(vec2(width, 48.0 + LINE + 8.0 + h + 8.0), Sense::hover());
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt("notes"));
         c.set_opacity(t);
         c.painter().rect(
@@ -398,14 +574,22 @@ mod tests {
 
     #[test]
     fn folded_notes_say_what_is_in_them() {
-        let n = |at, text: &str| Note { at, text: text.into(), ..Default::default() };
+        let n = |at, text: &str| Note {
+            at,
+            text: text.into(),
+            ..Default::default()
+        };
         let all = [n(-1.0, "good\nvideo"), n(30.0, "wow"), n(75.0, "")];
         assert_eq!(gist(&all), "good video \u{b7} wow \u{b7} 1:15");
     }
 
     #[test]
     fn a_note_keeps_the_time_from_when_typing_began() {
-        let mut t = Typing { text: String::new(), timed: true, held: None };
+        let mut t = Typing {
+            text: String::new(),
+            timed: true,
+            held: None,
+        };
         assert_eq!((t.time(10.0), t.time(12.0)), (10.0, 12.0));
         t.text = "h".into();
         assert_eq!((t.time(13.0), t.time(20.0)), (13.0, 13.0));
@@ -417,7 +601,11 @@ mod tests {
         t.text = "all of it".into();
         assert_eq!(t.take(Some(32.0)), Some((-1.0, "all of it".into())));
         // Not playing: there is no time to offer.
-        t = Typing { text: "later".into(), timed: true, held: None };
+        t = Typing {
+            text: "later".into(),
+            timed: true,
+            held: None,
+        };
         assert_eq!(t.take(None), Some((-1.0, "later".into())));
     }
 }

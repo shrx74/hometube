@@ -246,11 +246,7 @@ fn vtt_ts_to_srt(raw: &str) -> Option<String> {
     };
     let parts: Vec<&str> = hms.split(':').collect();
     let (h, m, sec) = match parts.as_slice() {
-        [mm, ss] => (
-            0u32,
-            mm.parse::<u32>().ok()?,
-            ss.parse::<u32>().ok()?,
-        ),
+        [mm, ss] => (0u32, mm.parse::<u32>().ok()?, ss.parse::<u32>().ok()?),
         [hh, mm, ss] => (
             hh.parse::<u32>().ok()?,
             mm.parse::<u32>().ok()?,
@@ -495,8 +491,7 @@ pub fn fetch_subtitle(
 
 /// Reads a subtitle file from disk, validates it, and returns normalized SRT text.
 pub fn read_as_srt(path: &Path) -> Result<String, String> {
-    let text =
-        fs::read_to_string(path).map_err(|e| format!("Couldn't read subtitle file: {e}"))?;
+    let text = fs::read_to_string(path).map_err(|e| format!("Couldn't read subtitle file: {e}"))?;
     if !is_valid_subtitle_text(&text) {
         return Err("The subtitle file was empty or invalid.".into());
     }
@@ -537,7 +532,10 @@ pub fn cues(srt: &str) -> Vec<(f64, String)> {
     let mut seen_lines: Vec<String> = Vec::new();
     for block in srt.replace("\r\n", "\n").split("\n\n") {
         let mut lines = block.lines().skip_while(|l| !l.contains("-->"));
-        let Some(start) = lines.next().and_then(|l| l.split("-->").next()).and_then(seconds)
+        let Some(start) = lines
+            .next()
+            .and_then(|l| l.split("-->").next())
+            .and_then(seconds)
         else {
             continue;
         };
@@ -753,7 +751,11 @@ pub fn one_line(srt: &str, room: usize) -> String {
     let mut n = 0;
     let mut put = |start: u64, end: u64, text: &str| {
         n += 1;
-        out.push_str(&format!("{n}\n{} --> {}\n{text}\n\n", ms_srt(start), ms_srt(end)));
+        out.push_str(&format!(
+            "{n}\n{} --> {}\n{text}\n\n",
+            ms_srt(start),
+            ms_srt(end)
+        ));
     };
     for c in &cues {
         let long = c.end - c.start;
@@ -794,7 +796,11 @@ mod one_line_tests {
                 let l: Vec<&str> = b.lines().collect();
                 assert_eq!(l.len(), 3, "more than one line at once: {b}");
                 let (a, e) = l[1].split_once(" --> ").unwrap();
-                Line { start: srt_ms(a).unwrap(), end: srt_ms(e).unwrap(), text: l[2].into() }
+                Line {
+                    start: srt_ms(a).unwrap(),
+                    end: srt_ms(e).unwrap(),
+                    text: l[2].into(),
+                }
             })
             .collect()
     }
@@ -849,7 +855,10 @@ mod one_line_tests {
     fn parts_never_flash_by_and_other_scripts_split() {
         let quick = "1\n00:00:01,000 --> 00:00:02,000\nthis one is far too quick to be cut into several parts\n\n";
         assert_eq!(shown(quick, 20).len(), 1);
-        let jp = format!("1\n00:00:01,000 --> 00:00:09,000\n{}\n\n", "日本の小さな村を歩く".repeat(4));
+        let jp = format!(
+            "1\n00:00:01,000 --> 00:00:09,000\n{}\n\n",
+            "日本の小さな村を歩く".repeat(4)
+        );
         let c = shown(&jp, 40);
         never_overlaps(&c);
         assert!(c.len() >= 2 && c.iter().all(|c| text_width(&c.text) <= 40));
@@ -859,14 +868,19 @@ mod one_line_tests {
     /// Checks real files: HOMETUBE_SUBS=folder cargo test real_files -- --nocapture
     #[test]
     fn real_files_never_stack() {
-        let Some(dir) = std::env::var_os("HOMETUBE_SUBS") else { return };
+        let Some(dir) = std::env::var_os("HOMETUBE_SUBS") else {
+            return;
+        };
         for f in fs::read_dir(dir).unwrap().flatten() {
             let srt = read_as_srt(&f.path()).unwrap();
             let c = shown(&srt, 60);
             never_overlaps(&c);
             let quick = c.iter().filter(|c| c.end - c.start < 500).count();
             let widest = c.iter().map(|c| text_width(&c.text)).max().unwrap_or(0);
-            println!("{} cues, {quick} under half a second, widest {widest}", c.len());
+            println!(
+                "{} cues, {quick} under half a second, widest {widest}",
+                c.len()
+            );
         }
     }
 
@@ -1018,7 +1032,8 @@ Hello world &amp; &lt;friends&gt; &quot;ok&quot; &#39;hi&#39;&nbsp;!\n\n\
         let new = dir.join("new.srt");
         let other = dir.join("keep.txt");
 
-        let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         for (path, offset) in [(&old, 10u64), (&mid, 20), (&new, 30)] {
             fs::write(path, b"sub").unwrap();
             let f = fs::OpenOptions::new().write(true).open(path).unwrap();

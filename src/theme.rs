@@ -245,7 +245,14 @@ pub const ACCENTS: [(&str, Option<Color32>); 8] = [
 
 impl Pal {
     pub fn new(dark: bool) -> Self {
-        Self::for_theme(if dark { "youtube-dark" } else { "youtube-light" }, 0)
+        Self::for_theme(
+            if dark {
+                "youtube-dark"
+            } else {
+                "youtube-light"
+            },
+            0,
+        )
     }
 
     pub fn for_theme(theme_id: &str, accent_idx: usize) -> Self {
@@ -307,21 +314,13 @@ pub fn install_fonts(ctx: &Context) {
         stack.extend(fallback.clone());
         defs.families.insert(family, stack);
     };
-    add(
-        "roboto",
-        ROBOTO,
-        FontFamily::Proportional,
-    );
+    add("roboto", ROBOTO, FontFamily::Proportional);
     add(
         "roboto-medium",
         include_bytes!("../assets/Roboto-Medium.ttf"),
         FontFamily::Name("medium".into()),
     );
-    add(
-        "roboto-bold",
-        ROBOTO_BOLD,
-        FontFamily::Name("bold".into()),
-    );
+    add("roboto-bold", ROBOTO_BOLD, FontFamily::Name("bold".into()));
     for icons in [
         egui_material_icons::font_insert(),
         egui_material_icons::font_insert_outlined(),

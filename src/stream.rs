@@ -101,7 +101,11 @@ enum Trouble {
 impl Source {
     fn new(url: &str, proxy: &str) -> Arc<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let proxy = if crate::api::is_loopback_url(url) { "" } else { proxy };
+        let proxy = if crate::api::is_loopback_url(url) {
+            ""
+        } else {
+            proxy
+        };
         let s = Arc::new(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             url: url.into(),
@@ -153,7 +157,14 @@ impl Source {
             }
             st.marks += 1;
             let (mark, from) = (st.marks, if n == at { off } else { 0 });
-            st.pieces.insert(n, Piece { from, mark, ..Default::default() });
+            st.pieces.insert(
+                n,
+                Piece {
+                    from,
+                    mark,
+                    ..Default::default()
+                },
+            );
             let me = self.clone();
             std::thread::spawn(move || me.fetch(n, mark, false));
             if n == at && ahead == 1 {
@@ -181,19 +192,32 @@ impl Source {
             }
             // The second one only counts once it was the first to be answered.
             let st = self.state.lock().unwrap();
-            if second && st.pieces.get(&n).is_none_or(|p| p.mark != mark || p.by != Some(true)) {
+            if second
+                && st
+                    .pieces
+                    .get(&n)
+                    .is_none_or(|p| p.mark != mark || p.by != Some(true))
+            {
                 return;
             }
             drop(st);
             turn += 1;
             let begun = self.state.lock().unwrap().size.is_some();
-            if if begun { began.elapsed() > PATIENCE } else { turn >= FIRST_TRIES } {
+            if if begun {
+                began.elapsed() > PATIENCE
+            } else {
+                turn >= FIRST_TRIES
+            } {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100 << turn.min(5)));
         }
         let mut st = self.state.lock().unwrap();
-        if st.pieces.get(&n).is_some_and(|p| p.mark == mark && p.by.is_none_or(|b| b == second)) {
+        if st
+            .pieces
+            .get(&n)
+            .is_some_and(|p| p.mark == mark && p.by.is_none_or(|b| b == second))
+        {
             st.pieces.remove(&n);
             // One that was only asked for ahead of time is asked for again when it is needed.
             if n == st.at {
@@ -240,7 +264,9 @@ impl Source {
                 st.size = size;
             }
             match st.pieces.get_mut(&n) {
-                Some(p) if p.mark == mark && p.by.is_none_or(|b| b == second) => p.by = Some(second),
+                Some(p) if p.mark == mark && p.by.is_none_or(|b| b == second) => {
+                    p.by = Some(second)
+                }
                 _ => return Ok(()),
             }
             if code == 416 {
@@ -259,7 +285,11 @@ impl Source {
         let mut buf = vec![0u8; 64 << 10];
         loop {
             let most = if skip > 0 { skip } else { left }.min(buf.len() as u64) as usize;
-            let got = if most == 0 { 0 } else { body.read(&mut buf[..most]).map_err(|_| Trouble::Again)? };
+            let got = if most == 0 {
+                0
+            } else {
+                body.read(&mut buf[..most]).map_err(|_| Trouble::Again)?
+            };
             if skip > 0 && got > 0 {
                 skip -= got as u64;
                 continue;
@@ -320,7 +350,13 @@ pub fn name(url: &str, proxy: &str) -> String {
 }
 
 fn last(url: &str) -> Option<Arc<Source>> {
-    known().lock().unwrap().iter().rev().find(|s| s.url == url).cloned()
+    known()
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|s| s.url == url)
+        .cloned()
 }
 
 /// True when the server turned this address away, so only a new one can help.
@@ -346,8 +382,7 @@ pub struct Info {
 }
 
 pub type OpenFn = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut Info) -> c_int;
-pub type AddFn =
-    unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void, OpenFn) -> c_int;
+pub type AddFn = unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void, OpenFn) -> c_int;
 
 struct Reader {
     from: Arc<Source>,
@@ -418,15 +453,27 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
         .ok()
         .and_then(|u| u.rsplit_once('/'))
         .and_then(|(_, n)| n.parse::<u64>().ok());
-    let from = known().lock().unwrap().iter().find(|s| Some(s.id) == id).cloned();
-    let Some(mut from) = from else { return LOADING_FAILED };
+    let from = known()
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| Some(s.id) == id)
+        .cloned();
+    let Some(mut from) = from else {
+        return LOADING_FAILED;
+    };
     if from.state.lock().unwrap().closed {
         // Opened before and let go, as when a video repeats.
         from = Source::new(&from.url.clone(), &from.proxy.clone());
         from.taken.store(true, Ordering::SeqCst);
         from.want(&mut from.state.lock().unwrap(), 0, 1);
     }
-    let r = Reader { from, pos: AtomicU64::new(0), run: AtomicU64::new(0), stop: AtomicBool::new(false) };
+    let r = Reader {
+        from,
+        pos: AtomicU64::new(0),
+        run: AtomicU64::new(0),
+        stop: AtomicBool::new(false),
+    };
     if !r.ready() {
         r.from.close();
         return LOADING_FAILED;
@@ -503,11 +550,14 @@ mod tests {
                     for l in lines.map_while(Result::ok).take_while(|l| !l.is_empty()) {
                         if let Some(r) = l.to_lowercase().strip_prefix("range: bytes=") {
                             let (a, b) = r.split_once('-').unwrap();
-                            range = Some((a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
+                            range =
+                                Some((a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
                         }
                     }
                     if first.contains("/gone") {
-                        let _ = c.write_all(b"HTTP/1.1 403 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = c.write_all(
+                            b"HTTP/1.1 403 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
                         return;
                     }
                     let (a, b) = range.filter(|_| ranges).unwrap_or((0, data.len() - 1));
@@ -518,8 +568,16 @@ mod tests {
                         "200 OK".into()
                     };
                     let part = &data[a..=b];
-                    let _ = write!(c, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", part.len());
-                    let _ = c.write_all(if i < bad { &part[..part.len() / 2] } else { part });
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        part.len()
+                    );
+                    let _ = c.write_all(if i < bad {
+                        &part[..part.len() / 2]
+                    } else {
+                        part
+                    });
                 });
             }
         });
@@ -529,7 +587,12 @@ mod tests {
     fn reader(url: &str) -> Reader {
         let from = open(url, "");
         from.taken.store(true, Ordering::SeqCst);
-        Reader { from, pos: AtomicU64::new(0), run: AtomicU64::new(0), stop: AtomicBool::new(false) }
+        Reader {
+            from,
+            pos: AtomicU64::new(0),
+            run: AtomicU64::new(0),
+            stop: AtomicBool::new(false),
+        }
     }
 
     fn all(r: &Reader) -> Vec<u8> {
@@ -541,7 +604,9 @@ mod tests {
     }
 
     fn sample() -> Vec<u8> {
-        (0..PIECE as usize * 5 / 2).map(|i| (i * 7 + i / 251) as u8).collect()
+        (0..PIECE as usize * 5 / 2)
+            .map(|i| (i * 7 + i / 251) as u8)
+            .collect()
     }
 
     #[test]
@@ -598,7 +663,9 @@ mod tests {
                     continue;
                 }
                 let _ = c.read(&mut [0; 2000]);
-                let _ = c.write_all(b"HTTP/1.1 206 P\r\nContent-Range: bytes 0-2/3\r\nContent-Length: 3\r\n\r\nabc");
+                let _ = c.write_all(
+                    b"HTTP/1.1 206 P\r\nContent-Range: bytes 0-2/3\r\nContent-Length: 3\r\n\r\nabc",
+                );
             }
         });
         let began = Instant::now();

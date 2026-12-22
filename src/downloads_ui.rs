@@ -115,9 +115,15 @@ fn options_form(
                 .iter()
                 .position(|(r, _)| *r == o.audio_rate)
                 .unwrap_or(0);
-            if let Some(i) =
-                dropdown_row(ui, "dl-audio-rate", "Quality", "", &rate_labels, rate_on, pal)
-            {
+            if let Some(i) = dropdown_row(
+                ui,
+                "dl-audio-rate",
+                "Quality",
+                "",
+                &rate_labels,
+                rate_on,
+                pal,
+            ) {
                 o.audio_rate = RATES[i].0;
             }
         }
@@ -195,8 +201,22 @@ fn options_form(
         );
     }
     if one {
-        field_row(ui, "Start at", "Empty saves from the beginning", "0:30", &mut o.from, pal);
-        field_row(ui, "Stop at", "Empty saves to the end", "1:45", &mut o.to, pal);
+        field_row(
+            ui,
+            "Start at",
+            "Empty saves from the beginning",
+            "0:30",
+            &mut o.from,
+            pal,
+        );
+        field_row(
+            ui,
+            "Stop at",
+            "Empty saves to the end",
+            "1:45",
+            &mut o.to,
+            pal,
+        );
         if !o.from.trim().is_empty() || !o.to.trim().is_empty() {
             toggle_row(
                 ui,
@@ -324,7 +344,15 @@ fn options_form(
         pal,
     );
     let names = ["Title", "Channel - Title", "Date - Title"];
-    if let Some(i) = dropdown_row(ui, "dl-naming", "File name", "", &names, o.naming as usize, pal) {
+    if let Some(i) = dropdown_row(
+        ui,
+        "dl-naming",
+        "File name",
+        "",
+        &names,
+        o.naming as usize,
+        pal,
+    ) {
         o.naming = i as u8;
     }
     toggle_row(
@@ -345,8 +373,11 @@ fn progress_bar(ui: &Ui, r: Rect, part: Option<f32>, live: bool, pal: &Pal) {
             ui.ctx().request_repaint();
             let t = (ui.input(|i| i.time) as f32 * 0.6).fract();
             let w = r.width() * 0.25;
-            Rect::from_min_size(pos2(r.left() + (r.width() + w) * t - w, r.top()), vec2(w, r.height()))
-                .intersect(r)
+            Rect::from_min_size(
+                pos2(r.left() + (r.width() + w) * t - w, r.top()),
+                vec2(w, r.height()),
+            )
+            .intersect(r)
         }
         None => return,
     };
@@ -817,7 +848,13 @@ impl App {
                 ui.painter(),
                 r.min + vec2(0.0, 8.0),
                 &facts,
-                spec(regular(14.0), pal.sub, (bx - r.left() - 16.0).max(60.0), 1, 20.0),
+                spec(
+                    regular(14.0),
+                    pal.sub,
+                    (bx - r.left() - 16.0).max(60.0),
+                    1,
+                    20.0,
+                ),
             );
             if pill(
                 ui,
@@ -875,12 +912,7 @@ impl App {
                 app.download_link(ui.ctx());
             }
             if app.dl_list.is_some() {
-                spinner(
-                    ui,
-                    r.min + vec2(fw + button + 34.0, 22.0),
-                    9.0,
-                    pal.sub,
-                );
+                spinner(ui, r.min + vec2(fw + button + 34.0, 22.0), 9.0, pal.sub);
             }
 
             if !jobs.is_empty() {
@@ -1001,9 +1033,9 @@ impl App {
             let going = batch_jobs
                 .iter()
                 .any(|j| matches!(j.state, State::Running | State::Waiting));
-            let overall =
-                (((b.skipped + b.done) as f32 + active_frac_sum) / (b.total.max(1) as f32))
-                    .clamp(0.0, 1.0);
+            let overall = (((b.skipped + b.done) as f32 + active_frac_sum)
+                / (b.total.max(1) as f32))
+                .clamp(0.0, 1.0);
             let x = tile.right() + 16.0;
             let w = (r.right() - x - 108.0).max(60.0);
             let title = if b.title.trim().is_empty() {
@@ -1081,7 +1113,13 @@ impl App {
             }
             if ui
                 .push_id(("batch-cancel", b.id), |ui| {
-                    icon_button(ui, pos2(r.right() - 30.0, y), ICON_CLOSE, &pal, "Cancel playlist")
+                    icon_button(
+                        ui,
+                        pos2(r.right() - 30.0, y),
+                        ICON_CLOSE,
+                        &pal,
+                        "Cancel playlist",
+                    )
                 })
                 .inner
                 .clicked()
@@ -1113,10 +1151,7 @@ impl App {
             );
             let (words, ink) = match j.state {
                 State::Failed => (j.error.clone(), pal.red),
-                State::Paused => (
-                    join_dots(&[j.opts.label(), "Paused".into()]),
-                    pal.sub,
-                ),
+                State::Paused => (join_dots(&[j.opts.label(), "Paused".into()]), pal.sub),
                 State::Waiting => (
                     join_dots(&[j.opts.label(), "Waiting its turn".into()]),
                     pal.sub,
@@ -1296,7 +1331,9 @@ impl App {
             if b.pop().is_some_and(|r| r.clicked()) {
                 self.acts.push(Act::Reveal(root.clone()));
             }
-            if b.pop().is_some_and(|r| r.on_hover_text("Back to the usual folder").clicked()) {
+            if b.pop()
+                .is_some_and(|r| r.on_hover_text("Back to the usual folder").clicked())
+            {
                 s.download_dir.clear();
             }
             note(
@@ -1340,10 +1377,7 @@ impl App {
                 s.dl_at_once = (at_once.round() as usize).clamp(1, 5);
             }
             let names: Vec<&str> = LIMITS.iter().map(|l| l.1).collect();
-            let on = LIMITS
-                .iter()
-                .position(|l| l.0 == s.dl_limit)
-                .unwrap_or(0);
+            let on = LIMITS.iter().position(|l| l.0 == s.dl_limit).unwrap_or(0);
             if let Some(i) = dropdown_row(
                 ui,
                 "dl-limit",
@@ -1369,8 +1403,14 @@ impl App {
                 (_, Some(_)) => "Check for an update",
                 _ => "Get it now",
             };
-            if action_row(ui, "yt-dlp", &about, &[(Some(ICON_REFRESH), label, Tone::Soft)], &pal)[0]
-                .clicked()
+            if action_row(
+                ui,
+                "yt-dlp",
+                &about,
+                &[(Some(ICON_REFRESH), label, Tone::Soft)],
+                &pal,
+            )[0]
+            .clicked()
                 && self.dl_update.is_none()
                 && self.downloads.allowed
             {

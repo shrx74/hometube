@@ -165,7 +165,10 @@ pub fn select_audio_track(tracks: &[AudioTrack], preferred_lang: &str) -> Option
             }
             if !pref.is_empty() {
                 let lang = t.lang.to_lowercase();
-                if lang == pref || lang.starts_with(&format!("{pref}-")) || pref.starts_with(&format!("{lang}-")) && !lang.is_empty() {
+                if lang == pref
+                    || lang.starts_with(&format!("{pref}-"))
+                    || pref.starts_with(&format!("{lang}-")) && !lang.is_empty()
+                {
                     score += 50_000;
                 } else if t.is_original {
                     score += 10_000;
@@ -467,12 +470,7 @@ pub trait Backend: Send + Sync {
     fn search(&self, q: &str, extra: &str, page: u32) -> Result<FeedPage, String>;
     fn hashtag(&self, tag: &str, page: u32) -> Result<FeedPage, String>;
     fn details(&self, id: &str, through_server: bool) -> Result<Details, String>;
-    fn comments(
-        &self,
-        id: &str,
-        newest: bool,
-        token: Option<&str>,
-    ) -> Result<CommentPage, String>;
+    fn comments(&self, id: &str, newest: bool, token: Option<&str>) -> Result<CommentPage, String>;
     fn channel(&self, id: &str) -> Result<Channel, String>;
     fn channel_tab(
         &self,
@@ -681,9 +679,7 @@ impl Api {
         if status >= 400 {
             return Err(format!("Server answered {status}."));
         }
-        resp.body_mut()
-            .read_to_string()
-            .map_err(|e| e.to_string())
+        resp.body_mut().read_to_string().map_err(|e| e.to_string())
     }
 
     /// Conditional GET with `If-None-Match` / `If-Modified-Since` for RSS feeds.
@@ -777,7 +773,10 @@ impl Api {
     /// on connection errors or HTTP 5xx responses.
     fn get_with_base(&self, path: &str, seconds: u64) -> Result<(Value, String), String> {
         let servers = self.servers.read().unwrap().clone();
-        let start = self.active_idx.load(Ordering::Relaxed).min(servers.len().saturating_sub(1));
+        let start = self
+            .active_idx
+            .load(Ordering::Relaxed)
+            .min(servers.len().saturating_sub(1));
         let mut order: Vec<usize> = (start..servers.len()).chain(0..start).collect();
         if order.is_empty() {
             order.push(0);
@@ -856,8 +855,7 @@ impl Api {
                         self.active_idx.store(idx, Ordering::Relaxed);
                         return Ok(st(&v["software"], "version"));
                     }
-                    last_err =
-                        "Something answers at this address, but it isn't Invidious.".into();
+                    last_err = "Something answers at this address, but it isn't Invidious.".into();
                 }
                 Err((e, _)) => last_err = e,
             }
@@ -875,7 +873,8 @@ impl Api {
     }
 
     pub fn search(&self, q: &str, extra: &str, page: u32) -> Result<FeedPage, String> {
-        let (v, base) = self.get_with_base(&format!("search?q={}&page={page}{extra}", encode(q)), 45)?;
+        let (v, base) =
+            self.get_with_base(&format!("search?q={}&page={page}{extra}", encode(q)), 45)?;
         let items = items(&v, &base);
         let next = (!items.is_empty()).then_some(Cursor::Page(page + 1));
         Ok((self.sift(items), next))
@@ -967,7 +966,9 @@ impl Api {
         let Some(raw) = v["videos"].as_array() else {
             return Err("The server gave no list.".into());
         };
-        let clean = raw.iter().all(|x| x["type"].as_str() != Some("parse-error"));
+        let clean = raw
+            .iter()
+            .all(|x| x["type"].as_str() != Some("parse-error"));
         let videos = items(&v["videos"], &base)
             .into_iter()
             .filter_map(|i| match i {
@@ -1114,12 +1115,7 @@ impl Backend for Api {
     fn details(&self, id: &str, through_server: bool) -> Result<Details, String> {
         Api::details(self, id, through_server)
     }
-    fn comments(
-        &self,
-        id: &str,
-        newest: bool,
-        token: Option<&str>,
-    ) -> Result<CommentPage, String> {
+    fn comments(&self, id: &str, newest: bool, token: Option<&str>) -> Result<CommentPage, String> {
         Api::comments(self, id, newest, token)
     }
     fn channel(&self, id: &str) -> Result<Channel, String> {
@@ -1485,9 +1481,8 @@ fn details(v: &Value, base: &str) -> Details {
                     && a.is_original == b.is_original
                     && a.is_drc == b.is_drc
             };
-            let rank = |t: &AudioTrack| {
-                t.bitrate / 1000 + if t.codec.contains("opus") { 40 } else { 0 }
-            };
+            let rank =
+                |t: &AudioTrack| t.bitrate / 1000 + if t.codec.contains("opus") { 40 } else { 0 };
             match audio_tracks.iter_mut().find(|t| key_match(t, &track)) {
                 Some(existing) if rank(&track) > rank(existing) => *existing = track,
                 Some(_) => {}
@@ -1692,7 +1687,10 @@ mod tests {
             moved_url(new, "http://127.0.0.1:3000/vi/a/b.jpg"),
             format!("{new}/vi/a/b.jpg")
         );
-        for other in ["http://127.0.0.1:30001/vi/a.jpg", "https://a.example/vi/a.jpg"] {
+        for other in [
+            "http://127.0.0.1:30001/vi/a.jpg",
+            "https://a.example/vi/a.jpg",
+        ] {
             assert_eq!(moved_url(new, other), other);
         }
     }
@@ -1752,7 +1750,9 @@ mod tests {
         assert!(validate_proxy("").unwrap().is_none());
         assert!(validate_proxy("http://127.0.0.1:8080").unwrap().is_some());
         assert!(validate_proxy("socks5://127.0.0.1:9050").unwrap().is_some());
-        assert!(validate_proxy("socks5h://127.0.0.1:9050").unwrap().is_some());
+        assert!(validate_proxy("socks5h://127.0.0.1:9050")
+            .unwrap()
+            .is_some());
         assert!(validate_proxy("notaproto://bad").is_err());
 
         let tok = CancelToken::new();
@@ -1851,10 +1851,7 @@ mod tests {
             fix_url(B, "https://example.com/stream"),
             "https://example.com/stream"
         );
-        assert_eq!(
-            fix_url(B, "//cdn.example/x"),
-            "https://cdn.example/x"
-        );
+        assert_eq!(fix_url(B, "//cdn.example/x"), "https://cdn.example/x");
         assert_eq!(
             fix_url(B, "/videoplayback?id=1"),
             format!("{B}/videoplayback?id=1")

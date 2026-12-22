@@ -139,7 +139,12 @@ pub fn bars(rows: &[Row], from: i64, to: i64, each: i64) -> Vec<Bar> {
     let mut end = to;
     while end >= from {
         let start = (end - each + 1).max(from);
-        out.push(Bar { from: start, to: end, long: 0.0, short: 0.0 });
+        out.push(Bar {
+            from: start,
+            to: end,
+            long: 0.0,
+            short: 0.0,
+        });
         end = start - 1;
     }
     out.reverse();
@@ -184,7 +189,10 @@ pub fn channels(rows: &[Row], from: i64, to: i64) -> Vec<(String, String, f64, f
 
 pub fn hours(rows: &[Row], from: i64, to: i64) -> [f64; 24] {
     let mut out = [0.0; 24];
-    for r in rows.iter().filter(|r| r.kind == HOUR && (from..=to).contains(&r.day)) {
+    for r in rows
+        .iter()
+        .filter(|r| r.kind == HOUR && (from..=to).contains(&r.day))
+    {
         if let Some(h) = r.key.parse::<usize>().ok().and_then(|h| out.get_mut(h)) {
             *h += r.amount;
         }
@@ -231,7 +239,13 @@ mod tests {
     use super::*;
 
     fn row(day: i64, kind: &str, key: &str, amount: f64) -> Row {
-        Row { day, kind: kind.into(), key: key.into(), name: key.to_uppercase(), amount }
+        Row {
+            day,
+            kind: kind.into(),
+            key: key.into(),
+            name: key.to_uppercase(),
+            amount,
+        }
     }
 
     #[test]
@@ -270,7 +284,11 @@ mod tests {
 
     #[test]
     fn streaks_forgive_a_day_that_has_just_begun() {
-        let rows = vec![row(1, VIDEO, "a", 90.0), row(3, SHORT, "a", 90.0), row(4, VIDEO, "a", 90.0)];
+        let rows = vec![
+            row(1, VIDEO, "a", 90.0),
+            row(3, SHORT, "a", 90.0),
+            row(4, VIDEO, "a", 90.0),
+        ];
         assert_eq!(streak(&rows, 4), 2);
         assert_eq!(streak(&rows, 5), 2);
         assert_eq!(streak(&rows, 6), 0);

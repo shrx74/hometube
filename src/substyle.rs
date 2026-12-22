@@ -96,7 +96,10 @@ impl SubStyle {
             ("sub-color", hex(self.text_rgb(), self.text_opacity.max(10))),
             (
                 "sub-pos",
-                POSITIONS.get(self.position).map_or(100, |p| p.1).to_string(),
+                POSITIONS
+                    .get(self.position)
+                    .map_or(100, |p| p.1)
+                    .to_string(),
             ),
             ("sub-blur", "0".into()),
         ];
@@ -136,7 +139,11 @@ mod tests {
     use super::*;
 
     fn get<'a>(p: &'a [(&str, String)], k: &str) -> &'a str {
-        p.iter().rev().find(|(n, _)| *n == k).map(|(_, v)| v.as_str()).unwrap()
+        p.iter()
+            .rev()
+            .find(|(n, _)| *n == k)
+            .map(|(_, v)| v.as_str())
+            .unwrap()
     }
 
     #[test]
@@ -150,7 +157,14 @@ mod tests {
 
     #[test]
     fn no_box_uses_the_chosen_edge_and_odd_values_stay_safe() {
-        let s = SubStyle { edge: 2, color: 1, text_opacity: 50, font: 99, position: 9, ..Default::default() };
+        let s = SubStyle {
+            edge: 2,
+            color: 1,
+            text_opacity: 50,
+            font: 99,
+            position: 9,
+            ..Default::default()
+        };
         let p = s.mpv(500, 0);
         assert_eq!(get(&p, "sub-border-style"), "outline-and-shadow");
         assert_eq!(get(&p, "sub-border-size"), "2.5");
@@ -159,7 +173,11 @@ mod tests {
         assert_eq!(get(&p, "sub-font-size"), "80");
         assert_eq!(get(&p, "sub-pos"), "100");
         // Black text gets a light outline.
-        let dark = SubStyle { color: 7, edge: 2, ..Default::default() };
+        let dark = SubStyle {
+            color: 7,
+            edge: 2,
+            ..Default::default()
+        };
         assert_eq!(get(&dark.mpv(40, 0), "sub-border-color"), "#FFF0F0F0");
     }
 }

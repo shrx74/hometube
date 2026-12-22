@@ -55,9 +55,15 @@ impl Default for Usage {
 /// The colours of videos and of Shorts; told apart by people who see colours differently too.
 pub fn series(pal: &Pal) -> [Color32; 2] {
     if pal.dark {
-        [Color32::from_rgb(0x33, 0x8c, 0xed), Color32::from_rgb(0xe7, 0x66, 0x24)]
+        [
+            Color32::from_rgb(0x33, 0x8c, 0xed),
+            Color32::from_rgb(0xe7, 0x66, 0x24),
+        ]
     } else {
-        [Color32::from_rgb(0x25, 0x7d, 0xe0), Color32::from_rgb(0xf4, 0x72, 0x30)]
+        [
+            Color32::from_rgb(0x25, 0x7d, 0xe0),
+            Color32::from_rgb(0xf4, 0x72, 0x30),
+        ]
     }
 }
 
@@ -97,7 +103,11 @@ fn columns(ui: &mut Ui, cols: &[Column], pal: &Pal, salt: &str) {
     if cols.is_empty() || !ui.is_rect_visible(r) {
         return;
     }
-    let most = cols.iter().map(|c| c.long + c.short).fold(0.0, f64::max).max(60.0);
+    let most = cols
+        .iter()
+        .map(|c| c.long + c.short)
+        .fold(0.0, f64::max)
+        .max(60.0);
     let step = grid(most);
     let top = (most / step).ceil() * step;
     let plot = Rect::from_min_max(r.min + vec2(GUTTER, 8.0), r.max - vec2(0.0, FOOT));
@@ -106,8 +116,18 @@ fn columns(ui: &mut Ui, cols: &[Column], pal: &Pal, salt: &str) {
     while v <= top + 1.0 {
         let y = plot.bottom() - (v / top) as f32 * plot.height();
         p.hline(plot.x_range(), y, Stroke::new(1.0, pal.line));
-        let label = if v == 0.0 { "0".to_string() } else { stats::span(v) };
-        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, label, regular(11.0), pal.sub);
+        let label = if v == 0.0 {
+            "0".to_string()
+        } else {
+            stats::span(v)
+        };
+        p.text(
+            pos2(plot.left() - 8.0, y),
+            Align2::RIGHT_CENTER,
+            label,
+            regular(11.0),
+            pal.sub,
+        );
         v += step;
     }
     let slot = plot.width() / cols.len() as f32;
@@ -131,7 +151,8 @@ fn columns(ui: &mut Ui, cols: &[Column], pal: &Pal, salt: &str) {
                 pal.fill_hover.gamma_multiply(t * 0.7),
             );
         }
-        let tall = |s: f64| ((s / top) as f32 * plot.height() * grow).max(if s > 0.0 { 2.0 } else { 0.0 });
+        let tall =
+            |s: f64| ((s / top) as f32 * plot.height() * grow).max(if s > 0.0 { 2.0 } else { 0.0 });
         let (long, short) = (tall(c.long), tall(c.short));
         let bar = |from: f32, h: f32, end: bool, color: Color32| {
             let rect = Rect::from_min_max(
@@ -140,7 +161,16 @@ fn columns(ui: &mut Ui, cols: &[Column], pal: &Pal, salt: &str) {
             );
             // Round where the bar ends, square where it stands.
             let c = if end { 4.min((h / 2.0) as u8) } else { 0 };
-            p.rect_filled(rect, CornerRadius { nw: c, ne: c, sw: 0, se: 0 }, color);
+            p.rect_filled(
+                rect,
+                CornerRadius {
+                    nw: c,
+                    ne: c,
+                    sw: 0,
+                    se: 0,
+                },
+                color,
+            );
         };
         if long > 0.0 {
             bar(0.0, long, short == 0.0, blue);
@@ -188,7 +218,11 @@ fn tiles(ui: &mut Ui, items: &[(&str, String, String)], pal: &Pal) {
     let gap = 12.0;
     let per = (((w + gap) / (168.0 + gap)) as usize).clamp(1, items.len());
     // No lonely tile in the last line.
-    let per = if items.len() % per == 1 && per > 2 { per - 1 } else { per };
+    let per = if items.len() % per == 1 && per > 2 {
+        per - 1
+    } else {
+        per
+    };
     let lines = items.len().div_ceil(per);
     let th = 100.0;
     let (r, _) = ui.allocate_exact_size(
@@ -199,15 +233,23 @@ fn tiles(ui: &mut Ui, items: &[(&str, String, String)], pal: &Pal) {
         // The last line has fewer, so they are wider there.
         let here = per.min(items.len() - i / per * per);
         let tw = (w - gap * (here - 1) as f32) / here as f32;
-        let at = r.min
-            + vec2((i % per) as f32 * (tw + gap), (i / per) as f32 * (th + gap));
+        let at = r.min + vec2((i % per) as f32 * (tw + gap), (i / per) as f32 * (th + gap));
         let t = Rect::from_min_size(at, vec2(tw, th));
-        let edge = if pal.dark { Stroke::NONE } else { Stroke::new(1.0, pal.line) };
+        let edge = if pal.dark {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, pal.line)
+        };
         ui.painter()
             .rect(t, round(14.0), pal.card, edge, egui::StrokeKind::Inside);
         let inner = tw - 32.0;
         let line = |y: f32, s: &str, font: egui::FontId, color: Color32, h: f32| {
-            text(ui.painter(), t.min + vec2(16.0, y), s, spec(font, color, inner, 1, h));
+            text(
+                ui.painter(),
+                t.min + vec2(16.0, y),
+                s,
+                spec(font, color, inner, 1, h),
+            );
         };
         line(12.0, name, regular(12.5), pal.sub, 18.0);
         line(32.0, value, bold(24.0), pal.text, 32.0);
@@ -262,7 +304,11 @@ impl App {
                 stats::VIDEO
             };
             if on || limits {
-                let (id, name) = if named { (&*v.author_id, &*v.author) } else { ("", "") };
+                let (id, name) = if named {
+                    (&*v.author_id, &*v.author)
+                } else {
+                    ("", "")
+                };
                 u.tally.add(day, kind, id, name, dt);
             }
             if on {
@@ -311,7 +357,9 @@ impl App {
         if let Some((p, before)) = self.usage.scroll.replace((page, at)) {
             if p == page {
                 let far = (at - before).abs() as f64;
-                self.usage.tally.add(stats::today(), stats::SCROLL, "", "", far);
+                self.usage
+                    .tally
+                    .add(stats::today(), stats::SCROLL, "", "", far);
             }
         }
     }
@@ -326,7 +374,11 @@ impl App {
 
     /// Seconds watched today: everything, or Shorts alone.
     fn watched_today(&self, shorts: bool) -> f64 {
-        let kinds: &[&str] = if shorts { &[stats::SHORT] } else { &stats::WATCHING };
+        let kinds: &[&str] = if shorts {
+            &[stats::SHORT]
+        } else {
+            &stats::WATCHING
+        };
         let day = stats::today();
         stats::sum_day(&self.store.data.stats, kinds, day) + self.usage.tally.sum(kinds, day)
     }
@@ -339,9 +391,8 @@ impl App {
         let st = &self.store.data.settings;
         let (all, shorts, every) = (st.limit_day, st.limit_shorts, st.break_every.max(1));
         let (break_on, pause) = (st.break_on, st.break_pause);
-        let over = |limit: u32, more: f64, used: f64| {
-            limit > 0 && used >= limit as f64 * 60.0 + more
-        };
+        let over =
+            |limit: u32, more: f64, used: f64| limit > 0 && used >= limit as f64 * 60.0 + more;
         let (dialog, summary) = if over(all, more[0], self.watched_today(false)) {
             (Dialog::Limit(false), "That's your limit for today")
         } else if short && over(shorts, more[1], self.watched_today(true)) {
@@ -366,7 +417,12 @@ impl App {
     /// A quarter of an hour on top of what was watched so far today.
     pub fn allow_more(&mut self, shorts: bool) {
         let st = &self.store.data.settings;
-        let limit = if shorts { st.limit_shorts } else { st.limit_day } as f64 * 60.0;
+        let limit = if shorts {
+            st.limit_shorts
+        } else {
+            st.limit_day
+        } as f64
+            * 60.0;
         let used = self.watched_today(shorts);
         self.usage.more.0 = stats::today();
         self.usage.more.1[usize::from(shorts)] = (used - limit).max(0.0) + MORE;
@@ -387,7 +443,12 @@ impl App {
             const DAY: [u32; 11] = [0, 15, 30, 45, 60, 90, 120, 180, 240, 300, 360];
             const SHORTS: [u32; 9] = [0, 5, 10, 15, 20, 30, 45, 60, 90];
             const BREAK: [u32; 9] = [5, 10, 15, 20, 30, 45, 60, 90, 120];
-            let pick = |ui: &mut Ui, id: &str, label: &str, about: &str, steps: &[u32], value: &mut u32| {
+            let pick = |ui: &mut Ui,
+                        id: &str,
+                        label: &str,
+                        about: &str,
+                        steps: &[u32],
+                        value: &mut u32| {
                 let at = steps.iter().rposition(|m| m <= value).unwrap_or(0);
                 let mut x = at as f32;
                 let shown = match *value {
@@ -399,14 +460,47 @@ impl App {
                     *value = steps[(x.round() as usize).min(steps.len() - 1)];
                 }
             };
-            pick(ui, "limit-day", "Watching per day", "The video pauses and you're asked", &DAY, &mut s.limit_day);
+            pick(
+                ui,
+                "limit-day",
+                "Watching per day",
+                "The video pauses and you're asked",
+                &DAY,
+                &mut s.limit_day,
+            );
             if !s.no_shorts {
-                pick(ui, "limit-shorts", "Shorts per day", "", &SHORTS, &mut s.limit_shorts);
+                pick(
+                    ui,
+                    "limit-shorts",
+                    "Shorts per day",
+                    "",
+                    &SHORTS,
+                    &mut s.limit_shorts,
+                );
             }
-            toggle_row(ui, "Break reminder", "After watching for a while without a rest", &mut s.break_on, &pal);
+            toggle_row(
+                ui,
+                "Break reminder",
+                "After watching for a while without a rest",
+                &mut s.break_on,
+                &pal,
+            );
             if s.break_on {
-                pick(ui, "break-every", "Remind me every", "", &BREAK, &mut s.break_every);
-                toggle_row(ui, "Pause the video for a break", "", &mut s.break_pause, &pal);
+                pick(
+                    ui,
+                    "break-every",
+                    "Remind me every",
+                    "",
+                    &BREAK,
+                    &mut s.break_every,
+                );
+                toggle_row(
+                    ui,
+                    "Pause the video for a break",
+                    "",
+                    &mut s.break_pause,
+                    &pal,
+                );
             }
         });
         ui.add_space(16.0);
@@ -466,8 +560,17 @@ impl App {
             app.page_title(ui, Some(ICON_BAR_CHART), "Stats");
             // What is on screen should be what was watched, up to now.
             app.keep_usage();
-            let names: Vec<String> = ["Today", "7 days", "30 days", "All time"].map(String::from).into();
-            let (pressed, h) = chips(ui, ui.cursor().min, ui.available_width(), &names, app.usage.range, &pal);
+            let names: Vec<String> = ["Today", "7 days", "30 days", "All time"]
+                .map(String::from)
+                .into();
+            let (pressed, h) = chips(
+                ui,
+                ui.cursor().min,
+                ui.available_width(),
+                &names,
+                app.usage.range,
+                &pal,
+            );
             ui.add_space(h + 16.0);
             if let Some(i) = pressed {
                 app.usage.range = i;
@@ -482,7 +585,7 @@ impl App {
                         &[(None, "Turn on", Tone::Strong)],
                         &pal,
                     )[0]
-                        .clicked()
+                    .clicked()
                     {
                         app.store.data.settings.stats = true;
                         app.store.touch();
@@ -513,7 +616,11 @@ impl App {
         let n = |kind: &str| sum(&[kind]).round() as usize;
         // Days before counting began don't pull the average down.
         let days = (to - from.max(first) + 1).max(1) as f64;
-        let share = if watched > 0.0 { shorts / watched * 100.0 } else { 0.0 };
+        let share = if watched > 0.0 {
+            shorts / watched * 100.0
+        } else {
+            0.0
+        };
         let streak = stats::streak(rows, to);
         tiles(
             ui,
@@ -521,7 +628,11 @@ impl App {
                 (
                     "Watched",
                     stats::span(watched),
-                    if range == 0 { "so far today".into() } else { format!("{} a day", stats::span(watched / days)) },
+                    if range == 0 {
+                        "so far today".into()
+                    } else {
+                        format!("{} a day", stats::span(watched / days))
+                    },
                 ),
                 ("Videos", n(stats::VIDEOS).to_string(), "started".into()),
                 (
@@ -529,16 +640,40 @@ impl App {
                     n(stats::SHORTS).to_string(),
                     format!("{} ({share:.0}%)", stats::span(shorts)),
                 ),
-                ("Scrolled", stats::distance(sum(&[stats::SCROLL])), "through pages".into()),
-                ("Sponsors skipped", stats::span(sum(&[stats::SKIPPED])), "you didn't watch".into()),
-                ("HomeTube open", stats::span(sum(&[stats::OPEN])), "in front of you".into()),
-                ("Days in a row", streak.to_string(), if streak > 1 { "with something watched".into() } else { "and counting".into() }),
+                (
+                    "Scrolled",
+                    stats::distance(sum(&[stats::SCROLL])),
+                    "through pages".into(),
+                ),
+                (
+                    "Sponsors skipped",
+                    stats::span(sum(&[stats::SKIPPED])),
+                    "you didn't watch".into(),
+                ),
+                (
+                    "HomeTube open",
+                    stats::span(sum(&[stats::OPEN])),
+                    "in front of you".into(),
+                ),
+                (
+                    "Days in a row",
+                    streak.to_string(),
+                    if streak > 1 {
+                        "with something watched".into()
+                    } else {
+                        "and counting".into()
+                    },
+                ),
             ],
             &pal,
         );
         ui.add_space(16.0);
         if watched <= 0.0 {
-            crate::app::note(ui, "Nothing watched in this time yet. Come back after a video or two.", &pal);
+            crate::app::note(
+                ui,
+                "Nothing watched in this time yet. Come back after a video or two.",
+                &pal,
+            );
         } else {
             let hours: Vec<Column> = stats::hours(rows, from, to)
                 .iter()
@@ -631,58 +766,81 @@ impl App {
         let pal = self.pal;
         let most = all[0].2.max(1.0);
         let [blue, orange] = series(&pal);
-        panel_card(ui, &pal, "Channels you watch most", "stats-channels", |ui| {
-            if all.iter().any(|c| c.3 > 0.0) {
-                legend(ui, &pal);
-            }
-            let grow = motion::appear(ui.ctx(), ui.scope_id().with(("grow", range)), 0.45);
-            for (id, name, secs, short) in all.iter().take(10) {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-                let resp = hit(ui, r, ("top", id));
-                let t = motion::hover(ui, resp.id, resp.hovered());
-                ui.painter().rect_filled(
-                    r.expand2(vec2(12.0, 0.0)),
-                    round(10.0),
-                    pal.fill_hover.gamma_multiply(t * 0.6),
-                );
-                let at = Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(36.0, 36.0));
-                let url = face_key(&self.store.known_avatar(id), id);
-                face(ui, &mut cx!(self), at, &url, name);
-                let x = r.left() + 50.0;
-                let time = galley(
-                    ui.painter(),
-                    &stats::span(*secs),
-                    &spec(medium(13.0), pal.text, 110.0, 1, 18.0),
-                );
-                let w = r.right() - x;
-                ui.painter()
-                    .galley(pos2(r.right() - time.size().x, r.top() + 8.0), time.clone(), pal.text);
-                text(
-                    ui.painter(),
-                    pos2(x, r.top() + 7.0),
-                    if name.is_empty() { "A channel" } else { name },
-                    spec(medium(14.0), pal.text, w - time.size().x - 16.0, 1, 20.0),
-                );
-                let bar = |from: f32, len: f32, end: bool, color: Color32| {
-                    let c = if end { 4 } else { 0 };
+        panel_card(
+            ui,
+            &pal,
+            "Channels you watch most",
+            "stats-channels",
+            |ui| {
+                if all.iter().any(|c| c.3 > 0.0) {
+                    legend(ui, &pal);
+                }
+                let grow = motion::appear(ui.ctx(), ui.scope_id().with(("grow", range)), 0.45);
+                for (id, name, secs, short) in all.iter().take(10) {
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+                    let resp = hit(ui, r, ("top", id));
+                    let t = motion::hover(ui, resp.id, resp.hovered());
                     ui.painter().rect_filled(
-                        Rect::from_min_size(pos2(x + from, r.top() + 32.0), vec2(len.max(2.0), 8.0)),
-                        CornerRadius { nw: 0, sw: 0, ne: c, se: c },
-                        color,
+                        r.expand2(vec2(12.0, 0.0)),
+                        round(10.0),
+                        pal.fill_hover.gamma_multiply(t * 0.6),
                     );
-                };
-                let long = secs - short;
-                let wide = |s: f64| (s / most) as f32 * w * grow;
-                if long > 0.0 {
-                    bar(0.0, wide(long), *short <= 0.0, blue);
+                    let at = Rect::from_center_size(
+                        pos2(r.left() + 18.0, r.center().y),
+                        vec2(36.0, 36.0),
+                    );
+                    let url = face_key(&self.store.known_avatar(id), id);
+                    face(ui, &mut cx!(self), at, &url, name);
+                    let x = r.left() + 50.0;
+                    let time = galley(
+                        ui.painter(),
+                        &stats::span(*secs),
+                        &spec(medium(13.0), pal.text, 110.0, 1, 18.0),
+                    );
+                    let w = r.right() - x;
+                    ui.painter().galley(
+                        pos2(r.right() - time.size().x, r.top() + 8.0),
+                        time.clone(),
+                        pal.text,
+                    );
+                    text(
+                        ui.painter(),
+                        pos2(x, r.top() + 7.0),
+                        if name.is_empty() { "A channel" } else { name },
+                        spec(medium(14.0), pal.text, w - time.size().x - 16.0, 1, 20.0),
+                    );
+                    let bar = |from: f32, len: f32, end: bool, color: Color32| {
+                        let c = if end { 4 } else { 0 };
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                pos2(x + from, r.top() + 32.0),
+                                vec2(len.max(2.0), 8.0),
+                            ),
+                            CornerRadius {
+                                nw: 0,
+                                sw: 0,
+                                ne: c,
+                                se: c,
+                            },
+                            color,
+                        );
+                    };
+                    let long = secs - short;
+                    let wide = |s: f64| (s / most) as f32 * w * grow;
+                    if long > 0.0 {
+                        bar(0.0, wide(long), *short <= 0.0, blue);
+                    }
+                    if *short > 0.0 {
+                        let gap = if long > 0.0 { 2.0 } else { 0.0 };
+                        bar(wide(long) + gap, wide(*short) - gap, true, orange);
+                    }
+                    link(&resp, &pal, &mut self.acts, name, || {
+                        Act::Go(Route::Channel(id.clone()))
+                    });
                 }
-                if *short > 0.0 {
-                    let gap = if long > 0.0 { 2.0 } else { 0.0 };
-                    bar(wide(long) + gap, wide(*short) - gap, true, orange);
-                }
-                link(&resp, &pal, &mut self.acts, name, || Act::Go(Route::Channel(id.clone())));
-            }
-        });
+            },
+        );
     }
 }
 

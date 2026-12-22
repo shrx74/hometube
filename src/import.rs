@@ -41,9 +41,9 @@ pub fn parse_takeout_csv(content: &str) -> Result<Vec<Sub>, String> {
     };
     let header = split_csv_row(first);
     let lower: Vec<String> = header.iter().map(|s| s.trim().to_lowercase()).collect();
-    let has_header = lower
-        .iter()
-        .any(|h| h.contains("channel id") || h.contains("channel title") || h.contains("channel url"));
+    let has_header = lower.iter().any(|h| {
+        h.contains("channel id") || h.contains("channel title") || h.contains("channel url")
+    });
     let id_col = lower
         .iter()
         .position(|h| h == "channel id" || h == "id")
@@ -338,9 +338,7 @@ pub fn sanitize_backup(
     incoming: &mut crate::store::Data,
     current: &crate::store::Settings,
 ) -> Vec<&'static str> {
-    incoming
-        .history
-        .retain(|h| crate::util::is_id(&h.video.id));
+    incoming.history.retain(|h| crate::util::is_id(&h.video.id));
     incoming.liked.retain(|v| crate::util::is_id(&v.id));
     incoming.later.retain(|v| crate::util::is_id(&v.id));
     for list in &mut incoming.lists {
@@ -468,7 +466,9 @@ pub fn pick_restore_backup() -> Result<ImportOutcome, String> {
         return Err(dialog_closed(asked));
     };
     let content = read_text(&path)?;
-    Ok(ImportOutcome::Backup(Box::new(parse_backup_json(&content)?)))
+    Ok(ImportOutcome::Backup(Box::new(parse_backup_json(
+        &content,
+    )?)))
 }
 
 pub fn pick_save_text(
@@ -488,7 +488,8 @@ pub fn pick_save_text(
     else {
         return Err(dialog_closed(asked));
     };
-    crate::util::write_private_file(&path, content).map_err(|e| format!("Couldn't save file: {e}"))?;
+    crate::util::write_private_file(&path, content)
+        .map_err(|e| format!("Couldn't save file: {e}"))?;
     Ok(ImportOutcome::Saved(done_msg.into()))
 }
 

@@ -190,11 +190,7 @@ impl HoverPreview {
     pub fn active_frame(&self, id: &str) -> Option<(&egui::TextureHandle, f64, f64)> {
         if self.started && self.active_id.as_deref() == Some(id) {
             self.tex.as_ref().map(|t| {
-                let s = self
-                    .engine
-                    .as_ref()
-                    .map(|e| e.status())
-                    .unwrap_or_default();
+                let s = self.engine.as_ref().map(|e| e.status()).unwrap_or_default();
                 (t, s.pos, s.dur)
             })
         } else {
@@ -226,7 +222,8 @@ fn pick_stream_from(
         .iter()
         .copied()
         .filter(|(url, _, _)| {
-            is_http_url(url) && (!through_server || base.is_empty() || matches_server_base(url, base))
+            is_http_url(url)
+                && (!through_server || base.is_empty() || matches_server_base(url, base))
         })
         .collect();
 

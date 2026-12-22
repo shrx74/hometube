@@ -66,7 +66,10 @@ pub struct Keeper {
 
 /// Descriptions are long and come again with the video.
 fn slim(v: &Video) -> Video {
-    Video { desc: String::new(), ..v.clone() }
+    Video {
+        desc: String::new(),
+        ..v.clone()
+    }
 }
 
 impl App {
@@ -79,7 +82,11 @@ impl App {
                 (&t.now, &t.watch, &t.engine)
             };
             let page = now.route.clone().unwrap_or(Route::Home);
-            let mut out = KeptTab { name: self.tab_name(i), pinned: t.pinned, ..Default::default() };
+            let mut out = KeptTab {
+                name: self.tab_name(i),
+                pinned: t.pinned,
+                ..Default::default()
+            };
             if let Route::Watch(id) = &page {
                 if let Some(w) = watch.as_ref().filter(|w| w.video.id == *id) {
                     out.video = Some(slim(&w.video));
@@ -96,7 +103,10 @@ impl App {
             out.page = Some(page);
             out
         });
-        Kept { tabs: tabs.collect(), here: self.here }
+        Kept {
+            tabs: tabs.collect(),
+            here: self.here,
+        }
     }
 
     /// Writes the tabs down when they changed; `now` also when it was only a moment ago.
@@ -110,7 +120,11 @@ impl App {
             }
         }
         self.keeper.looked = Some(Instant::now());
-        let kept = if self.store.data.settings.keep_tabs { self.tabs_now() } else { Kept::default() };
+        let kept = if self.store.data.settings.keep_tabs {
+            self.tabs_now()
+        } else {
+            Kept::default()
+        };
         let old = &self.keeper.saved;
         let due = self.keeper.wrote.is_none_or(|t| t.elapsed() > PLACE_EVERY);
         if kept == *old || (!now && !due && kept.same_tabs(old)) {
@@ -157,8 +171,18 @@ impl App {
                 quiet: i == kept.here,
             });
             let id = self.new_tab_id();
-            let now = Entry { route: Some(page), ..Default::default() };
-            self.tabs.push(Tab::from_last_time(id, k.pinned, k.name.clone(), query, now, waiting));
+            let now = Entry {
+                route: Some(page),
+                ..Default::default()
+            };
+            self.tabs.push(Tab::from_last_time(
+                id,
+                k.pinned,
+                k.name.clone(),
+                query,
+                now,
+                waiting,
+            ));
         }
         self.keeper.saved = kept;
         self.keeper.wrote = Some(Instant::now());
@@ -242,7 +266,12 @@ mod tests {
     use super::*;
 
     fn tab(page: Route, pinned: bool, at: Option<f64>) -> KeptTab {
-        KeptTab { page: Some(page), pinned, at, ..Default::default() }
+        KeptTab {
+            page: Some(page),
+            pinned,
+            at,
+            ..Default::default()
+        }
     }
 
     #[test]

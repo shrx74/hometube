@@ -74,7 +74,13 @@ pub fn seal(key: &[u8; 32], what: &[u8], plain: &[u8]) -> Vec<u8> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let nonce: XNonce = Generate::generate();
     let body = cipher
-        .encrypt(&nonce, Payload { msg: plain, aad: what })
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: plain,
+                aad: what,
+            },
+        )
         .expect("encrypting in memory");
     let mut out = Vec::with_capacity(MAGIC.len() + NONCE + body.len());
     out.extend_from_slice(MAGIC);
@@ -89,7 +95,13 @@ pub fn unseal(key: &[u8; 32], what: &[u8], sealed: &[u8]) -> Option<Zeroizing<Ve
     let (nonce, body) = rest.split_at_checked(NONCE)?;
     let nonce = XNonce::try_from(nonce).ok()?;
     XChaCha20Poly1305::new(key.into())
-        .decrypt(&nonce, Payload { msg: body, aad: what })
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: body,
+                aad: what,
+            },
+        )
         .ok()
         .map(Zeroizing::new)
 }
@@ -264,7 +276,8 @@ mod tests {
     use super::*;
 
     fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("hometube-vault-{tag}-{}", crate::util::now_ms()));
+        let d =
+            std::env::temp_dir().join(format!("hometube-vault-{tag}-{}", crate::util::now_ms()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -274,11 +287,18 @@ mod tests {
     fn only_the_right_password_opens_it() {
         let d = dir("open");
         assert!(!is_locked(&d));
-        let look = Look { theme: "nord".into(), accent: 2, zoom: 1.25 };
+        let look = Look {
+            theme: "nord".into(),
+            accent: 2,
+            zoom: 1.25,
+        };
         let key = create(&d, "correct horse", &look).unwrap();
         assert!(is_locked(&d));
         assert_eq!(super::look(&d), look);
-        assert_eq!(unlock(&d, "correct horse").unwrap().as_slice(), key.as_slice());
+        assert_eq!(
+            unlock(&d, "correct horse").unwrap().as_slice(),
+            key.as_slice()
+        );
         assert_eq!(unlock(&d, "Correct horse").unwrap_err(), Refused::Wrong);
         assert_eq!(unlock(&d, "").unwrap_err(), Refused::Wrong);
         assert!(create(&d, "another one", &look).is_err());
@@ -289,7 +309,10 @@ mod tests {
     fn a_new_password_ends_the_old_one_everywhere() {
         let d = dir("change");
         let key = create(&d, "first one", &Look::default()).unwrap();
-        assert_eq!(change(&d, "wrong", "second one").unwrap_err(), Refused::Wrong);
+        assert_eq!(
+            change(&d, "wrong", "second one").unwrap_err(),
+            Refused::Wrong
+        );
         change(&d, "first one", "second one").unwrap();
         assert_eq!(unlock(&d, "second one").unwrap().as_slice(), key.as_slice());
         assert_eq!(unlock(&d, "first one").unwrap_err(), Refused::Wrong);

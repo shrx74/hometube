@@ -161,8 +161,8 @@ pub fn format_title_case(s: &str) -> String {
             && letters.len() <= 4
             && (letters.len() >= 2 || has_digit)
             && letters.iter().all(|c| c.is_uppercase());
-        let has_mixed_case = w.chars().any(|c| c.is_lowercase())
-            && w.chars().skip(1).any(|c| c.is_uppercase());
+        let has_mixed_case =
+            w.chars().any(|c| c.is_lowercase()) && w.chars().skip(1).any(|c| c.is_uppercase());
         if is_short_acronym || has_mixed_case {
             out.push(w.to_string());
             continue;
@@ -204,9 +204,7 @@ pub fn fetch_branding(api: &Api, server: &str, video_id: &str) -> Result<Option<
 pub fn test_connection(api: &Api, server: &str) -> Result<String, String> {
     match fetch_branding(api, server, "dQw4w9WgXcQ")? {
         Some(b) => {
-            let t = b
-                .display_title(false)
-                .unwrap_or_else(|| "Connected".into());
+            let t = b.display_title(false).unwrap_or_else(|| "Connected".into());
             Ok(format!("DeArrow is working (sample: \"{t}\")"))
         }
         None => Ok("Connected to DeArrow server (no entry returned for sample)".into()),

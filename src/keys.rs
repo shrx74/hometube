@@ -59,32 +59,116 @@ const fn def(
     group: &'static str,
     usual: &'static [&'static str],
 ) -> Def {
-    Def { does, id, label, group, usual }
+    Def {
+        does,
+        id,
+        label,
+        group,
+        usual,
+    }
 }
 
-pub const GROUPS: [&str; 5] = ["Playback", "Sound & subtitles", "View", "Getting around", "Tabs"];
+pub const GROUPS: [&str; 5] = [
+    "Playback",
+    "Sound & subtitles",
+    "View",
+    "Getting around",
+    "Tabs",
+];
 
 pub const ALL: [Def; 36] = [
-    def(Do::Pause, "pause", "Play / pause", GROUPS[0], &["Space", "K"]),
-    def(Do::BackSmall, "back-small", "Small jump back", GROUPS[0], &["Left"]),
-    def(Do::ForwardSmall, "forward-small", "Small jump forward", GROUPS[0], &["Right"]),
+    def(
+        Do::Pause,
+        "pause",
+        "Play / pause",
+        GROUPS[0],
+        &["Space", "K"],
+    ),
+    def(
+        Do::BackSmall,
+        "back-small",
+        "Small jump back",
+        GROUPS[0],
+        &["Left"],
+    ),
+    def(
+        Do::ForwardSmall,
+        "forward-small",
+        "Small jump forward",
+        GROUPS[0],
+        &["Right"],
+    ),
     def(Do::BackBig, "back-big", "Big jump back", GROUPS[0], &["J"]),
-    def(Do::ForwardBig, "forward-big", "Big jump forward", GROUPS[0], &["L"]),
-    def(Do::Start, "start", "Jump to the start", GROUPS[0], &["Home"]),
+    def(
+        Do::ForwardBig,
+        "forward-big",
+        "Big jump forward",
+        GROUPS[0],
+        &["L"],
+    ),
+    def(
+        Do::Start,
+        "start",
+        "Jump to the start",
+        GROUPS[0],
+        &["Home"],
+    ),
     def(Do::Live, "live", "Jump to live", GROUPS[0], &["End"]),
-    def(Do::FrameBack, "frame-back", "One picture back (paused)", GROUPS[0], &["Comma"]),
-    def(Do::FrameForward, "frame-forward", "One picture forward (paused)", GROUPS[0], &["Period"]),
+    def(
+        Do::FrameBack,
+        "frame-back",
+        "One picture back (paused)",
+        GROUPS[0],
+        &["Comma"],
+    ),
+    def(
+        Do::FrameForward,
+        "frame-forward",
+        "One picture forward (paused)",
+        GROUPS[0],
+        &["Period"],
+    ),
     def(Do::Faster, "faster", "Faster", GROUPS[0], &["Shift+Period"]),
     def(Do::Slower, "slower", "Slower", GROUPS[0], &["Shift+Comma"]),
-    def(Do::FineFaster, "fine-faster", "A little faster", GROUPS[0], &["CloseBracket"]),
-    def(Do::FineSlower, "fine-slower", "A little slower", GROUPS[0], &["OpenBracket"]),
+    def(
+        Do::FineFaster,
+        "fine-faster",
+        "A little faster",
+        GROUPS[0],
+        &["CloseBracket"],
+    ),
+    def(
+        Do::FineSlower,
+        "fine-slower",
+        "A little slower",
+        GROUPS[0],
+        &["OpenBracket"],
+    ),
     def(Do::Next, "next", "Next video", GROUPS[0], &["Shift+N"]),
-    def(Do::Previous, "previous", "Previous video", GROUPS[0], &["Shift+P"]),
+    def(
+        Do::Previous,
+        "previous",
+        "Previous video",
+        GROUPS[0],
+        &["Shift+P"],
+    ),
     def(Do::Louder, "louder", "Volume up", GROUPS[1], &["Up"]),
     def(Do::Quieter, "quieter", "Volume down", GROUPS[1], &["Down"]),
     def(Do::Mute, "mute", "Mute", GROUPS[1], &["M"]),
-    def(Do::Subtitles, "subtitles", "Subtitles on / off", GROUPS[1], &["C"]),
-    def(Do::Transcript, "transcript", "Transcript", GROUPS[1], &["R"]),
+    def(
+        Do::Subtitles,
+        "subtitles",
+        "Subtitles on / off",
+        GROUPS[1],
+        &["C"],
+    ),
+    def(
+        Do::Transcript,
+        "transcript",
+        "Transcript",
+        GROUPS[1],
+        &["R"],
+    ),
     def(Do::Full, "full", "Full screen", GROUPS[2], &["F"]),
     def(Do::Theater, "theater", "Theater mode", GROUPS[2], &["T"]),
     def(Do::Mini, "mini", "Small player", GROUPS[2], &["I"]),
@@ -93,14 +177,44 @@ pub const ALL: [Def; 36] = [
     def(Do::Search, "search", "Search", GROUPS[3], &["Slash"]),
     def(Do::Back, "back", "Back", GROUPS[3], &["Alt+Left"]),
     def(Do::Forward, "forward", "Forward", GROUPS[3], &["Alt+Right"]),
-    def(Do::Refresh, "refresh", "Refresh the page", GROUPS[3], &["Ctrl+R", "F5"]),
+    def(
+        Do::Refresh,
+        "refresh",
+        "Refresh the page",
+        GROUPS[3],
+        &["Ctrl+R", "F5"],
+    ),
     def(Do::Stats, "stats", "Stats", GROUPS[3], &[]),
     def(Do::Lock, "lock", "Lock HomeTube", GROUPS[3], &["Ctrl+L"]),
     def(Do::NewTab, "new-tab", "New tab", GROUPS[4], &["Ctrl+T"]),
-    def(Do::CloseTab, "close-tab", "Close the tab", GROUPS[4], &["Ctrl+W"]),
-    def(Do::ReopenTab, "reopen-tab", "Reopen the last closed tab", GROUPS[4], &["Ctrl+Shift+T"]),
-    def(Do::NextTab, "next-tab", "Next tab", GROUPS[4], &["Ctrl+Tab", "Ctrl+PageDown"]),
-    def(Do::PreviousTab, "previous-tab", "Previous tab", GROUPS[4], &["Ctrl+Shift+Tab", "Ctrl+PageUp"]),
+    def(
+        Do::CloseTab,
+        "close-tab",
+        "Close the tab",
+        GROUPS[4],
+        &["Ctrl+W"],
+    ),
+    def(
+        Do::ReopenTab,
+        "reopen-tab",
+        "Reopen the last closed tab",
+        GROUPS[4],
+        &["Ctrl+Shift+T"],
+    ),
+    def(
+        Do::NextTab,
+        "next-tab",
+        "Next tab",
+        GROUPS[4],
+        &["Ctrl+Tab", "Ctrl+PageDown"],
+    ),
+    def(
+        Do::PreviousTab,
+        "previous-tab",
+        "Previous tab",
+        GROUPS[4],
+        &["Ctrl+Shift+Tab", "Ctrl+PageUp"],
+    ),
 ];
 
 pub type Own = BTreeMap<String, Vec<String>>;
@@ -181,8 +295,12 @@ pub fn meaning(own: &Own, key: Key, m: Modifiers) -> Option<Do> {
 
 /// Works while typing too: a combination nobody types into a text field.
 pub fn while_typing(key: Key, m: Modifiers) -> bool {
-    m.ctrl || m.command || m.alt || key.name().len() > 1 && key.name().starts_with('F')
-        && key.name()[1..].chars().all(|c| c.is_ascii_digit())
+    m.ctrl
+        || m.command
+        || m.alt
+        || key.name().len() > 1
+            && key.name().starts_with('F')
+            && key.name()[1..].chars().all(|c| c.is_ascii_digit())
 }
 
 /// Keys that always do the same thing, so they can't be given another meaning.
@@ -195,8 +313,23 @@ pub fn fixed(key: Key, m: Modifiers) -> bool {
     }
     matches!(
         key,
-        Escape | Tab | Enter | Backspace | Delete | PageUp | PageDown
-            | Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9
+        Escape
+            | Tab
+            | Enter
+            | Backspace
+            | Delete
+            | PageUp
+            | PageDown
+            | Num0
+            | Num1
+            | Num2
+            | Num3
+            | Num4
+            | Num5
+            | Num6
+            | Num7
+            | Num8
+            | Num9
     )
 }
 
@@ -293,7 +426,10 @@ mod tests {
     #[test]
     fn a_key_moves_from_one_thing_to_another() {
         let mut own = Own::new();
-        assert_eq!(assign(&mut own, "mute", Some("M"), "F"), Some("Full screen"));
+        assert_eq!(
+            assign(&mut own, "mute", Some("M"), "F"),
+            Some("Full screen")
+        );
         assert_eq!(meaning(&own, Key::F, NONE), Some(Do::Mute));
         assert_eq!(meaning(&own, Key::M, NONE), None);
         assert!(of(&own, ALL.iter().find(|d| d.id == "full").unwrap()).is_empty());
@@ -301,7 +437,10 @@ mod tests {
         assert_eq!(assign(&mut own, "mute", None, "M"), None);
         assert_eq!(meaning(&own, Key::M, NONE), Some(Do::Mute));
         take_away(&mut own, "mute", "F");
-        assert!(!own.contains_key("mute"), "back to usual is not kept as a change");
+        assert!(
+            !own.contains_key("mute"),
+            "back to usual is not kept as a change"
+        );
         assign(&mut own, "full", None, "F");
         assert!(own.is_empty());
     }

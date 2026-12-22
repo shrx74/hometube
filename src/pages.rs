@@ -236,11 +236,7 @@ fn home_page(
         }
     }
     let (lists, error) = Api::many_cancellable(jobs, cancel);
-    let blocked_ch: HashSet<String> = data
-        .blocked_channels
-        .iter()
-        .map(|c| c.id.clone())
-        .collect();
+    let blocked_ch: HashSet<String> = data.blocked_channels.iter().map(|c| c.id.clone()).collect();
     let blocked_kw: Vec<String> = data
         .blocked_keywords
         .iter()
@@ -367,7 +363,11 @@ impl App {
         let fresh = self.sub_feed_for == subs_mark(&subs)
             && self.sub_feed_profile == prof
             && !matches!(self.sub_feed, Load::Idle);
-        if fresh || subs.is_empty() || matches!(self.sub_feed, Load::Busy(_)) || self.rss_refresh.is_some() {
+        if fresh
+            || subs.is_empty()
+            || matches!(self.sub_feed, Load::Busy(_))
+            || self.rss_refresh.is_some()
+        {
             return;
         }
         self.refresh_sub_feed(ctx);
@@ -1110,8 +1110,8 @@ impl App {
             )
             .y;
             let btn_y = r.top() + 84.0 + dh + if dh > 0.0 { 12.0 } else { 0.0 };
-            let bx = tx
-                + subscribe_button(
+            let bx =
+                tx + subscribe_button(
                     ui,
                     &mut cx!(app),
                     pos2(tx, btn_y),
@@ -1120,8 +1120,7 @@ impl App {
                         name: ch.name.clone(),
                         avatar: ch.avatar.clone(),
                     },
-                )
-                + 8.0;
+                ) + 8.0;
             // Assign subscribed channel to profiles.
             if app.store.is_sub(&ch.id) && !app.store.data.profiles.is_empty() {
                 let pr = pill(
@@ -1594,7 +1593,13 @@ impl App {
                 return;
             }
             // Search and sort controls inside playlists.
-            let sort_labels = ["Custom order", "Date added", "Duration", "Publish date", "Title"];
+            let sort_labels = [
+                "Custom order",
+                "Date added",
+                "Duration",
+                "Publish date",
+                "Title",
+            ];
             let (sr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
             let sw = (sr.width() - 180.0).clamp(160.0, 280.0);
             {
@@ -1603,7 +1608,13 @@ impl App {
                         .max_rect(Rect::from_min_size(sr.min, vec2(sw, 44.0)))
                         .id_salt("pl-search"),
                 );
-                text_field(&mut sc, &mut app.playlist_search, "Search playlist", sw, &pal);
+                text_field(
+                    &mut sc,
+                    &mut app.playlist_search,
+                    "Search playlist",
+                    sw,
+                    &pal,
+                );
             }
             let sort_btn = pill(
                 ui,
@@ -1615,7 +1626,12 @@ impl App {
             );
             dropdown(&sort_btn, 180.0, &pal, |ui| {
                 for (si, lbl) in sort_labels.iter().enumerate() {
-                    if menu_item(ui, (si == app.playlist_sort).then_some(ICON_CHECK), lbl, &pal) {
+                    if menu_item(
+                        ui,
+                        (si == app.playlist_sort).then_some(ICON_CHECK),
+                        lbl,
+                        &pal,
+                    ) {
                         app.playlist_sort = si;
                     }
                 }
@@ -1673,7 +1689,8 @@ impl App {
                 // that found one of them shows them.
                 let many = notes.len() > 1;
                 let fold = egui::Id::unique(("notes-open", &v.id));
-                let found = !q.is_empty() && notes.iter().any(|n| n.text.to_lowercase().contains(&q));
+                let found =
+                    !q.is_empty() && notes.iter().any(|n| n.text.to_lowercase().contains(&q));
                 let open = many && (found || ui.ctx().data(|d| d.get_temp(fold)).unwrap_or(false));
                 let notes_h = match notes.len() {
                     0 => 0.0,
@@ -1681,7 +1698,11 @@ impl App {
                     _ if open => crate::notes::height(ui, &notes, notes_w, 3, &pal) + 12.0,
                     _ => 0.0,
                 };
-                let extra = if many { notes_h } else { (notes_h - 30.0).max(0.0) };
+                let extra = if many {
+                    notes_h
+                } else {
+                    (notes_h - 30.0).max(0.0)
+                };
                 let extra = if notes.is_empty() {
                     0.0
                 } else {
@@ -1764,16 +1785,27 @@ impl App {
                     let mut at = pos2(x - 4.0, r.top() + 72.0);
                     if many {
                         let line = pos2(x, r.top() + 98.0 - crate::notes::FOLD);
-                        if crate::notes::fold_line(ui, &v.id, &notes, line, notes_w - 12.0, open, &pal) {
+                        if crate::notes::fold_line(
+                            ui,
+                            &v.id,
+                            &notes,
+                            line,
+                            notes_w - 12.0,
+                            open,
+                            &pal,
+                        ) {
                             ui.ctx().data_mut(|d| d.insert_temp(fold, !open));
                         }
                         at.y = r.top() + 104.0;
                     }
-                    let mut c = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("list-notes", i)));
+                    let mut c =
+                        ui.new_child(UiBuilder::new().max_rect(r).id_salt(("list-notes", i)));
                     c.set_clip_rect(r.intersect(ui.clip_rect()));
                     // While it folds they are still there, until the row is small again.
                     let shows = !many || extra > 1.0;
-                    let pressed = shows.then(|| crate::notes::rows(&c, &notes, at, notes_w, 3, &pal)).flatten();
+                    let pressed = shows
+                        .then(|| crate::notes::rows(&c, &notes, at, notes_w, 3, &pal))
+                        .flatten();
                     if let Some(p) = pressed {
                         app.note_pressed(v, p);
                         continue;
@@ -1822,7 +1854,8 @@ impl App {
                             let stroke = Stroke::new(2.5, pal.link);
                             let x0 = outer.left() + 4.0;
                             let x1 = outer.right() - 4.0;
-                            ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], stroke);
+                            ui.painter()
+                                .line_segment([pos2(x0, y), pos2(x1, y)], stroke);
                             ui.painter().circle_filled(pos2(x0, y), 4.0, pal.link);
                             ui.painter().circle_filled(pos2(x1, y), 4.0, pal.link);
                         }
@@ -2142,7 +2175,9 @@ impl App {
                 l.videos.len() as i64,
                 "View full playlist",
             );
-            link(&r, &self.pal, &mut self.acts, &l.name, || Act::Go(Route::List(l.id.clone())));
+            link(&r, &self.pal, &mut self.acts, &l.name, || {
+                Act::Go(Route::List(l.id.clone()))
+            });
         }
     }
 
@@ -2989,7 +3024,9 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx, c: &Channel, pic_w: f32) {
             avatar: c.avatar.clone(),
         },
     );
-    link(&resp, &pal, cx.acts, &c.name, || Act::Go(Route::Channel(c.id.clone())));
+    link(&resp, &pal, cx.acts, &c.name, || {
+        Act::Go(Route::Channel(c.id.clone()))
+    });
 }
 
 fn playlist_row(ui: &mut Ui, cx: &mut Cx, p: &Playlist, pic_w: f32) {
@@ -3034,7 +3071,9 @@ fn playlist_row(ui: &mut Ui, cx: &mut Cx, p: &Playlist, pic_w: f32) {
         )
         .y;
     }
-    link(&resp, &pal, cx.acts, &p.title, || Act::Go(Route::Playlist(p.id.clone())));
+    link(&resp, &pal, cx.acts, &p.title, || {
+        Act::Go(Route::Playlist(p.id.clone()))
+    });
 }
 
 fn about_channel(ui: &mut Ui, cx: &mut Cx, c: &Channel) {
@@ -3110,4 +3149,3 @@ fn heading(ui: &mut Ui, s: &str, pal: &Pal) {
         spec(medium(18.0), pal.text, r.width(), 1, 26.0),
     );
 }
-

@@ -421,7 +421,7 @@ impl Images {
                 used: self.pass,
                 bytes: 0,
                 max,
-                },
+            },
         ) {
             self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
         }
@@ -678,7 +678,14 @@ mod tests {
         let mut total = 60 * 1024;
 
         // Byte cap forces eviction, and max_meta = 2 forces pruning old metadata.
-        evict_entries_by_bytes(&mut entries, &mut total, current_pass, 32 * 1024, 16 * 1024, 2);
+        evict_entries_by_bytes(
+            &mut entries,
+            &mut total,
+            current_pass,
+            32 * 1024,
+            16 * 1024,
+            2,
+        );
 
         assert!(entries.contains_key("visible-large"));
         assert!(!entries.contains_key("old-evictable"));

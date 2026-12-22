@@ -30,7 +30,11 @@ pub fn appear(ctx: &Context, id: Id, seconds: f32) -> f32 {
     let id = id.with("appear");
     let start = ctx.data_mut(|d| {
         let (seen, start) = d.get_temp::<(u64, f64)>(id).unwrap_or((0, now));
-        let start = if seen + 1 >= frame && seen > 0 { start } else { now };
+        let start = if seen + 1 >= frame && seen > 0 {
+            start
+        } else {
+            now
+        };
         d.insert_temp(id, (frame, start));
         start
     });
@@ -44,7 +48,8 @@ pub fn appear(ctx: &Context, id: Id, seconds: f32) -> f32 {
 /// 0 at rest, 1 while pointed at, and a short fade between the two.
 pub fn hover(ui: &Ui, id: Id, over: bool) -> f32 {
     let secs = if still() { 0.0 } else { 0.1 };
-    ui.ctx().animate_bool_with_time(id.with("hover"), over, secs)
+    ui.ctx()
+        .animate_bool_with_time(id.with("hover"), over, secs)
 }
 
 /// Glides towards `target`; the first time it is there at once.
@@ -74,7 +79,11 @@ pub fn turned_icon(
     turns: f32,
     color: Color32,
 ) {
-    let g = p.layout_no_wrap(ic.codepoint.to_string(), crate::theme::icon_font(ic, size), color);
+    let g = p.layout_no_wrap(
+        ic.codepoint.to_string(),
+        crate::theme::icon_font(ic, size),
+        color,
+    );
     // Turn about the glyph's middle, then put that middle on `center`.
     let half = g.size() / 2.0;
     let rot = egui::emath::Rot2::from_angle(turns * std::f32::consts::TAU);

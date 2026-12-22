@@ -631,7 +631,12 @@ fn size_of_format(f: &Value) -> u64 {
 /// The "p" of a picture: its shorter side, so upright videos count like lying ones.
 fn lines_of(v: &Value) -> Option<i64> {
     let h = v["height"].as_i64().filter(|h| *h > 0)?;
-    Some(v["width"].as_i64().filter(|w| *w > 0).map_or(h, |w| w.min(h)))
+    Some(
+        v["width"]
+            .as_i64()
+            .filter(|w| *w > 0)
+            .map_or(h, |w| w.min(h)),
+    )
 }
 
 pub fn read_probe(v: &Value) -> Probe {
@@ -639,7 +644,11 @@ pub fn read_probe(v: &Value) -> Probe {
     let all = v["formats"].as_array().unwrap_or(&none);
     let has = |f: &Value, k: &str| f[k].as_str().is_some_and(|c| c != "none");
     // The plain files; the streamed twins of the same pictures only add noise.
-    let plain = |f: &&Value| f["protocol"].as_str().is_some_and(|p| p.starts_with("http"));
+    let plain = |f: &&Value| {
+        f["protocol"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("http"))
+    };
     let short = |f: &Value, k: &str| {
         f[k].as_str()
             .unwrap_or("")
@@ -902,7 +911,13 @@ pub struct Downloads {
 const MARK: char = '\u{1}';
 
 impl Downloads {
-    pub fn new(ctx: &Context, data_dir: &Path, rules: Rules, checking: bool, allowed: bool) -> Self {
+    pub fn new(
+        ctx: &Context,
+        data_dir: &Path,
+        rules: Rules,
+        checking: bool,
+        allowed: bool,
+    ) -> Self {
         let dir = std::env::var_os("HOMETUBE_TOOLS")
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir.join("tools"));
@@ -1038,8 +1053,8 @@ impl Downloads {
             .output()
             .map_err(|e| format!("The downloader didn't start: {e}"))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let json: Value = serde_json::from_slice(&out.stdout)
-            .map_err(|_| friendly(last_error(&stderr)))?;
+        let json: Value =
+            serde_json::from_slice(&out.stdout).map_err(|_| friendly(last_error(&stderr)))?;
         if !out.status.success() && !json["formats"].is_array() && json["manifest_url"].is_null() {
             return Err(friendly(last_error(&stderr)));
         }
@@ -1294,7 +1309,8 @@ impl Downloads {
             let q = &mut *q;
             let mut pids = Vec::new();
             for j in &mut q.jobs {
-                if j.batch_id == Some(batch_id) && matches!(j.state, State::Waiting | State::Running)
+                if j.batch_id == Some(batch_id)
+                    && matches!(j.state, State::Waiting | State::Running)
                 {
                     j.state = State::Paused;
                     j.speed = 0.0;
@@ -1661,9 +1677,8 @@ impl Downloads {
                     }
                     "P" => {
                         let p: Vec<&str> = rest.split(' ').collect();
-                        let n = |i: usize| {
-                            p.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0)
-                        };
+                        let n =
+                            |i: usize| p.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
                         let got = n(1) as u64;
                         let whole = if n(2) > 0.0 { n(2) } else { n(3) } as u64;
                         let done = p.first() == Some(&"finished");
@@ -1780,14 +1795,10 @@ fn strip_id_suffix(stem: &str) -> String {
 }
 
 fn has_media_file(dir: &Path) -> bool {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| {
-            let p = e.path();
-            p.is_file() && is_media(&p)
-        })
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let p = e.path();
+        p.is_file() && is_media(&p)
+    })
 }
 
 /// Moves a finished download out of its work folder and writes down what it is.
@@ -1879,8 +1890,7 @@ fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
                     } else {
                         let _ = fs::rename(f.path(), dest_dir.join(format!("{base_stem}{rest}")));
                     }
-                } else if sub_ext.eq_ignore_ascii_case("srt")
-                    || sub_ext.eq_ignore_ascii_case("ass")
+                } else if sub_ext.eq_ignore_ascii_case("srt") || sub_ext.eq_ignore_ascii_case("ass")
                 {
                     let _ = fs::rename(f.path(), dest_dir.join(format!("{base_stem}{rest}")));
                 }
@@ -2224,10 +2234,7 @@ pub fn short_path(p: &Path) -> String {
 }
 
 /// Everything playable in the folder, newest first, and which entries still need measuring.
-fn scan(
-    root: &Path,
-    known: &HashMap<(PathBuf, u64, i64), Measure>,
-) -> (Vec<Item>, Vec<usize>) {
+fn scan(root: &Path, known: &HashMap<(PathBuf, u64, i64), Measure>) -> (Vec<Item>, Vec<usize>) {
     let mut records: HashMap<String, Record> = HashMap::new();
     for f in fs::read_dir(root.join(HIDDEN).join("info"))
         .into_iter()
@@ -2376,7 +2383,11 @@ pub fn online(v: &Video) -> Video {
 }
 
 /// Everything the watch page needs to play a file, without asking any server.
-pub fn local_details(item: Option<&Item>, video: &Video, related: Vec<Video>) -> Result<Details, String> {
+pub fn local_details(
+    item: Option<&Item>,
+    video: &Video,
+    related: Vec<Video>,
+) -> Result<Details, String> {
     let path = local_path(&video.id).ok_or("That isn't a file.")?;
     if !path.is_file() {
         return Err("This file isn't in your download folder any more.".into());
@@ -2391,10 +2402,18 @@ pub fn local_details(item: Option<&Item>, video: &Video, related: Vec<Video>) ->
         captions: sidecars(path)
             .into_iter()
             .map(|p| {
-                let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let name = p
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 let lang = name.rsplit('.').next().unwrap_or("").to_string();
                 Caption {
-                    label: if lang.len() <= 10 { lang.clone() } else { "Subtitles".into() },
+                    label: if lang.len() <= 10 {
+                        lang.clone()
+                    } else {
+                        "Subtitles".into()
+                    },
                     lang,
                     url: p.to_string_lossy().into_owned(),
                 }
@@ -2531,10 +2550,8 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
 
     let none = Vec::new();
     let formats = v["formats"].as_array().unwrap_or(&none);
-    let has_codec = |f: &Value, k: &str| {
-        f[k].as_str()
-            .is_some_and(|c| !c.is_empty() && c != "none")
-    };
+    let has_codec =
+        |f: &Value, k: &str| f[k].as_str().is_some_and(|c| !c.is_empty() && c != "none");
     fn proto(f: &Value) -> &str {
         f["protocol"].as_str().unwrap_or("")
     }
@@ -2582,7 +2599,10 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
             let p = proto(f);
             let url = f["url"].as_str().unwrap_or("");
             let height = f["height"].as_i64().unwrap_or(0);
-            if !is_m3u8(p) || !has_codec(f, "vcodec") || height <= 0 || !crate::api::is_http_url(url)
+            if !is_m3u8(p)
+                || !has_codec(f, "vcodec")
+                || height <= 0
+                || !crate::api::is_http_url(url)
             {
                 continue;
             }
@@ -2595,7 +2615,13 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
                 fps,
                 has_a,
                 bps,
-                make_quality(quality_label(height, fps), height, fps, url.to_string(), has_a),
+                make_quality(
+                    quality_label(height, fps),
+                    height,
+                    fps,
+                    url.to_string(),
+                    has_a,
+                ),
             ));
         }
         live_q.sort_by_key(|q| std::cmp::Reverse((q.0, q.1, q.2, q.3)));
@@ -2621,7 +2647,10 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
             if has_codec(f, "acodec") && !has_codec(f, "vcodec") {
                 let lang = f["language"].as_str().unwrap_or("").to_string();
                 let codec = f["acodec"].as_str().unwrap_or("").to_string();
-                let bitrate = (f["abr"].as_f64().or_else(|| f["tbr"].as_f64()).unwrap_or(0.0)
+                let bitrate = (f["abr"]
+                    .as_f64()
+                    .or_else(|| f["tbr"].as_f64())
+                    .unwrap_or(0.0)
                     * 1000.0) as i64;
                 let note = f["format_note"].as_str().unwrap_or("");
                 let note_low = note.to_lowercase();
@@ -2647,7 +2676,10 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
                     is_original,
                     is_drc,
                 };
-                match audio_tracks.iter_mut().find(|t| t.lang == track.lang && t.is_drc == track.is_drc) {
+                match audio_tracks
+                    .iter_mut()
+                    .find(|t| t.lang == track.lang && t.is_drc == track.is_drc)
+                {
                     Some(existing) if track.bitrate > existing.bitrate => *existing = track,
                     Some(_) => {}
                     None => audio_tracks.push(track),
@@ -2660,8 +2692,8 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
                 .then(a.is_drc.cmp(&b.is_drc))
                 .then(b.bitrate.cmp(&a.bitrate))
         });
-        audio = crate::api::select_audio_track(&audio_tracks, "")
-            .map(|i| audio_tracks[i].url.clone());
+        audio =
+            crate::api::select_audio_track(&audio_tracks, "").map(|i| audio_tracks[i].url.clone());
 
         let mut vod_q: Vec<(i64, i64, bool, i64, Quality)> = Vec::new();
         for f in formats {
@@ -2686,7 +2718,13 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
                 fps,
                 has_a,
                 bps,
-                make_quality(quality_label(height, fps), height, fps, url.to_string(), has_a),
+                make_quality(
+                    quality_label(height, fps),
+                    height,
+                    fps,
+                    url.to_string(),
+                    has_a,
+                ),
             ));
         }
         if vod_q.is_empty() {
@@ -2712,7 +2750,13 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
                     fps,
                     true,
                     bps,
-                    make_quality(quality_label(height, fps), height, fps, url.to_string(), true),
+                    make_quality(
+                        quality_label(height, fps),
+                        height,
+                        fps,
+                        url.to_string(),
+                        true,
+                    ),
                 ));
             }
             if vod_q.is_empty() {
@@ -2766,8 +2810,8 @@ pub fn path_inside(root: &Path, path: &Path) -> Option<PathBuf> {
 pub fn delete(root: &Path, path: &Path) -> Result<(), String> {
     let canon_root =
         fs::canonicalize(root).map_err(|e| format!("Download folder isn't available: {e}"))?;
-    let canon_path = path_inside(root, path)
-        .ok_or("Refused to delete a file outside the download folder.")?;
+    let canon_path =
+        path_inside(root, path).ok_or("Refused to delete a file outside the download folder.")?;
     // "Talk.mp4" must not take "Talk.part 2.en.srt" that belongs to "Talk.part 2.mp4".
     let others: Vec<String> = fs::read_dir(canon_path.parent().unwrap_or(&canon_root))
         .into_iter()
@@ -2991,7 +3035,8 @@ pub fn choose_folder(now: &Path) -> Result<PathBuf, String> {
         return Err(crate::import::dialog_closed(asked));
     };
     let probe = p.join(".hometube-check");
-    fs::write(&probe, b"").map_err(|_| "Files can't be saved in that folder. Choose another one.")?;
+    fs::write(&probe, b"")
+        .map_err(|_| "Files can't be saved in that folder. Choose another one.")?;
     let _ = fs::remove_file(probe);
     Ok(p)
 }
@@ -3188,7 +3233,10 @@ mod tests {
         assert_eq!(d.captions[0].lang, "en");
 
         delete(&root, &one.path).unwrap();
-        assert!(!root.join("List/Zoo").exists(), "empty per-video folder removed");
+        assert!(
+            !root.join("List/Zoo").exists(),
+            "empty per-video folder removed"
+        );
         let (items, _) = scan(&root, &HashMap::new());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].folder, "List/Zoo (2)");
@@ -3223,7 +3271,10 @@ mod tests {
         assert_eq!(item.folder, "");
         assert_eq!(item.yt_id.as_deref(), Some("jNQXAC9IVRw"));
         assert_eq!(sidecars(&item.path), vec![sub.clone()]);
-        assert_eq!(cover_in(&root, &item.video.id), Some(b"legacy-cover".to_vec()));
+        assert_eq!(
+            cover_in(&root, &item.video.id),
+            Some(b"legacy-cover".to_vec())
+        );
         let d = local_details(Some(item), &item.video, Vec::new()).unwrap();
         assert_eq!(d.captions[0].lang, "en");
 
@@ -3250,7 +3301,10 @@ mod tests {
         let existing_item = Item {
             path: root.join("My Playlist/01 - First/First.mp4"),
             video: Video {
-                id: format!("{FILE}{}", root.join("My Playlist/01 - First/First.mp4").display()),
+                id: format!(
+                    "{FILE}{}",
+                    root.join("My Playlist/01 - First/First.mp4").display()
+                ),
                 title: "First".into(),
                 ..Default::default()
             },
@@ -3273,9 +3327,21 @@ mod tests {
             mk("not-valid", "Invalid"),
         ];
         let summary = d
-            .add_batch(list.clone(), DlOptions::default(), root.clone(), "My Playlist", true)
+            .add_batch(
+                list.clone(),
+                DlOptions::default(),
+                root.clone(),
+                "My Playlist",
+                true,
+            )
             .unwrap();
-        assert_eq!(summary, BatchSummary { queued: 2, skipped: 1 });
+        assert_eq!(
+            summary,
+            BatchSummary {
+                queued: 2,
+                skipped: 1
+            }
+        );
 
         let jobs = d.jobs();
         assert_eq!(jobs.len(), 2);
@@ -3293,9 +3359,21 @@ mod tests {
 
         // Adding again skips the one in the library and the two already queued.
         let again = d
-            .add_batch(list, DlOptions::default(), root.clone(), "My Playlist", true)
+            .add_batch(
+                list,
+                DlOptions::default(),
+                root.clone(),
+                "My Playlist",
+                true,
+            )
             .unwrap();
-        assert_eq!(again, BatchSummary { queued: 0, skipped: 3 });
+        assert_eq!(
+            again,
+            BatchSummary {
+                queued: 0,
+                skipped: 3
+            }
+        );
         assert_eq!(d.batches().len(), 1);
 
         // Reload persists both jobs and batches.
@@ -3332,7 +3410,11 @@ mod tests {
             stage: String::new(),
             error: String::new(),
         }];
-        fs::write(data.join("downloads.json"), serde_json::to_vec(&legacy_job).unwrap()).unwrap();
+        fs::write(
+            data.join("downloads.json"),
+            serde_json::to_vec(&legacy_job).unwrap(),
+        )
+        .unwrap();
         let legacy_dl = Downloads::new(&Context::default(), &data, Rules::default(), false, true);
         assert_eq!(legacy_dl.jobs().len(), 1);
         assert_eq!(legacy_dl.jobs()[0].state, State::Paused);
@@ -3558,10 +3640,21 @@ mod tests {
         assert_eq!(tools.version(), None);
         let v = tools.update("").unwrap();
         assert_eq!(tools.version(), Some(v));
-        let out = tools.ready("", true).unwrap().command().arg("--version").output();
+        let out = tools
+            .ready("", true)
+            .unwrap()
+            .command()
+            .arg("--version")
+            .output();
         assert!(out.unwrap().status.success());
         let _ = fs::remove_dir_all(dir);
-        let d = Downloads::new(&Context::default(), &dir_none(), Rules::default(), true, true);
+        let d = Downloads::new(
+            &Context::default(),
+            &dir_none(),
+            Rules::default(),
+            true,
+            true,
+        );
         let p = d.probe("jNQXAC9IVRw").unwrap();
         assert_eq!((p.heights[0].0, p.length), (240, 19));
         assert!(p.heights[0].1 > 100_000 && p.langs.contains(&"en".to_string()));
@@ -3636,7 +3729,12 @@ mod tests {
         let v: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         let d = parse_ytdlp_details(&v, "x").unwrap();
         for q in &d.qualities {
-            eprintln!("{} audio={} {}", q.label, q.has_audio, &q.url[..60.min(q.url.len())]);
+            eprintln!(
+                "{} audio={} {}",
+                q.label,
+                q.has_audio,
+                &q.url[..60.min(q.url.len())]
+            );
         }
         assert!(!d.qualities.is_empty());
         assert!(d.qualities.iter().all(|q| q.has_audio || d.audio.is_some()));
@@ -3687,7 +3785,10 @@ mod tests {
         assert_eq!(labels, ["1080p60", "720p"]);
         // Video-only streams come with the separate sound stream.
         assert!(live.qualities.iter().all(|q| !q.has_audio));
-        assert_eq!(live.audio.as_deref(), Some("https://example.com/sound.m3u8"));
+        assert_eq!(
+            live.audio.as_deref(),
+            Some("https://example.com/sound.m3u8")
+        );
 
         // As YouTube sends them now: each quality with and without sound; the one with sound wins.
         let pairs = serde_json::json!({
@@ -3723,7 +3824,10 @@ mod tests {
         });
         let vod = parse_ytdlp_details(&vod_json, "fallback123").unwrap();
         assert!(!vod.video.live);
-        assert_eq!(vod.audio.as_deref(), Some("https://example.com/audio-en.m4a"));
+        assert_eq!(
+            vod.audio.as_deref(),
+            Some("https://example.com/audio-en.m4a")
+        );
         assert_eq!(vod.audio_tracks.len(), 1);
         assert_eq!(vod.chapters, vec![(0.0, "Start".into())]);
         let vod_labels: Vec<(&str, bool)> = vod

@@ -579,7 +579,9 @@ impl Store {
     }
 
     pub fn active_account(&self) -> Option<&AccountMeta> {
-        self.accounts.iter().find(|a| a.id == self.active_account_id)
+        self.accounts
+            .iter()
+            .find(|a| a.id == self.active_account_id)
     }
 
     fn save_accounts_registry(&self) {
@@ -779,7 +781,8 @@ impl Store {
             self.db.send(DbOp::DeleteSub(sub.id));
             false
         } else {
-            self.db.send(DbOp::UpsertSub(sub.clone(), crate::util::now()));
+            self.db
+                .send(DbOp::UpsertSub(sub.clone(), crate::util::now()));
             let cid = sub.id.clone();
             self.data.subs.push(sub);
             self.data.subs.sort_by_key(|s| s.name.to_lowercase());
@@ -1044,7 +1047,11 @@ impl Store {
         let n = Note {
             id: format!("N{:x}{}", crate::util::now_ms(), self.data.notes.len()),
             video: v.id.clone(),
-            at: if at.is_finite() && at >= 0.0 { at } else { -1.0 },
+            at: if at.is_finite() && at >= 0.0 {
+                at
+            } else {
+                -1.0
+            },
             text: text.trim().chars().take(2000).collect(),
             made: crate::util::now(),
         };
@@ -1218,7 +1225,11 @@ impl Store {
 
     /// Saves a remote playlist locally, merging new videos into an existing list with the same
     /// name (case-insensitive, trimmed). Returns `(list_id, added_count, merged)`.
-    pub fn save_remote_playlist(&mut self, name: &str, videos: Vec<Video>) -> (String, usize, bool) {
+    pub fn save_remote_playlist(
+        &mut self,
+        name: &str,
+        videos: Vec<Video>,
+    ) -> (String, usize, bool) {
         let trimmed = name.trim();
         let label = if trimmed.is_empty() {
             "Playlist"
@@ -1327,7 +1338,12 @@ impl Store {
             self.db.send(DbOp::UpsertHistory(entry.clone()));
             self.data.history.insert(0, entry);
             self.data.history.truncate(3000);
-        } else if let Some(h) = self.data.history.iter_mut().find(|h| h.video.id == video.id) {
+        } else if let Some(h) = self
+            .data
+            .history
+            .iter_mut()
+            .find(|h| h.video.id == video.id)
+        {
             h.watched = false;
             h.pos = 0.0;
             self.db.send(DbOp::UpsertHistory(h.clone()));
@@ -1462,9 +1478,7 @@ impl Store {
             return false;
         }
         self.data.blocked_keywords.push(clean.clone());
-        self.data
-            .blocked_keywords
-            .sort_by_key(|k| k.to_lowercase());
+        self.data.blocked_keywords.sort_by_key(|k| k.to_lowercase());
         self.db.send(DbOp::UpsertBlockedKeyword(clean));
         true
     }
@@ -1519,12 +1533,7 @@ impl Store {
         self.db.load_feed_meta()
     }
 
-    pub fn save_feed_cache(
-        &self,
-        channel_id: String,
-        videos: Vec<Video>,
-        meta: Option<FeedMeta>,
-    ) {
+    pub fn save_feed_cache(&self, channel_id: String, videos: Vec<Video>, meta: Option<FeedMeta>) {
         self.db.send(DbOp::SaveFeedCache {
             channel_id,
             videos,
@@ -1853,12 +1862,20 @@ mod tests {
 
         // Move forward: a,b,c,d -> b,c,a,d
         assert!(s.reorder_in_list(&pid, 0, 2));
-        let ids: Vec<&str> = s.data.lists[0].videos.iter().map(|x| x.id.as_str()).collect();
+        let ids: Vec<&str> = s.data.lists[0]
+            .videos
+            .iter()
+            .map(|x| x.id.as_str())
+            .collect();
         assert_eq!(ids, vec!["b", "c", "a", "d"]);
 
         // Move backward: b,c,a,d -> b,d,c,a
         assert!(s.reorder_in_list(&pid, 3, 1));
-        let ids: Vec<&str> = s.data.lists[0].videos.iter().map(|x| x.id.as_str()).collect();
+        let ids: Vec<&str> = s.data.lists[0]
+            .videos
+            .iter()
+            .map(|x| x.id.as_str())
+            .collect();
         assert_eq!(ids, vec!["b", "d", "c", "a"]);
 
         s.save_if_needed(true);
@@ -1963,16 +1980,26 @@ mod tests {
     #[test]
     fn notes_live_on_watch_later_and_come_back_with_undo() {
         let dir = tmp_dir("notes");
-        let v = |id: &str| Video { id: id.into(), title: id.into(), ..Default::default() };
+        let v = |id: &str| Video {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        };
         let mut s = Store::open(&dir, false, None);
         s.toggle_later(&v("a"));
         s.toggle_later(&v("b"));
         s.toggle_later(&v("c"));
         assert!(!s.add_note(&v("b"), 62.0, " the good part "));
         assert!(!s.add_note(&v("b"), -1.0, "show this to Sam"));
-        assert!(s.add_note(&v("d"), 3.0, "new"), "saving a note saves the video");
+        assert!(
+            s.add_note(&v("d"), 3.0, "new"),
+            "saving a note saves the video"
+        );
         let notes = s.notes_of("b");
-        assert_eq!((notes[0].at, notes[1].text.as_str()), (-1.0, "the good part"));
+        assert_eq!(
+            (notes[0].at, notes[1].text.as_str()),
+            (-1.0, "the good part")
+        );
 
         s.removed = None;
         s.remove_from_saved("later", "b");
@@ -2007,7 +2034,11 @@ mod tests {
         assert!(s.switch_account(&other));
         s.new_list("Theirs", None);
         drop(s);
-        for d in [dir.clone(), account_dir(&dir, &other), account_dir(&dir, &third)] {
+        for d in [
+            dir.clone(),
+            account_dir(&dir, &other),
+            account_dir(&dir, &third),
+        ] {
             assert!(!d.join("library.db").exists(), "{d:?}");
             assert!(d.join("library.vault").exists(), "{d:?}");
         }

@@ -117,7 +117,10 @@ mod tests {
     use crate::api::Quality;
 
     fn found(id: &str) -> Details {
-        let mut d = Details { qualities: vec![Quality::file("x", 360)], ..Default::default() };
+        let mut d = Details {
+            qualities: vec![Quality::file("x", 360)],
+            ..Default::default()
+        };
         d.video.id = id.into();
         d
     }
@@ -131,7 +134,9 @@ mod tests {
         a.note("vid00000005".into(), found("vid00000005"));
         assert_eq!(a.known.len(), KEPT);
         assert!(a.known("vid00000002").is_none());
-        assert!(matches!(a.take("vid00000005"), Some(Load::Ready(d)) if d.video.id == "vid00000005"));
+        assert!(
+            matches!(a.take("vid00000005"), Some(Load::Ready(d)) if d.video.id == "vid00000005")
+        );
         assert!(a.take("vid99999999").is_none());
     }
 
@@ -139,7 +144,10 @@ mod tests {
     fn a_wait_is_handed_over_and_useless_answers_are_not_kept() {
         let ctx = Context::default();
         let mut a = Ahead::default();
-        for (id, d) in [("aaaaaaaaaaa", found("aaaaaaaaaaa")), ("bbbbbbbbbbb", Details::default())] {
+        for (id, d) in [
+            ("aaaaaaaaaaa", found("aaaaaaaaaaa")),
+            ("bbbbbbbbbbb", Details::default()),
+        ] {
             a.busy.push((id.into(), Fetch::run(&ctx, move || Ok(d))));
         }
         while !a.busy.is_empty() {
@@ -147,7 +155,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(a.known("aaaaaaaaaaa").is_some() && a.known("bbbbbbbbbbb").is_none());
-        a.busy.push(("ccccccccccc".into(), Fetch::run(&ctx, || Err("no".into()))));
+        a.busy
+            .push(("ccccccccccc".into(), Fetch::run(&ctx, || Err("no".into()))));
         assert!(a.busy.len() == 1);
     }
 

@@ -31,8 +31,11 @@ pub fn fetch_all(
             let sub = s.clone();
             let meta = meta_map.get(&sub.id).cloned().unwrap_or_default();
             let cancel = cancel.clone();
-            let known: Vec<Video> =
-                cached.iter().filter(|v| v.author_id == s.id).cloned().collect();
+            let known: Vec<Video> = cached
+                .iter()
+                .filter(|v| v.author_id == s.id)
+                .cloned()
+                .collect();
             Box::new(move || {
                 if cancel.is_cancelled() {
                     return Err("Cancelled".into());
@@ -178,8 +181,8 @@ impl Tabs {
                 v.views = t.views.or(v.views);
                 (v.live, v.upcoming) = (t.live, t.upcoming);
             } else if unsettled(v) {
-                v.is_short = self.shorts.contains(&v.id)
-                    || self.back_to.is_some_and(|t| v.published > t);
+                v.is_short =
+                    self.shorts.contains(&v.id) || self.back_to.is_some_and(|t| v.published > t);
             }
         }
     }
@@ -195,8 +198,8 @@ fn oldest(list: &[Video]) -> i64 {
 
 /// Parses a YouTube / Invidious Atom feed XML into `Video` entries.
 pub fn parse_atom(xml: &str, sub: &Sub) -> Result<Vec<Video>, String> {
-    let doc = roxmltree::Document::parse(xml)
-        .map_err(|e| format!("Couldn't parse RSS feed: {e}"))?;
+    let doc =
+        roxmltree::Document::parse(xml).map_err(|e| format!("Couldn't parse RSS feed: {e}"))?;
     let feed_author = doc
         .root_element()
         .children()
@@ -337,19 +340,20 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
         return None;
     }
 
-    let (time_part, tz_offset) = if let Some(t) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
-        (t, 0i64)
-    } else if let Some(idx) = rest.rfind(['+', '-']) {
-        let t = &rest[..idx];
-        let tz = &rest[idx..];
-        let sign = if tz.starts_with('-') { -1 } else { 1 };
-        let mut p = tz[1..].split(':');
-        let th: i64 = p.next()?.parse().ok()?;
-        let tm: i64 = p.next().unwrap_or("0").parse().ok()?;
-        (t, sign * (th * 3600 + tm * 60))
-    } else {
-        (rest, 0)
-    };
+    let (time_part, tz_offset) =
+        if let Some(t) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
+            (t, 0i64)
+        } else if let Some(idx) = rest.rfind(['+', '-']) {
+            let t = &rest[..idx];
+            let tz = &rest[idx..];
+            let sign = if tz.starts_with('-') { -1 } else { 1 };
+            let mut p = tz[1..].split(':');
+            let th: i64 = p.next()?.parse().ok()?;
+            let tm: i64 = p.next().unwrap_or("0").parse().ok()?;
+            (t, sign * (th * 3600 + tm * 60))
+        } else {
+            (rest, 0)
+        };
     let time_main = time_part.split('.').next().unwrap_or(time_part);
     let mut tp = time_main.split(':');
     let hour: i64 = tp.next()?.parse().ok()?;
@@ -459,7 +463,12 @@ mod tests {
 
     #[test]
     fn what_the_video_list_leaves_out_is_a_short() {
-        let mut all = vec![at("long", 90, 0), at("short", 80, 0), at("stream", 70, 0), at("old", 5, 0)];
+        let mut all = vec![
+            at("long", 90, 0),
+            at("short", 80, 0),
+            at("stream", 70, 0),
+            at("old", 5, 0),
+        ];
         // Marked wrongly before; the list knows better.
         all[0].is_short = true;
         let mut tabs = Tabs {
@@ -554,10 +563,18 @@ mod tests {
         let mut cached = Vec::new();
         for round in 1..=2 {
             let t = std::time::Instant::now();
-            let (got, err) =
-                fetch_all(&api, &subs, &HashMap::new(), &cached, &CancelToken::default());
+            let (got, err) = fetch_all(
+                &api,
+                &subs,
+                &HashMap::new(),
+                &cached,
+                &CancelToken::default(),
+            );
             println!("round {round}: {:.1}s {err:?}", t.elapsed().as_secs_f64());
-            cached = got.into_iter().flat_map(|c| c.videos.unwrap_or_default()).collect();
+            cached = got
+                .into_iter()
+                .flat_map(|c| c.videos.unwrap_or_default())
+                .collect();
         }
         for v in &cached {
             println!(

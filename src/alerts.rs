@@ -52,7 +52,8 @@ impl Alerts {
         let before = (self.since.len(), self.quiet.len(), self.list.len());
         self.since.retain(|id, _| ids.contains(id.as_str()));
         self.quiet.retain(|id| ids.contains(id.as_str()));
-        self.list.retain(|a| ids.contains(a.video.author_id.as_str()));
+        self.list
+            .retain(|a| ids.contains(a.video.author_id.as_str()));
         let mut changed = before != (self.since.len(), self.quiet.len(), self.list.len());
         for id in ids {
             if !self.since.contains_key(id) {
@@ -65,10 +66,16 @@ impl Alerts {
 
     /// Looks through a channel's videos and answers with the new ones. `wanted` is false for
     /// kinds the person doesn't want to see; they don't come later either.
-    fn take_in<'a>(&mut self, videos: impl Iterator<Item = (&'a Video, bool)>, now: i64) -> Vec<Video> {
+    fn take_in<'a>(
+        &mut self,
+        videos: impl Iterator<Item = (&'a Video, bool)>,
+        now: i64,
+    ) -> Vec<Video> {
         let mut new = Vec::new();
         for (v, wanted) in videos {
-            let Some(since) = self.since.get(&v.author_id) else { continue };
+            let Some(since) = self.since.get(&v.author_id) else {
+                continue;
+            };
             if v.upcoming || v.published <= now - NEWS_FOR || self.told.contains_key(&v.id) {
                 continue;
             }
@@ -76,13 +83,20 @@ impl Alerts {
             // along with the clock, which would make an old video look new later.
             self.told.insert(v.id.clone(), v.published);
             if v.published > *since && wanted && !self.quiet.contains(&v.author_id) {
-                new.push(Video { desc: String::new(), ..v.clone() });
+                new.push(Video {
+                    desc: String::new(),
+                    ..v.clone()
+                });
             }
         }
         if !new.is_empty() {
-            let new = new.iter().cloned().map(|video| Alert { video, ..Default::default() });
+            let new = new.iter().cloned().map(|video| Alert {
+                video,
+                ..Default::default()
+            });
             self.list.extend(new);
-            self.list.sort_by_key(|a| std::cmp::Reverse(a.video.published));
+            self.list
+                .sort_by_key(|a| std::cmp::Reverse(a.video.published));
             self.list.truncate(MOST);
         }
         // Too old to come again anyway.
@@ -116,7 +130,11 @@ impl Alerts {
 
     /// Its video is being watched. True if that was news.
     pub fn open(&mut self, video: &str) -> bool {
-        let Some(a) = self.list.iter_mut().find(|a| a.video.id == video && !a.opened) else {
+        let Some(a) = self
+            .list
+            .iter_mut()
+            .find(|a| a.video.id == video && !a.opened)
+        else {
             return false;
         };
         (a.seen, a.opened) = (true, true);
@@ -238,7 +256,9 @@ impl App {
             .data
             .subs
             .iter()
-            .filter(|s| !shown.iter().any(|x| x.id == s.id) && !self.store.data.alerts.is_quiet(&s.id))
+            .filter(|s| {
+                !shown.iter().any(|x| x.id == s.id) && !self.store.data.alerts.is_quiet(&s.id)
+            })
             .cloned()
             .collect();
         if subs.is_empty() {
@@ -261,8 +281,11 @@ impl App {
             return;
         }
         new.sort_by_key(|v| std::cmp::Reverse(v.published));
-        let body: Vec<String> =
-            new.iter().take(3).map(|v| format!("{}: {}", v.author, v.title)).collect();
+        let body: Vec<String> = new
+            .iter()
+            .take(3)
+            .map(|v| format!("{}: {}", v.author, v.title))
+            .collect();
         let summary = match new.len() {
             1 => "New video".to_string(),
             n => format!("{n} new videos"),
@@ -278,17 +301,34 @@ impl App {
     pub fn bell(&mut self, ui: &mut Ui, at: egui::Pos2) {
         let pal = self.pal;
         let on = self.store.data.settings.notify_new;
-        let ic = if on { ICON_NOTIFICATIONS } else { ICON_NOTIFICATIONS_OFF };
+        let ic = if on {
+            ICON_NOTIFICATIONS
+        } else {
+            ICON_NOTIFICATIONS_OFF
+        };
         let r = icon_button(ui, at, ic.outlined(), &pal, "Notifications");
-        let unseen = if on { self.store.data.alerts.unseen() } else { 0 };
+        let unseen = if on {
+            self.store.data.alerts.unseen()
+        } else {
+            0
+        };
         if unseen > 0 {
             // YouTube's red count, at the bell's top right.
-            let label = if unseen > 9 { "9+".to_string() } else { unseen.to_string() };
-            let g = galley(ui.painter(), &label, &spec(medium(11.0), Color32::WHITE, 40.0, 1, 14.0));
+            let label = if unseen > 9 {
+                "9+".to_string()
+            } else {
+                unseen.to_string()
+            };
+            let g = galley(
+                ui.painter(),
+                &label,
+                &spec(medium(11.0), Color32::WHITE, 40.0, 1, 14.0),
+            );
             let w = (g.size().x + 8.0).max(16.0);
             let badge = Rect::from_min_size(at + vec2(2.0, -16.0), vec2(w, 16.0));
             ui.painter().rect_filled(badge, round(8.0), pal.red);
-            ui.painter().galley(badge.center() - g.size() / 2.0, g, Color32::WHITE);
+            ui.painter()
+                .galley(badge.center() - g.size() / 2.0, g, Color32::WHITE);
         }
         if r.clicked() {
             self.bell.channels = false;
@@ -354,12 +394,20 @@ fn head(ui: &mut Ui, title: &str, left: f32, pal: &Pal) -> Rect {
         title,
         spec(medium(16.0), pal.text, 200.0, 1, 22.0),
     );
-    ui.painter().hline(h.x_range(), h.bottom() - 0.5, Stroke::new(1.0, pal.line));
+    ui.painter()
+        .hline(h.x_range(), h.bottom() - 0.5, Stroke::new(1.0, pal.line));
     h
 }
 
 /// In the middle of an empty panel: a picture, what is the matter, and what can be done.
-fn blank(ui: &mut Ui, ic: egui_material_icons::MaterialIcon, title: &str, about: &str, button: Option<&str>, pal: &Pal) -> bool {
+fn blank(
+    ui: &mut Ui,
+    ic: egui_material_icons::MaterialIcon,
+    title: &str,
+    about: &str,
+    button: Option<&str>,
+    pal: &Pal,
+) -> bool {
     let tall = if button.is_some() { 232.0 } else { 188.0 };
     let (r, _) = ui.allocate_exact_size(vec2(WIDE, tall), Sense::hover());
     let mid = r.center().x;
@@ -376,7 +424,15 @@ fn blank(ui: &mut Ui, ic: egui_material_icons::MaterialIcon, title: &str, about:
     line(about, regular(14.0), pal.sub, 120.0, 2);
     button.is_some_and(|label| {
         let w = pill_width(ui, false, label);
-        pill(ui, pos2(mid - w / 2.0, r.top() + 176.0), None, label, Tone::Soft, pal).clicked()
+        pill(
+            ui,
+            pos2(mid - w / 2.0, r.top() + 176.0),
+            None,
+            label,
+            Tone::Soft,
+            pal,
+        )
+        .clicked()
     })
 }
 
@@ -390,7 +446,14 @@ fn news(ui: &mut Ui, cx: &mut Cx, on: bool, undo: bool, most: f32, todo: &mut Ve
     let list = cx.store.data.alerts.list.clone();
     if !on {
         let about = "Turn them on to hear about new videos from your channels.";
-        if blank(ui, ICON_NOTIFICATIONS_OFF.outlined(), "Notifications are off", about, Some("Turn on"), &pal) {
+        if blank(
+            ui,
+            ICON_NOTIFICATIONS_OFF.outlined(),
+            "Notifications are off",
+            about,
+            Some("Turn on"),
+            &pal,
+        ) {
             todo.push(Do::Master(true));
         }
         return;
@@ -402,7 +465,14 @@ fn news(ui: &mut Ui, cx: &mut Cx, on: bool, undo: bool, most: f32, todo: &mut Ve
             "New videos from your channels show up here once they are out."
         };
         let ic = ICON_NOTIFICATIONS.outlined();
-        if blank(ui, ic, "You're all caught up", about, undo.then_some("Undo"), &pal) {
+        if blank(
+            ui,
+            ic,
+            "You're all caught up",
+            about,
+            undo.then_some("Undo"),
+            &pal,
+        ) {
             todo.push(Do::Undo);
         }
         return;
@@ -413,11 +483,15 @@ fn news(ui: &mut Ui, cx: &mut Cx, on: bool, undo: bool, most: f32, todo: &mut Ve
     if pill(ui, at, None, label, Tone::Plain, &pal).clicked() {
         todo.push(Do::Clear);
     }
-    egui::ScrollArea::vertical().id_salt("news").max_height(most).min_scrolled_height(most).show(ui, |ui| {
-        for a in &list {
-            row(ui, cx, a, todo);
-        }
-    });
+    egui::ScrollArea::vertical()
+        .id_salt("news")
+        .max_height(most)
+        .min_scrolled_height(most)
+        .show(ui, |ui| {
+            for a in &list {
+                row(ui, cx, a, todo);
+            }
+        });
 }
 
 fn row(ui: &mut Ui, cx: &mut Cx, a: &Alert, todo: &mut Vec<Do>) {
@@ -429,32 +503,63 @@ fn row(ui: &mut Ui, cx: &mut Cx, a: &Alert, todo: &mut Vec<Do>) {
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let over = ui.rect_contains_pointer(r);
     let t = motion::hover(ui, resp.id, over);
-    ui.painter().rect_filled(r, 0, pal.fill_hover.gamma_multiply(t));
+    ui.painter()
+        .rect_filled(r, 0, pal.fill_hover.gamma_multiply(t));
     if !a.opened {
-        ui.painter().circle_filled(pos2(r.left() + 10.0, r.top() + 32.0), 3.0, pal.link);
+        ui.painter()
+            .circle_filled(pos2(r.left() + 10.0, r.top() + 32.0), 3.0, pal.link);
     }
     let f = Rect::from_center_size(pos2(r.left() + 40.0, r.top() + 32.0), Vec2::splat(40.0));
     let known = face_of(cx, v);
     face(ui, cx, f, &known, &v.author);
     let ink = if a.opened { pal.sub } else { pal.text };
     let wide = WIDE - 72.0 - 132.0;
-    text(ui.painter(), r.min + vec2(72.0, 8.0), &v.author, spec(regular(12.0), pal.sub, wide, 1, 16.0));
-    text(ui.painter(), r.min + vec2(72.0, 25.0), &v.title, spec(regular(14.0), ink, wide, 2, 19.0));
-    text(ui.painter(), r.min + vec2(72.0, 66.0), &when(v), spec(regular(12.0), pal.sub, wide, 1, 16.0));
+    text(
+        ui.painter(),
+        r.min + vec2(72.0, 8.0),
+        &v.author,
+        spec(regular(12.0), pal.sub, wide, 1, 16.0),
+    );
+    text(
+        ui.painter(),
+        r.min + vec2(72.0, 25.0),
+        &v.title,
+        spec(regular(14.0), ink, wide, 2, 19.0),
+    );
+    text(
+        ui.painter(),
+        r.min + vec2(72.0, 66.0),
+        &when(v),
+        spec(regular(12.0), pal.sub, wide, 1, 16.0),
+    );
     let pic = Rect::from_min_size(pos2(r.right() - 120.0, r.top() + 12.0), vec2(108.0, 61.0));
     thumb(ui, cx, pic, v, 6.0);
     // What can be done with it, where the time ends.
     if t > 0.01 {
         let mute = format!("No notifications from {}", v.author);
-        for (i, (ic, tip)) in [(ICON_NOTIFICATIONS_OFF.outlined(), mute.as_str()), (ICON_CLOSE, "Remove")]
-            .into_iter()
-            .enumerate()
+        for (i, (ic, tip)) in [
+            (ICON_NOTIFICATIONS_OFF.outlined(), mute.as_str()),
+            (ICON_CLOSE, "Remove"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let c = pos2(pic.left() - 52.0 + 30.0 * i as f32, r.top() + 73.0);
-            let b = hit(ui, Rect::from_center_size(c, vec2(28.0, 26.0)), ("news-do", &v.id, i));
+            let b = hit(
+                ui,
+                Rect::from_center_size(c, vec2(28.0, 26.0)),
+                ("news-do", &v.id, i),
+            );
             let bt = motion::hover(ui, b.id, b.hovered());
-            ui.painter().circle_filled(c, 13.0, pal.fill_hover.gamma_multiply(bt));
-            icon(ui.painter(), c, ic, 17.0, mix(pal.sub, pal.text, bt).gamma_multiply(t));
+            ui.painter()
+                .circle_filled(c, 13.0, pal.fill_hover.gamma_multiply(bt));
+            icon(
+                ui.painter(),
+                c,
+                ic,
+                17.0,
+                mix(pal.sub, pal.text, bt).gamma_multiply(t),
+            );
             if b.on_hover_text(tip).clicked() {
                 todo.push(if i == 0 {
                     Do::Quiet(v.author_id.clone(), true)
@@ -474,7 +579,15 @@ fn row(ui: &mut Ui, cx: &mut Cx, a: &Alert, todo: &mut Vec<Do>) {
 fn channel_list(ui: &mut Ui, cx: &mut Cx, on: bool, most: f32, todo: &mut Vec<Do>) {
     let pal = cx.pal;
     let h = head(ui, "Notify me about", 56.0, &pal);
-    if icon_button(ui, pos2(h.left() + 28.0, h.center().y), ICON_ARROW_BACK, &pal, "Back").clicked() {
+    if icon_button(
+        ui,
+        pos2(h.left() + 28.0, h.center().y),
+        ICON_ARROW_BACK,
+        &pal,
+        "Back",
+    )
+    .clicked()
+    {
         todo.push(Do::Channels(false));
     }
     let line = |ui: &mut Ui, cx: &mut Cx, sub: Option<&Sub>, on: bool, live: bool| -> bool {
@@ -483,7 +596,8 @@ fn channel_list(ui: &mut Ui, cx: &mut Cx, on: bool, most: f32, todo: &mut Vec<Do
             return false;
         }
         let t = motion::hover(ui, resp.id, resp.hovered() && live);
-        ui.painter().rect_filled(r, 0, pal.fill_hover.gamma_multiply(t));
+        ui.painter()
+            .rect_filled(r, 0, pal.fill_hover.gamma_multiply(t));
         let mid = r.center().y;
         let (x, name) = match sub {
             Some(s) => {
@@ -494,8 +608,17 @@ fn channel_list(ui: &mut Ui, cx: &mut Cx, on: bool, most: f32, todo: &mut Vec<Do
             None => (16.0, "New videos"),
         };
         let ink = if live { pal.text } else { pal.sub };
-        let font = if sub.is_none() { medium(14.0) } else { regular(14.0) };
-        text(ui.painter(), pos2(r.left() + x, mid - 10.0), name, spec(font, ink, WIDE - x - 76.0, 1, 20.0));
+        let font = if sub.is_none() {
+            medium(14.0)
+        } else {
+            regular(14.0)
+        };
+        text(
+            ui.painter(),
+            pos2(r.left() + x, mid - 10.0),
+            name,
+            spec(font, ink, WIDE - x - 76.0, 1, 20.0),
+        );
         let s = Rect::from_center_size(pos2(r.right() - 36.0, mid), vec2(40.0, 22.0));
         ui.scope(|ui| {
             if !live {
@@ -503,26 +626,40 @@ fn channel_list(ui: &mut Ui, cx: &mut Cx, on: bool, most: f32, todo: &mut Vec<Do
             }
             paint_switch(ui, s, on, resp.id.with("switch"), t, &pal);
         });
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && live
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            && live
     };
     if line(ui, cx, None, on, true) {
         todo.push(Do::Master(!on));
     }
     let subs = cx.store.data.subs.clone();
     if subs.is_empty() {
-        blank(ui, ICON_SUBSCRIPTIONS.outlined(), "No channels yet", "Channels you subscribe to are listed here.", None, &pal);
+        blank(
+            ui,
+            ICON_SUBSCRIPTIONS.outlined(),
+            "No channels yet",
+            "Channels you subscribe to are listed here.",
+            None,
+            &pal,
+        );
         return;
     }
     let (d, _) = ui.allocate_exact_size(vec2(WIDE, 1.0), Sense::hover());
-    ui.painter().hline(d.x_range(), d.center().y, Stroke::new(1.0, pal.line));
-    egui::ScrollArea::vertical().id_salt("news-channels").max_height(most - 52.0).min_scrolled_height(most - 52.0).show(ui, |ui| {
-        for s in &subs {
-            let quiet = cx.store.data.alerts.is_quiet(&s.id);
-            if line(ui, cx, Some(s), !quiet, on) {
-                todo.push(Do::Quiet(s.id.clone(), !quiet));
+    ui.painter()
+        .hline(d.x_range(), d.center().y, Stroke::new(1.0, pal.line));
+    egui::ScrollArea::vertical()
+        .id_salt("news-channels")
+        .max_height(most - 52.0)
+        .min_scrolled_height(most - 52.0)
+        .show(ui, |ui| {
+            for s in &subs {
+                let quiet = cx.store.data.alerts.is_quiet(&s.id);
+                if line(ui, cx, Some(s), !quiet, on) {
+                    todo.push(Do::Quiet(s.id.clone(), !quiet));
+                }
             }
-        }
-    });
+        });
 }
 
 #[cfg(test)]
@@ -533,15 +670,27 @@ mod tests {
     const NOW: i64 = 1000 * DAY;
 
     fn sub(id: &str) -> Sub {
-        Sub { id: id.into(), name: id.into(), ..Default::default() }
+        Sub {
+            id: id.into(),
+            name: id.into(),
+            ..Default::default()
+        }
     }
 
     fn video(id: &str, by: &str, at: i64) -> Video {
-        Video { id: id.into(), author_id: by.into(), published: at, ..Default::default() }
+        Video {
+            id: id.into(),
+            author_id: by.into(),
+            published: at,
+            ..Default::default()
+        }
     }
 
     fn look(a: &mut Alerts, videos: &[Video], now: i64) -> Vec<String> {
-        a.take_in(videos.iter().map(|v| (v, true)), now).into_iter().map(|v| v.id).collect()
+        a.take_in(videos.iter().map(|v| (v, true)), now)
+            .into_iter()
+            .map(|v| v.id)
+            .collect()
     }
 
     #[test]
@@ -549,7 +698,10 @@ mod tests {
         let mut a = Alerts::default();
         assert!(a.follow(&[sub("a")], NOW));
         assert!(!a.follow(&[sub("a")], NOW + 50), "nothing changed");
-        let mut feed = vec![video("old", "a", NOW - 10 * DAY), video("just before", "a", NOW - 1)];
+        let mut feed = vec![
+            video("old", "a", NOW - 10 * DAY),
+            video("just before", "a", NOW - 1),
+        ];
         assert!(look(&mut a, &feed, NOW).is_empty());
         feed.push(video("new", "a", NOW + 60));
         feed.push(video("stranger", "b", NOW + 60));
@@ -574,7 +726,10 @@ mod tests {
         assert!(look(&mut a, &feed, NOW + 9).is_empty());
         let text = serde_json::to_string(&a).unwrap();
         let mut a: Alerts = serde_json::from_str(&text).unwrap();
-        assert!(look(&mut a, &feed, NOW + 13 * DAY).is_empty(), "also after a restart");
+        assert!(
+            look(&mut a, &feed, NOW + 13 * DAY).is_empty(),
+            "also after a restart"
+        );
     }
 
     #[test]
@@ -585,7 +740,9 @@ mod tests {
         a.set_quiet("b", true);
         assert!(a.list.is_empty());
         let feed = [video("b2", "b", NOW + 3), video("short", "a", NOW + 3)];
-        assert!(a.take_in(feed.iter().map(|v| (v, false)), NOW + 4).is_empty());
+        assert!(a
+            .take_in(feed.iter().map(|v| (v, false)), NOW + 4)
+            .is_empty());
         a.set_quiet("b", false);
         assert!(look(&mut a, &feed, NOW + 5).is_empty(), "not made up for");
         assert_eq!(look(&mut a, &[video("b3", "b", NOW + 6)], NOW + 7), ["b3"]);

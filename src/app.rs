@@ -6,14 +6,14 @@ use crate::downloads::{self, Downloads, Rules};
 use crate::downloads_ui::Sheet;
 use crate::images::Images;
 use crate::import::ImportOutcome;
+use crate::keys;
+use crate::motion;
 use crate::mpv::{GlInit, Player};
 use crate::pages::Filters;
 use crate::preview::HoverPreview;
 use crate::rss::ChannelRefresh;
 use crate::scroll::{Scroller, SwipeDir, SwipeNav};
 use crate::server::{Helper, Job};
-use crate::keys;
-use crate::motion;
 use crate::store::{Settings, Store, Sub};
 use crate::theme::{self, *};
 use crate::util::*;
@@ -846,7 +846,8 @@ impl App {
                 Err(e) => self.toast(&e),
             }
         }
-        if now.through_server != before.through_server || now.all_servers() != before.all_servers() {
+        if now.through_server != before.through_server || now.all_servers() != before.all_servers()
+        {
             self.ahead.clear();
         }
         if !now.hover_previews && before.hover_previews {
@@ -991,7 +992,9 @@ impl App {
 
     /// After something was taken off Watch later, says so and offers to put it back.
     fn offer_undo(&mut self) {
-        let Some(r) = self.store.removed.take() else { return };
+        let Some(r) = self.store.removed.take() else {
+            return;
+        };
         let msg = match (&r.video, r.notes.len()) {
             (None, _) => "Note deleted".to_string(),
             (_, 0) => "Removed from Watch later".to_string(),
@@ -1256,8 +1259,8 @@ impl App {
                             let file_name = format!("{clean_title}.{lang}.srt");
                             let api = self.api.clone();
                             let dl = self.downloads.clone();
-                            let allow_ytdlp =
-                                self.downloads.allowed && !self.store.data.settings.strict_server_only;
+                            let allow_ytdlp = self.downloads.allowed
+                                && !self.store.data.settings.strict_server_only;
                             let cache = self.sub_cache_dir();
                             let caps = w
                                 .details
@@ -1541,7 +1544,9 @@ impl App {
 
     /// Settings asked for a new key and this is it.
     fn record_key(&mut self, key: Key, m: egui::Modifiers) {
-        let Some((id, old)) = self.recording.take() else { return };
+        let Some((id, old)) = self.recording.take() else {
+            return;
+        };
         if key == Key::Escape {
             return;
         }
@@ -1759,7 +1764,11 @@ impl App {
                     let on = acct.id == active_acct;
                     if menu_item(
                         ui,
-                        Some(if on { ICON_CHECK } else { ICON_PERSON.outlined() }),
+                        Some(if on {
+                            ICON_CHECK
+                        } else {
+                            ICON_PERSON.outlined()
+                        }),
                         &acct.name,
                         &pal,
                     ) && !on
@@ -1881,9 +1890,8 @@ impl App {
             return cached.clone();
         }
         let dir = self.store.account_dir_for(id);
-        let tex = crate::profile::load(&dir).map(|p| {
-            ctx.load_texture(format!("acct-face-{id}"), p, egui::TextureOptions::LINEAR)
-        });
+        let tex = crate::profile::load(&dir)
+            .map(|p| ctx.load_texture(format!("acct-face-{id}"), p, egui::TextureOptions::LINEAR));
         self.account_avatars.insert(id.into(), tex.clone());
         tex
     }
@@ -2026,7 +2034,11 @@ impl App {
         ui.painter().rect(
             button,
             right,
-            mix(pal.field_button, pal.fill_hover, motion::hover(ui, r.id, r.hovered())),
+            mix(
+                pal.field_button,
+                pal.fill_hover,
+                motion::hover(ui, r.id, r.hovered()),
+            ),
             Stroke::new(1.0, pal.field_line),
             egui::StrokeKind::Inside,
         );
@@ -2091,7 +2103,8 @@ impl App {
             self.suggestions.clear();
             self.suggesting = None;
             self.asked_query = q.clone();
-        } else if self.search_open && focused && self.suggesting.is_none() && q != self.asked_query {
+        } else if self.search_open && focused && self.suggesting.is_none() && q != self.asked_query
+        {
             self.asked_query = q.clone();
             if q.is_empty() || !self.up() {
                 self.suggestions.clear();
@@ -2199,7 +2212,11 @@ impl App {
                                 .on_hover_text("Remove from search history");
                             {
                                 let t = motion::hover(ui, xresp.id, xresp.hovered());
-                                ui.painter().circle_filled(xr.center(), 13.0, pal.fill.gamma_multiply(t));
+                                ui.painter().circle_filled(
+                                    xr.center(),
+                                    13.0,
+                                    pal.fill.gamma_multiply(t),
+                                );
                             }
                             icon(
                                 ui.painter(),
@@ -2421,145 +2438,163 @@ impl App {
                 }
                 let mut jump = None;
                 if self.in_guide("subscriptions") {
-                line(ui);
-                jump = heading(ui, "Subscriptions", Some(Route::Subscriptions));
-                // Profile switcher in the side guide when profiles exist.
-                if !self.store.data.profiles.is_empty() {
-                    let active_id = self.store.data.settings.active_profile.clone();
-                    let active_name = self
-                        .store
-                        .active_profile()
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| "All subscriptions".into());
-                    let active_tint = self.store.active_profile().map(|p| {
-                        let [r, g, b] =
-                            crate::profile::TINTS[p.color_idx % crate::profile::TINTS.len()];
-                        Color32::from_rgb(r, g, b)
-                    });
-                    let (r, _) = ui.allocate_exact_size(vec2(240.0, 36.0), Sense::hover());
-                    let pill_r = Rect::from_min_size(r.min + vec2(12.0, 2.0), vec2(208.0, 32.0));
-                    let resp = hit(ui, pill_r, "guide-profile");
-                    ui.painter().rect_filled(
-                        pill_r,
-                        round(8.0),
-                        mix(pal.fill, pal.fill_hover, motion::hover(ui, resp.id, resp.hovered())),
-                    );
-                    if let Some(col) = active_tint {
-                        ui.painter()
-                            .circle_filled(pos2(pill_r.left() + 16.0, pill_r.center().y), 5.0, col);
-                    } else {
+                    line(ui);
+                    jump = heading(ui, "Subscriptions", Some(Route::Subscriptions));
+                    // Profile switcher in the side guide when profiles exist.
+                    if !self.store.data.profiles.is_empty() {
+                        let active_id = self.store.data.settings.active_profile.clone();
+                        let active_name = self
+                            .store
+                            .active_profile()
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| "All subscriptions".into());
+                        let active_tint = self.store.active_profile().map(|p| {
+                            let [r, g, b] =
+                                crate::profile::TINTS[p.color_idx % crate::profile::TINTS.len()];
+                            Color32::from_rgb(r, g, b)
+                        });
+                        let (r, _) = ui.allocate_exact_size(vec2(240.0, 36.0), Sense::hover());
+                        let pill_r =
+                            Rect::from_min_size(r.min + vec2(12.0, 2.0), vec2(208.0, 32.0));
+                        let resp = hit(ui, pill_r, "guide-profile");
+                        ui.painter().rect_filled(
+                            pill_r,
+                            round(8.0),
+                            mix(
+                                pal.fill,
+                                pal.fill_hover,
+                                motion::hover(ui, resp.id, resp.hovered()),
+                            ),
+                        );
+                        if let Some(col) = active_tint {
+                            ui.painter().circle_filled(
+                                pos2(pill_r.left() + 16.0, pill_r.center().y),
+                                5.0,
+                                col,
+                            );
+                        } else {
+                            icon(
+                                ui.painter(),
+                                pos2(pill_r.left() + 16.0, pill_r.center().y),
+                                ICON_GROUP.outlined(),
+                                16.0,
+                                pal.sub,
+                            );
+                        }
+                        text(
+                            ui.painter(),
+                            pos2(pill_r.left() + 30.0, pill_r.center().y - 9.0),
+                            &active_name,
+                            spec(medium(13.0), pal.text, 150.0, 1, 18.0),
+                        );
                         icon(
                             ui.painter(),
-                            pos2(pill_r.left() + 16.0, pill_r.center().y),
-                            ICON_GROUP.outlined(),
-                            16.0,
+                            pos2(pill_r.right() - 16.0, pill_r.center().y),
+                            ICON_ARROW_DROP_DOWN,
+                            18.0,
                             pal.sub,
                         );
-                    }
-                    text(
-                        ui.painter(),
-                        pos2(pill_r.left() + 30.0, pill_r.center().y - 9.0),
-                        &active_name,
-                        spec(medium(13.0), pal.text, 150.0, 1, 18.0),
-                    );
-                    icon(
-                        ui.painter(),
-                        pos2(pill_r.right() - 16.0, pill_r.center().y),
-                        ICON_ARROW_DROP_DOWN,
-                        18.0,
-                        pal.sub,
-                    );
-                    let profiles: Vec<(String, String)> = self
-                        .store
-                        .data
-                        .profiles
-                        .iter()
-                        .map(|p| (p.id.clone(), p.name.clone()))
-                        .collect();
-                    let mut picked_profile = None;
-                    dropdown(&resp, 210.0, &pal, |ui| {
-                        if menu_item(
-                            ui,
-                            active_id.is_empty().then_some(ICON_CHECK),
-                            "All subscriptions",
-                            &pal,
-                        ) {
-                            picked_profile = Some(String::new());
-                        }
-                        for (pid, pname) in &profiles {
+                        let profiles: Vec<(String, String)> = self
+                            .store
+                            .data
+                            .profiles
+                            .iter()
+                            .map(|p| (p.id.clone(), p.name.clone()))
+                            .collect();
+                        let mut picked_profile = None;
+                        dropdown(&resp, 210.0, &pal, |ui| {
                             if menu_item(
                                 ui,
-                                (active_id == *pid).then_some(ICON_CHECK),
-                                pname,
+                                active_id.is_empty().then_some(ICON_CHECK),
+                                "All subscriptions",
                                 &pal,
                             ) {
-                                picked_profile = Some(pid.clone());
+                                picked_profile = Some(String::new());
                             }
+                            for (pid, pname) in &profiles {
+                                if menu_item(
+                                    ui,
+                                    (active_id == *pid).then_some(ICON_CHECK),
+                                    pname,
+                                    &pal,
+                                ) {
+                                    picked_profile = Some(pid.clone());
+                                }
+                            }
+                        });
+                        if let Some(pid) = picked_profile {
+                            self.acts.push(Act::SwitchProfile(pid));
                         }
-                    });
-                    if let Some(pid) = picked_profile {
-                        self.acts.push(Act::SwitchProfile(pid));
                     }
-                }
-                let subs = self.store.active_subs();
-                let shown = if self.more_subs {
-                    subs.len()
-                } else {
-                    subs.len().min(7)
-                };
-                for s in &subs[..shown] {
-                    let to = Route::Channel(s.id.clone());
-                    let resp = sub_row(ui, &mut cx!(self), s, self.now.route.as_ref() == Some(&to));
-                    link(&resp, &pal, &mut self.acts, &s.name, || Act::Go(to));
-                }
-                if subs.is_empty() {
-                    let (r, _) = ui.allocate_exact_size(vec2(240.0, 64.0), Sense::hover());
-                    text(
-                        ui.painter(),
-                        r.min + vec2(24.0, 4.0),
-                        "Channels you subscribe to appear here.",
-                        spec(regular(13.0), pal.sub, 190.0, 3, 19.0),
-                    );
-                }
-                if subs.len() > 7 {
-                    let (r, _) = ui.allocate_exact_size(vec2(240.0, 40.0), Sense::hover());
-                    let r = Rect::from_min_size(r.min + vec2(12.0, 0.0), vec2(208.0, 40.0));
-                    let resp = hit(ui, r, "more-subs");
-                    {
-                        let t = motion::hover(ui, resp.id, resp.hovered());
-                        ui.painter().rect_filled(r, round(10.0), pal.fill_hover.gamma_multiply(t));
+                    let subs = self.store.active_subs();
+                    let shown = if self.more_subs {
+                        subs.len()
+                    } else {
+                        subs.len().min(7)
+                    };
+                    for s in &subs[..shown] {
+                        let to = Route::Channel(s.id.clone());
+                        let resp =
+                            sub_row(ui, &mut cx!(self), s, self.now.route.as_ref() == Some(&to));
+                        link(&resp, &pal, &mut self.acts, &s.name, || Act::Go(to));
                     }
-                    icon(
-                        ui.painter(),
-                        pos2(r.left() + 24.0, r.center().y),
-                        if self.more_subs {
-                            ICON_KEYBOARD_ARROW_UP
-                        } else {
-                            ICON_KEYBOARD_ARROW_DOWN
-                        },
-                        24.0,
-                        pal.text,
-                    );
-                    text(
-                        ui.painter(),
-                        pos2(r.left() + 60.0, r.center().y - 10.0),
-                        if self.more_subs {
-                            "Show less"
-                        } else {
-                            "Show more"
-                        },
-                        spec(regular(14.0), pal.text, 140.0, 1, 20.0),
-                    );
-                    if resp.clicked() {
-                        self.more_subs = !self.more_subs;
+                    if subs.is_empty() {
+                        let (r, _) = ui.allocate_exact_size(vec2(240.0, 64.0), Sense::hover());
+                        text(
+                            ui.painter(),
+                            r.min + vec2(24.0, 4.0),
+                            "Channels you subscribe to appear here.",
+                            spec(regular(13.0), pal.sub, 190.0, 3, 19.0),
+                        );
                     }
-                }
+                    if subs.len() > 7 {
+                        let (r, _) = ui.allocate_exact_size(vec2(240.0, 40.0), Sense::hover());
+                        let r = Rect::from_min_size(r.min + vec2(12.0, 0.0), vec2(208.0, 40.0));
+                        let resp = hit(ui, r, "more-subs");
+                        {
+                            let t = motion::hover(ui, resp.id, resp.hovered());
+                            ui.painter().rect_filled(
+                                r,
+                                round(10.0),
+                                pal.fill_hover.gamma_multiply(t),
+                            );
+                        }
+                        icon(
+                            ui.painter(),
+                            pos2(r.left() + 24.0, r.center().y),
+                            if self.more_subs {
+                                ICON_KEYBOARD_ARROW_UP
+                            } else {
+                                ICON_KEYBOARD_ARROW_DOWN
+                            },
+                            24.0,
+                            pal.text,
+                        );
+                        text(
+                            ui.painter(),
+                            pos2(r.left() + 60.0, r.center().y - 10.0),
+                            if self.more_subs {
+                                "Show less"
+                            } else {
+                                "Show more"
+                            },
+                            spec(regular(14.0), pal.text, 140.0, 1, 20.0),
+                        );
+                        if resp.clicked() {
+                            self.more_subs = !self.more_subs;
+                        }
+                    }
                 }
                 line(ui);
                 jump = heading(ui, "You", Some(Route::You)).or(jump);
                 for (id, ic, label, to) in [
                     ("history", ICON_HISTORY, "History", Route::History),
-                    ("playlists", ICON_PLAYLIST_PLAY, "Playlists", Route::Playlists),
+                    (
+                        "playlists",
+                        ICON_PLAYLIST_PLAY,
+                        "Playlists",
+                        Route::Playlists,
+                    ),
                     ("later", ICON_SCHEDULE, "Watch later", Route::Later),
                     ("liked", ICON_THUMB_UP, "Liked videos", Route::Liked),
                     ("downloads", ICON_DOWNLOAD, "Downloads", Route::Downloads),
@@ -3289,7 +3324,9 @@ impl App {
         }
         let age = now - *at;
         // Longer messages stay longer.
-        let stay = 2.6 + (msg.chars().count() as f64 / 28.0).min(4.0) + if self.undo.is_some() { 3.0 } else { 0.0 };
+        let stay = 2.6
+            + (msg.chars().count() as f64 / 28.0).min(4.0)
+            + if self.undo.is_some() { 3.0 } else { 0.0 };
         if age > stay {
             self.toast = None;
             self.undo = None;
@@ -3299,7 +3336,8 @@ impl App {
         let shown = if still {
             1.0
         } else {
-            motion::ease((age / 0.18) as f32) * (1.0 - ((age - stay + 0.2) / 0.2).clamp(0.0, 1.0) as f32)
+            motion::ease((age / 0.18) as f32)
+                * (1.0 - ((age - stay + 0.2) / 0.2).clamp(0.0, 1.0) as f32)
         };
         if shown < 1.0 {
             ctx.request_repaint();
@@ -3341,10 +3379,18 @@ impl App {
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let t = motion::hover(ui, resp.id, resp.hovered());
                 ui.set_opacity(shown);
-                ui.painter()
-                    .rect_filled(b, round(17.0), pal.on_strong.gamma_multiply(0.08 + 0.08 * t));
-                ui.painter()
-                    .text(b.center(), Align2::CENTER_CENTER, "Undo", medium(14.0), pal.on_strong);
+                ui.painter().rect_filled(
+                    b,
+                    round(17.0),
+                    pal.on_strong.gamma_multiply(0.08 + 0.08 * t),
+                );
+                ui.painter().text(
+                    b.center(),
+                    Align2::CENTER_CENTER,
+                    "Undo",
+                    medium(14.0),
+                    pal.on_strong,
+                );
                 resp.clicked()
             })
             .inner;
@@ -3365,11 +3411,7 @@ impl App {
             .filter(|b| Some(b.0) >= from)
             .copied()
             .collect();
-        let beats: &[(Instant, Duration)] = if warm.len() >= 2 {
-            &warm
-        } else {
-            &self.beats
-        };
+        let beats: &[(Instant, Duration)] = if warm.len() >= 2 { &warm } else { &self.beats };
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let intervals_ms: Vec<f64> = beats.windows(2).map(|w| ms(w[1].0 - w[0].0)).collect();
         let draw_ms: Vec<f64> = beats.iter().map(|b| ms(b.1)).collect();
@@ -3391,12 +3433,14 @@ impl App {
     }
 
     fn take_shot(&mut self, ctx: &egui::Context) {
-        if self.shot.take(ctx, &self.opts, self.frame) && self.opts.timings && !self.beats.is_empty() {
+        if self.shot.take(ctx, &self.opts, self.frame)
+            && self.opts.timings
+            && !self.beats.is_empty()
+        {
             self.say_timings();
             self.beats.clear();
         }
     }
-
 }
 
 fn sub_row(ui: &mut Ui, cx: &mut Cx, s: &Sub, on: bool) -> egui::Response {
@@ -3484,10 +3528,18 @@ pub fn rehearse(step: &str) -> Vec<egui::Event> {
             egui::PointerButton::Primary
         },
         pressed,
-        modifiers: if what.starts_with("ctrl-") { ctrl } else { Default::default() },
+        modifiers: if what.starts_with("ctrl-") {
+            ctrl
+        } else {
+            Default::default()
+        },
     };
     // Ctrl stays down until the next step that goes without it.
-    let mods = egui::Event::ModifiersChanged(if what.starts_with("ctrl-") { ctrl } else { Default::default() });
+    let mods = egui::Event::ModifiersChanged(if what.starts_with("ctrl-") {
+        ctrl
+    } else {
+        Default::default()
+    });
     match what {
         "move" => vec![mods, egui::Event::PointerMoved(at())],
         "down" | "middle-down" | "ctrl-down" | "right-down" => {
@@ -3505,7 +3557,11 @@ pub fn rehearse(step: &str) -> Vec<egui::Event> {
             } else {
                 egui::MouseWheelUnit::Point
             },
-            delta: if what == "swipe" { vec2(at().x, 0.0) } else { vec2(0.0, at().x) },
+            delta: if what == "swipe" {
+                vec2(at().x, 0.0)
+            } else {
+                vec2(0.0, at().x)
+            },
             phase: match what {
                 "land" => egui::TouchPhase::Start,
                 "lift" => egui::TouchPhase::End,
@@ -3716,7 +3772,11 @@ impl eframe::App for App {
         }
         if (self.fullscreen || self.popout.is_some()) && on_watch {
             // The small on-top window gets the compact mini-player buttons, which fit it.
-            let mode = if self.popout.is_some() { Mode::Mini } else { Mode::Full };
+            let mode = if self.popout.is_some() {
+                Mode::Mini
+            } else {
+                Mode::Full
+            };
             self.player(ui, all, mode);
         } else {
             all.min.y += crate::tabs::STRIP;
@@ -3812,7 +3872,9 @@ impl App {
                 if self.store.data.settings.update_seen != v {
                     self.store.data.settings.update_seen = v.clone();
                     self.store.touch();
-                    self.toast(&format!("HomeTube {v} is out. Get it from Settings › General."));
+                    self.toast(&format!(
+                        "HomeTube {v} is out. Get it from Settings › General."
+                    ));
                 }
             }
         }
@@ -3856,35 +3918,49 @@ impl App {
         }
         let s = self.status();
         let playing = s.loaded && !s.paused && !s.ended;
-        let now = self.watch.as_ref().filter(|_| playing).filter(|w| !w.video.title.is_empty()).map(|w| {
-            let v = &w.video;
-            let mut a = crate::discord::Activity { title: v.title.clone(), ..Default::default() };
-            if st.discord_time {
-                let speed = if v.live { 1.0 } else { st.speed.max(0.1) as f64 };
-                let start = crate::util::now() - (s.pos / speed) as i64;
-                a.start = Some(start);
-                a.end = (!v.live && s.dur > 0.0).then(|| start + (s.dur / speed) as i64);
-            }
-            // Files that didn't come from YouTube have no page and no picture there.
-            let id = crate::downloads::real_id(&v.id).filter(|id| is_id(id));
-            if let (Some(id), true) = (id, st.discord_picture) {
-                a.picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
-            }
-            if let (Some(id), true) = (id, st.discord_link) {
-                a.link = format!("{}/watch?v={id}", crate::util::INVIDIOUS);
-                if v.author_id.starts_with("UC") {
-                    a.channel_link = format!("{}/channel/{}", crate::util::INVIDIOUS, v.author_id);
+        let now = self
+            .watch
+            .as_ref()
+            .filter(|_| playing)
+            .filter(|w| !w.video.title.is_empty())
+            .map(|w| {
+                let v = &w.video;
+                let mut a = crate::discord::Activity {
+                    title: v.title.clone(),
+                    ..Default::default()
+                };
+                if st.discord_time {
+                    let speed = if v.live {
+                        1.0
+                    } else {
+                        st.speed.max(0.1) as f64
+                    };
+                    let start = crate::util::now() - (s.pos / speed) as i64;
+                    a.start = Some(start);
+                    a.end = (!v.live && s.dur > 0.0).then(|| start + (s.dur / speed) as i64);
                 }
-            }
-            if st.discord_channel {
-                a.channel = v.author.clone();
-                a.face = crate::discord::public_face(&v.avatar);
-                if a.face.is_empty() && !v.author_id.is_empty() {
-                    a.face = crate::discord::public_face(&self.store.known_avatar(&v.author_id));
+                // Files that didn't come from YouTube have no page and no picture there.
+                let id = crate::downloads::real_id(&v.id).filter(|id| is_id(id));
+                if let (Some(id), true) = (id, st.discord_picture) {
+                    a.picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
                 }
-            }
-            a
-        });
+                if let (Some(id), true) = (id, st.discord_link) {
+                    a.link = format!("{}/watch?v={id}", crate::util::INVIDIOUS);
+                    if v.author_id.starts_with("UC") {
+                        a.channel_link =
+                            format!("{}/channel/{}", crate::util::INVIDIOUS, v.author_id);
+                    }
+                }
+                if st.discord_channel {
+                    a.channel = v.author.clone();
+                    a.face = crate::discord::public_face(&v.avatar);
+                    if a.face.is_empty() && !v.author_id.is_empty() {
+                        a.face =
+                            crate::discord::public_face(&self.store.known_avatar(&v.author_id));
+                    }
+                }
+                a
+            });
         let app = crate::discord::app_id(&st.discord_app).to_string();
         self.discord.show(&app, now);
     }
@@ -3923,7 +3999,9 @@ impl App {
                     0.0
                 } else if s.dur > 0.0 {
                     s.dur
-                } else { w.video.length as f64 },
+                } else {
+                    w.video.length as f64
+                },
                 playing: Some(s.loaded && !s.paused && !s.ended),
             },
             None => crate::media::NowPlaying::default(),
@@ -3939,9 +4017,15 @@ impl App {
         }
         let (rect, maxed, full) = ctx.input(|i| {
             let v = i.viewport();
-            (v.inner_rect, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false))
+            (
+                v.inner_rect,
+                v.maximized.unwrap_or(false),
+                v.fullscreen.unwrap_or(false),
+            )
         });
-        let Some(r) = rect.filter(|_| !full) else { return };
+        let Some(r) = rect.filter(|_| !full) else {
+            return;
+        };
         let size = r.size() * ctx.zoom_factor();
         match &mut self.geometry {
             // A maximized window keeps the size it had before, to come back to.
@@ -4089,9 +4173,6 @@ mod tests {
             s.contains("dropped >16.7ms (60 fps): 84, >33.3ms (30 fps): 67"),
             "got: {s}"
         );
-        assert!(
-            s.contains("ui draw mean 5.00 ms, p95 9.50 ms"),
-            "got: {s}"
-        );
+        assert!(s.contains("ui draw mean 5.00 ms, p95 9.50 ms"), "got: {s}");
     }
 }

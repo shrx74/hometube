@@ -17,7 +17,14 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroize;
 
 /// A line for a password: dots instead of letters, and nothing of it stays behind.
-fn secret_field(ui: &mut Ui, id: &str, value: &mut String, hint: &str, r: Rect, pal: &Pal) -> egui::Response {
+fn secret_field(
+    ui: &mut Ui,
+    id: &str,
+    value: &mut String,
+    hint: &str,
+    r: Rect,
+    pal: &Pal,
+) -> egui::Response {
     let slot = ui.painter().add(egui::Shape::Noop);
     let inner = r.shrink2(vec2(16.0, 8.0));
     let mut c = ui.new_child(UiBuilder::new().max_rect(inner).id_salt(id));
@@ -92,7 +99,9 @@ impl Gate {
         };
         let pal = Pal::for_theme(&theme_id, look.accent);
         theme::apply(ctx, &pal);
-        let zoom = opts.zoom.unwrap_or(if look.zoom > 0.0 { look.zoom } else { 1.0 });
+        let zoom = opts
+            .zoom
+            .unwrap_or(if look.zoom > 0.0 { look.zoom } else { 1.0 });
         ctx.set_zoom_factor(zoom.clamp(0.3, 4.0));
         Self {
             dir,
@@ -134,7 +143,9 @@ impl Gate {
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0, pal.bg);
         // As in the app: a hidden window is drawn seldom, and each time stands for longer.
-        let gap = std::mem::replace(&mut self.drawn, Instant::now()).elapsed().as_secs_f64();
+        let gap = std::mem::replace(&mut self.drawn, Instant::now())
+            .elapsed()
+            .as_secs_f64();
         self.frame += if gap > 0.15 { (gap * 60.0) as u64 } else { 1 };
 
         let mut key = None;
@@ -210,7 +221,11 @@ impl Gate {
         }
         let enter = ui.input(|i| i.key_pressed(Button::Enter));
         let c = pos2(field.right() - 25.0, field.center().y);
-        let ready = motion::hover(ui, Id::unique("gate-ready"), !self.password.is_empty() || busy);
+        let ready = motion::hover(
+            ui,
+            Id::unique("gate-ready"),
+            !self.password.is_empty() || busy,
+        );
         let go = ui
             .interact(
                 Rect::from_center_size(c, Vec2::splat(36.0)),
@@ -227,7 +242,13 @@ impl Gate {
                 .color(pal.on_strong)
                 .paint_at(ui, Rect::from_center_size(c, Vec2::splat(18.0)));
         } else {
-            icon(ui.painter(), c, ICON_ARROW_FORWARD, 20.0, mix(pal.sub, pal.on_strong, ready));
+            icon(
+                ui.painter(),
+                c,
+                ICON_ARROW_FORWARD,
+                20.0,
+                mix(pal.sub, pal.on_strong, ready),
+            );
         }
         if enter || go.clicked() {
             self.try_it(&ctx);
@@ -241,9 +262,16 @@ impl Gate {
             None => self.message.clone(),
         };
         if !line.is_empty() {
-            let g = galley(ui.painter(), &line, &spec(regular(13.5), pal.sub, w, 3, 19.0));
-            ui.painter()
-                .galley(pos2(mid.x - g.size().x / 2.0, field.bottom() + 14.0), g, pal.sub);
+            let g = galley(
+                ui.painter(),
+                &line,
+                &spec(regular(13.5), pal.sub, w, 3, 19.0),
+            );
+            ui.painter().galley(
+                pos2(mid.x - g.size().x / 2.0, field.bottom() + 14.0),
+                g,
+                pal.sub,
+            );
         }
         self.shot.take(&ctx, opts, self.frame);
         key
@@ -297,13 +325,25 @@ impl Root {
             .gl
             .clone()
             .zip(cc.get_proc_address.clone())
-            .map(|(gl, get_proc_address)| GlInit { gl, get_proc_address });
-        let dir = opts.data_dir.clone().unwrap_or_else(crate::store::default_dir);
+            .map(|(gl, get_proc_address)| GlInit {
+                gl,
+                get_proc_address,
+            });
+        let dir = opts
+            .data_dir
+            .clone()
+            .unwrap_or_else(crate::store::default_dir);
         let state = if vault::is_locked(&dir) {
             State::Locked(Box::new(Gate::new(ctx, dir.clone(), &opts)))
         } else {
             let alone = (!opts.read_only()).then(|| Alone::share(&dir)).flatten();
-            State::Open(Box::new(App::new(ctx, gl.clone(), opts.clone(), None, alone)))
+            State::Open(Box::new(App::new(
+                ctx,
+                gl.clone(),
+                opts.clone(),
+                None,
+                alone,
+            )))
         };
         let window = (!opts.read_only())
             .then(|| {
@@ -311,7 +351,14 @@ impl Root {
                 crate::one::Window::listen(&dir, move || ctx.request_repaint())
             })
             .flatten();
-        Self { opts, gl, dir, state, window, asked: Vec::new() }
+        Self {
+            opts,
+            gl,
+            dir,
+            state,
+            window,
+            asked: Vec::new(),
+        }
     }
 
     fn lock(&mut self, ctx: &egui::Context) {
@@ -365,7 +412,13 @@ impl Root {
         self.asked.retain(Option::is_some);
         ctx.memory_mut(|m| m.data = Default::default());
         let opts = self.opts.after(frame);
-        self.state = State::Open(Box::new(App::new(ctx, self.gl.clone(), opts, Some(key), alone)));
+        self.state = State::Open(Box::new(App::new(
+            ctx,
+            self.gl.clone(),
+            opts,
+            Some(key),
+            alone,
+        )));
         ctx.request_repaint();
     }
 }
@@ -480,7 +533,10 @@ pub fn make_private(dir: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir);
     }
     #[cfg(not(unix))]
     let _ = std::fs::create_dir_all(dir);
@@ -521,7 +577,7 @@ impl App {
                     &[(Some(ICON_LOCK.outlined()), "Set password", Tone::Strong)],
                     &pal,
                 )[0]
-                    .clicked()
+                .clicked()
                 {
                     ask = Some(PassDo::Set);
                 }
@@ -540,7 +596,15 @@ impl App {
                     ask = Some(PassDo::Remove);
                 }
                 const AFTER: [u32; 7] = [0, 1, 5, 10, 15, 30, 60];
-                let names = ["Never", "After 1 min", "After 5 min", "After 10 min", "After 15 min", "After 30 min", "After 1 h"];
+                let names = [
+                    "Never",
+                    "After 1 min",
+                    "After 5 min",
+                    "After 10 min",
+                    "After 15 min",
+                    "After 30 min",
+                    "After 1 h",
+                ];
                 let on = AFTER.iter().position(|m| *m == s.lock_after).unwrap_or(0);
                 if let Some(i) = dropdown_row(
                     ui,
@@ -560,7 +624,7 @@ impl App {
                     &[(Some(ICON_LOCK.outlined()), "Lock", Tone::Soft)],
                     &pal,
                 )[0]
-                    .clicked()
+                .clicked()
                 {
                     self.lock_now = true;
                 }
@@ -581,7 +645,12 @@ impl App {
             PassDo::Remove => "Remove password?",
         };
         let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
-        text(ui.painter(), r.min, title, spec(medium(18.0), pal.text, 320.0, 1, 26.0));
+        text(
+            ui.painter(),
+            r.min,
+            title,
+            spec(medium(18.0), pal.text, 320.0, 1, 26.0),
+        );
         crate::app::note(
             ui,
             match what {
@@ -633,7 +702,12 @@ impl App {
             String::new()
         };
         let (r, _) = ui.allocate_exact_size(vec2(320.0, 20.0), Sense::hover());
-        text(ui.painter(), r.min, &hint, spec(regular(13.0), pal.sub, 320.0, 1, 18.0));
+        text(
+            ui.painter(),
+            r.min,
+            &hint,
+            spec(regular(13.0), pal.sub, 320.0, 1, 18.0),
+        );
         let ready = !busy && !short && !differ && (what == PassDo::Set || !f.old.is_empty());
 
         ui.add_space(8.0);
