@@ -120,20 +120,63 @@ fn from_password(password: &str, l: &Lock) -> Option<Zeroizing<[u8; 32]>> {
     Some(out)
 }
 
-/// Writes a file so that after a crash either the old or the new one is there, never half of it.
-pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// The name a file has while it is being written.
+fn unfinished(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".tmp");
-    let tmp = path.with_file_name(name);
-    crate::util::write_private_file(&tmp, b"")?;
-    let mut f = std::fs::OpenOptions::new().write(true).open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)?;
+    path.with_file_name(name)
+}
+
+/// The slow half of `write_whole`: everything is on the disk, but not under its name yet.
+fn write_beside(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = unfinished(path);
+    let write = || {
+        crate::util::write_private_file(&tmp, b"")?;
+        let mut f = std::fs::OpenOptions::new().write(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    };
+    // Half a file only takes up room, and may be readable.
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn sync_folder_of(path: &Path) {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Writes a file so that after a crash either the old or the new one is there, never half of it.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_beside(path, bytes)?;
+    let tmp = unfinished(path);
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    sync_folder_of(path);
+    Ok(())
+}
+
+/// Encrypts `plain` into a file, and says so only after reading the same back from there.
+pub fn write_sealed(path: &Path, key: &Key, what: &[u8], plain: &[u8]) -> Result<(), String> {
+    let holds_it = |sealed: &[u8]| {
+        let back = unseal(key, what, sealed);
+        back.is_some_and(|b| b.as_slice() == plain)
+    };
+    // From a try that was cut off. On a full disk there is no room for it twice.
+    if std::fs::read(path).is_ok_and(|s| holds_it(&s)) {
+        return Ok(());
+    }
+    write_whole(path, &seal(key, what, plain)).map_err(|e| e.to_string())?;
+    let back = std::fs::read(path).map_err(|e| e.to_string())?;
+    if !holds_it(&back) {
+        let _ = std::fs::remove_file(path);
+        return Err("The encrypted copy didn't read back the same.".into());
     }
     Ok(())
 }
@@ -145,12 +188,32 @@ fn read(dir: &Path) -> Option<Lock> {
     })
 }
 
+/// Both files or neither: a password counts from the moment one of them is in its place, so
+/// nothing is moved there before everything that needs room on the disk has been written.
 fn write(dir: &Path, l: &Lock) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(l).map_err(|e| e.to_string())?;
-    for f in FILES {
-        write_whole(&dir.join(f), &json).map_err(|e| format!("The lock couldn't be saved: {e}"))?;
+    let [main, spare] = FILES.map(|f| dir.join(f));
+    let moved = |to: &Path| std::fs::rename(unfinished(to), to);
+    let done = write_beside(&main, &json)
+        .and_then(|_| write_beside(&spare, &json))
+        .and_then(|_| {
+            let before = std::fs::read(&spare).ok();
+            moved(&spare)?;
+            // The first file is the one that is asked, so the spare follows it back.
+            moved(&main).inspect_err(|_| {
+                let _ = match before {
+                    Some(old) => write_whole(&spare, &old),
+                    None => std::fs::remove_file(&spare),
+                };
+            })
+        });
+    if done.is_err() {
+        for f in [&main, &spare] {
+            let _ = std::fs::remove_file(unfinished(f));
+        }
     }
-    Ok(())
+    sync_folder_of(&main);
+    done.map_err(|e| format!("The lock couldn't be saved: {e}"))
 }
 
 pub fn is_locked(dir: &Path) -> bool {
@@ -196,14 +259,30 @@ fn wrap(password: &str, key: &[u8; 32], look: &Look) -> Result<Lock, String> {
     Ok(l)
 }
 
-/// Sets a password for the first time and returns the new key.
-pub fn create(dir: &Path, password: &str, look: &Look) -> Result<Key, String> {
+/// A password that doesn't count yet: first the library has to be encrypted with its key.
+pub struct NewLock {
+    pub key: Key,
+    lock: Lock,
+}
+
+impl NewLock {
+    /// From now on the password is asked for.
+    pub fn save(&self, dir: &Path) -> Result<(), String> {
+        write(dir, &self.lock)
+    }
+}
+
+/// Makes the key for a first password. Nothing is written yet.
+pub fn prepare(dir: &Path, password: &str, look: &Look) -> Result<NewLock, String> {
     if is_locked(dir) {
         return Err("There is already a password.".into());
     }
     let key: Zeroizing<[u8; 32]> = Zeroizing::new(Generate::generate());
-    write(dir, &wrap(password, &key, look)?)?;
-    Ok(Arc::new(key))
+    let lock = wrap(password, &key, look)?;
+    Ok(NewLock {
+        key: Arc::new(key),
+        lock,
+    })
 }
 
 pub fn unlock(dir: &Path, password: &str) -> Result<Key, Refused> {
@@ -224,10 +303,12 @@ pub fn change(dir: &Path, old: &str, new: &str) -> Result<(), Refused> {
 }
 
 /// Takes the lock away. Only once every library is readable again.
-pub fn remove(dir: &Path) {
-    for f in FILES {
-        let _ = std::fs::remove_file(dir.join(f));
+pub fn remove(dir: &Path) -> Result<(), String> {
+    for f in FILES.map(|f| dir.join(f)).iter().filter(|f| f.exists()) {
+        std::fs::remove_file(f).map_err(|e| format!("The lock couldn't be removed: {e}"))?;
     }
+    sync_folder_of(&dir.join(FILES[0]));
+    Ok(())
 }
 
 /// Held while a locked library is open: two windows would write over each other.
@@ -275,6 +356,12 @@ pub fn private_cache() -> PathBuf {
 mod tests {
     use super::*;
 
+    fn create(dir: &Path, password: &str, look: &Look) -> Result<Key, String> {
+        let new = prepare(dir, password, look)?;
+        new.save(dir)?;
+        Ok(new.key)
+    }
+
     fn dir(tag: &str) -> PathBuf {
         let d =
             std::env::temp_dir().join(format!("hometube-vault-{tag}-{}", crate::util::now_ms()));
@@ -321,6 +408,26 @@ mod tests {
         assert!(is_locked(&d));
         assert_eq!(unlock(&d, "first one").unwrap_err(), Refused::Wrong);
         assert!(unlock(&d, "second one").is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Something is in the way of the spare file, as a full disk would be.
+    #[test]
+    fn a_password_that_could_not_be_saved_does_not_count() {
+        let d = dir("half");
+        let block = d.join("lock.json.bak.tmp");
+        std::fs::create_dir_all(&block).unwrap();
+        assert!(create(&d, "first one", &Look::default()).is_err());
+        assert!(!is_locked(&d), "it said no, so nothing may ask for it");
+
+        std::fs::remove_dir(&block).unwrap();
+        create(&d, "first one", &Look::default()).unwrap();
+        std::fs::create_dir_all(&block).unwrap();
+        assert!(change(&d, "first one", "second one").is_err());
+        assert!(unlock(&d, "first one").is_ok(), "the old one still works");
+        assert!(unlock(&d, "second one").is_err());
+        std::fs::remove_file(d.join(FILES[0])).unwrap();
+        assert!(unlock(&d, "first one").is_ok(), "with the spare too");
         let _ = std::fs::remove_dir_all(&d);
     }
 

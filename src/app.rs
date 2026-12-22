@@ -421,6 +421,7 @@ impl App {
                 -1.0,
             )
         });
+        let toast = toast.or(store.note.take().map(|n| (n, -1.0)));
         // Respect the OS display scaling (`native_pixels_per_point`) and apply any user zoom on top.
         let zoom = opts
             .zoom
@@ -617,6 +618,10 @@ impl App {
             shot: Shot::default(),
             opts,
         };
+        if locked && !read_only {
+            // Usually long gone, unless HomeTube was cut off while the password was being set.
+            app.clear_watched_traces();
+        }
         let first = app.opts.open.clone();
         app.downloads.library.look(&app.download_root(), 0);
         app.open_tabs(ctx, first.as_deref());
@@ -3751,6 +3756,9 @@ impl eframe::App for App {
             app.tell_discord();
         });
         self.poll_password(ctx);
+        if let Some(note) = self.store.note.take() {
+            self.toast(&note);
+        }
         self.store.save_if_needed(false);
         if self.store.waiting() {
             ctx.request_repaint_after(Duration::from_secs(2));

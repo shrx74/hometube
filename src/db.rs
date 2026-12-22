@@ -2,6 +2,7 @@
 //! so disk I/O never blocks the UI thread, plus lossless one-time migration from `library.json`.
 
 use crate::api::Video;
+use crate::backups::Why;
 use crate::store::{BlockedChannel, Data, List, Note, Profile, Seen, Settings, Sub};
 use crate::vault::{self, Key};
 use rusqlite::{params, Connection, OpenFlags};
@@ -222,8 +223,13 @@ impl Db {
         if !read_only {
             let _ = std::fs::create_dir_all(dir);
         }
+        let plain = dir.join(DB_FILE);
+        // Not encrypted yet, because there was no room for that so far.
+        let still_readable = !path.exists() && plain.exists();
         let conn = if path.exists() {
             read_vault(&path, key)
+        } else if still_readable {
+            image_of_file(&plain).and_then(|img| from_image(&img))
         } else {
             Connection::open_in_memory()
                 .map_err(|e| e.to_string())
@@ -238,9 +244,18 @@ impl Db {
         }
         let (tx, rx) = mpsc::channel::<DbOp>();
         let (to, key) = (path.clone(), key.clone());
+        let folder = dir.to_path_buf();
         let worker = std::thread::spawn(move || {
+            let mut still_readable = still_readable;
+            let mut write = move |conn: &mut Connection| -> Result<(), String> {
+                write_vault(conn, &to, &key)?;
+                if std::mem::take(&mut still_readable) && read_vault(&to, &key).is_ok() {
+                    let _ = drop_readable(&folder);
+                }
+                Ok(())
+            };
             // When the changes so far have to be in the file.
-            let mut due: Option<Instant> = None;
+            let mut due = still_readable.then(Instant::now);
             loop {
                 let op = match due {
                     None => rx.recv().ok(),
@@ -249,7 +264,7 @@ impl Db {
                         Ok(op) => Some(op),
                         Err(mpsc::RecvTimeoutError::Disconnected) => None,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            due = write_vault(&mut conn, &to, &key)
+                            due = write(&mut conn)
                                 .err()
                                 .map(|_| Instant::now() + Duration::from_secs(30));
                             continue;
@@ -259,7 +274,7 @@ impl Db {
                 match op {
                     None | Some(DbOp::Shutdown) => break,
                     Some(DbOp::Flush(done)) => {
-                        if due.is_some() && write_vault(&mut conn, &to, &key).is_ok() {
+                        if due.is_some() && write(&mut conn).is_ok() {
                             due = None;
                         }
                         let _ = done.send(());
@@ -278,7 +293,7 @@ impl Db {
                 }
             }
             if due.is_some() {
-                let _ = write_vault(&mut conn, &to, &key);
+                let _ = write(&mut conn);
             }
         });
         (
@@ -403,56 +418,125 @@ fn write_vault(conn: &mut Connection, path: &Path, key: &Key) -> Result<(), Stri
     vault::write_whole(path, &vault::seal(key, FOR_LIBRARY, &img)).map_err(|e| e.to_string())
 }
 
-/// Encrypts the library in `dir` and takes the readable one away, once the encrypted one has
-/// been read back and is the same. Does nothing where that has already been done, so it can
-/// simply run again after a crash. The library must not be open.
-pub fn encrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
+/// Whether a folder holds a library that is readable, or that this key opens.
+pub fn can_be_read(dir: &Path, key: Option<&Key>) -> bool {
+    dir.join(DB_FILE).exists() || key.is_some_and(|k| read_vault(&dir.join(VAULT_FILE), k).is_ok())
+}
+
+/// The readable library as one piece, with what its write-ahead log still holds.
+fn image_of_file(plain: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let from = open_rw(plain).map_err(|e| e.to_string())?;
+    let mut mem = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    rusqlite::backup::Backup::new(&from, &mut mem)
+        .and_then(|b| b.run_to_completion(1000, Duration::ZERO, None))
+        .map_err(|e| e.to_string())?;
+    image_of(&mut mem)
+}
+
+/// First step of setting a password: writes the encrypted library beside the readable one and
+/// reads it back. Nothing is deleted, so whatever happens the library is still there.
+/// The library must not be open.
+pub fn seal_dir(dir: &Path, key: &Key) -> Result<(), String> {
     let plain = dir.join(DB_FILE);
     let locked = dir.join(VAULT_FILE);
     if !plain.exists() && dir.join(LEGACY_FILE).exists() && !locked.exists() {
         drop(Db::open(dir, false, None));
     }
     if plain.exists() {
-        if read_vault(&locked, key).is_err() {
-            if locked.exists() {
-                return Err(
-                    "There is an encrypted library that this password doesn't open.".into(),
-                );
-            }
-            let img = {
-                let from = open_rw(&plain).map_err(|e| e.to_string())?;
-                let mut mem = Connection::open_in_memory().map_err(|e| e.to_string())?;
-                rusqlite::backup::Backup::new(&from, &mut mem)
-                    .and_then(|b| b.run_to_completion(1000, Duration::ZERO, None))
-                    .map_err(|e| e.to_string())?;
-                image_of(&mut mem)?
-            };
-            vault::write_whole(&locked, &vault::seal(key, FOR_LIBRARY, &img))
-                .map_err(|e| e.to_string())?;
-            let back = std::fs::read(&locked).map_err(|e| e.to_string())?;
-            if vault::unseal(key, FOR_LIBRARY, &back).as_deref() != Some(&*img) {
-                let _ = std::fs::remove_file(&locked);
-                return Err("The encrypted library didn't read back the same.".into());
-            }
-        }
-        for end in ["-wal", "-shm", ""] {
-            let file = plain.with_file_name(format!("{DB_FILE}{end}"));
-            if file.exists() {
-                std::fs::remove_file(&file).map_err(|e| e.to_string())?;
-            }
-        }
+        // One that is there already is left over from a password that is gone.
+        vault::write_sealed(&locked, key, FOR_LIBRARY, &image_of_file(&plain)?)?;
+    } else if locked.exists() {
+        return Err("There is an encrypted library that this password doesn't open.".into());
     }
     // The library from before SQLite holds the same things.
-    let old = dir.join(LEGACY_BACKUP);
-    if let Ok(bytes) = std::fs::read(&old) {
-        vault::write_whole(
-            &dir.join(VAULT_BACKUP),
-            &vault::seal(key, FOR_BACKUP, &bytes),
-        )
-        .and_then(|_| std::fs::remove_file(&old))
-        .map_err(|e| e.to_string())?;
+    if let Ok(bytes) = std::fs::read(dir.join(LEGACY_BACKUP)) {
+        vault::write_sealed(&dir.join(VAULT_BACKUP), key, FOR_BACKUP, &bytes)?;
     }
-    Ok(())
+    crate::backups::seal_all(dir, key)
+}
+
+/// Last step of setting a password, once it counts: takes the readable library away.
+pub fn drop_readable(dir: &Path) -> Result<(), String> {
+    let plain = dir.join(DB_FILE);
+    let mut files: Vec<PathBuf> = ["-wal", "-shm", ""]
+        .iter()
+        .map(|end| plain.with_file_name(format!("{DB_FILE}{end}")))
+        .collect();
+    files.push(dir.join(LEGACY_BACKUP));
+    // Half of one, if HomeTube was cut off while writing it.
+    files.push(dir.join(format!("{DB_FILE}.tmp")));
+    files.push(dir.join(format!("{LEGACY_BACKUP}.tmp")));
+    for file in files.iter().filter(|f| f.is_file()) {
+        std::fs::remove_file(file).map_err(|e| e.to_string())?;
+    }
+    crate::backups::drop_readable(dir)
+}
+
+/// What a library with a password looks like is: encrypted, and nothing readable beside it.
+/// Puts that right after HomeTube was cut off, or couldn't finish, while a password was being
+/// set or removed. Nothing readable goes before the same is known to be there encrypted. The
+/// answer says what happened, if it was more than tidying up.
+pub fn finish_sealing(dir: &Path, key: &Key) -> Result<Option<&'static str>, String> {
+    let plain = dir.join(DB_FILE);
+    let locked = dir.join(VAULT_FILE);
+    let mut note = None;
+    match (plain.exists(), locked.exists()) {
+        (true, true) => match read_vault(&locked, key) {
+            Ok(sealed) => {
+                let image = image_of_file(&plain)?;
+                if !same_content(&from_image(&image)?, &sealed) {
+                    let data = load_all(&from_image(&image)?).map_err(|e| e.to_string())?;
+                    crate::backups::keep(dir, Some(key), Why::Found, &data)?;
+                    note = Some("A readable library lay beside your encrypted one. HomeTube encrypted it and put it in the \"backups\" folder.");
+                }
+            }
+            // From a password that is gone; the readable library is the one that was used since.
+            Err(_) => {
+                let aside = crate::backups::set_aside(dir, &locked)?;
+                seal_dir(dir, key).inspect_err(|_| {
+                    let _ = std::fs::rename(&aside, &locked);
+                })?;
+            }
+        },
+        (true, false) => seal_dir(dir, key)?,
+        (false, false) if dir.join(LEGACY_FILE).exists() => seal_dir(dir, key)?,
+        _ => {}
+    }
+    if let Ok(bytes) = std::fs::read(dir.join(LEGACY_BACKUP)) {
+        vault::write_sealed(&dir.join(VAULT_BACKUP), key, FOR_BACKUP, &bytes)?;
+    }
+    crate::backups::seal_all(dir, key)?;
+    drop_readable(dir)?;
+    Ok(note)
+}
+
+/// Whether two libraries hold the same, however their files are laid out.
+fn same_content(a: &Connection, b: &Connection) -> bool {
+    use rusqlite::types::Value;
+    fn tables(c: &Connection) -> rusqlite::Result<Vec<String>> {
+        c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
+            .query_map([], |r| r.get(0))?
+            .collect()
+    }
+    fn all(c: &Connection, table: &str) -> rusqlite::Result<Vec<Vec<Value>>> {
+        let mut st = c.prepare(&format!("SELECT * FROM \"{table}\""))?;
+        let n = st.column_count();
+        let rows = st.query_map([], |r| (0..n).map(|i| r.get(i)).collect())?;
+        rows.collect()
+    }
+    let compare = || -> rusqlite::Result<bool> {
+        let names = tables(a)?;
+        if names != tables(b)? {
+            return Ok(false);
+        }
+        for t in &names {
+            if all(a, t)? != all(b, t)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    compare().unwrap_or(false)
 }
 
 /// Makes the library in `dir` readable again. The library must not be open.
@@ -463,6 +547,13 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
         let img =
             vault::unseal(key, FOR_LIBRARY, &sealed).ok_or("The library can't be decrypted.")?;
         let plain = dir.join(DB_FILE);
+        // A log from an older library must not be taken for this one's.
+        for end in ["-wal", "-shm"] {
+            let log = plain.with_file_name(format!("{DB_FILE}{end}"));
+            if log.exists() {
+                std::fs::remove_file(&log).map_err(|e| e.to_string())?;
+            }
+        }
         vault::write_whole(&plain, &img).map_err(|e| e.to_string())?;
         open_rw(&plain)
             .and_then(|c| c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)))
@@ -475,14 +566,18 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
             vault::write_whole(&dir.join(LEGACY_BACKUP), &bytes).map_err(|e| e.to_string())?;
         }
     }
-    Ok(())
+    crate::backups::open_all(dir, key)
 }
 
-/// The last step of taking a password away, after every library is readable again.
+/// Deletes the encrypted library where the readable one is beside it: the last step of taking a
+/// password away, and what is left when setting one didn't work.
 pub fn forget_vault(dir: &Path) {
-    for f in [VAULT_FILE, VAULT_BACKUP] {
-        let _ = std::fs::remove_file(dir.join(f));
+    for (sealed, plain) in [(VAULT_FILE, DB_FILE), (VAULT_BACKUP, LEGACY_BACKUP)] {
+        if dir.join(plain).exists() {
+            let _ = std::fs::remove_file(dir.join(sealed));
+        }
     }
+    crate::backups::drop_sealed(dir);
 }
 
 fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
@@ -1607,9 +1702,11 @@ mod tests {
         std::fs::write(dir.join(LEGACY_BACKUP), secret).unwrap();
 
         let key: Key = std::sync::Arc::new(zeroize::Zeroizing::new([3; 32]));
-        encrypt_dir(&dir, &key).unwrap();
+        seal_dir(&dir, &key).unwrap();
+        assert!(dir.join(DB_FILE).exists(), "nothing is deleted yet");
         // Again, as after a crash: nothing changes.
-        encrypt_dir(&dir, &key).unwrap();
+        assert_eq!(finish_sealing(&dir, &key), Ok(None));
+        assert_eq!(finish_sealing(&dir, &key), Ok(None));
         let readable = |dir: &Path| {
             std::fs::read_dir(dir).unwrap().flatten().any(|e| {
                 let bytes = std::fs::read(e.path()).unwrap_or_default();
