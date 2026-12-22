@@ -1,6 +1,7 @@
 //! The video engine: libmpv, loaded at run time with zero-copy OpenGL rendering on `Glow`
 //! (automatically falling back to software `"sw"` rendering on `wgpu` or if GL init fails).
 
+use crate::stream::Order;
 use eframe::egui::{Color32, ColorImage, Context, TextureId};
 use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
@@ -254,6 +255,7 @@ pub struct Player {
     threads: Vec<JoinHandle<()>>,
     gl_state: Option<GlState>,
     seen: u64,
+    order: Mutex<Order>,
 }
 
 fn c(s: &str) -> CString {
@@ -440,6 +442,7 @@ impl Player {
             threads,
             gl_state,
             seen: 0,
+            order: Mutex::default(),
         })
     }
 
@@ -548,7 +551,14 @@ impl Player {
         };
     }
 
-    fn load_inner(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
+    fn load_inner(
+        &self,
+        url: &str,
+        audio: Option<&str>,
+        start: f64,
+        audio_only: bool,
+        order: Order,
+    ) {
         *self.shared.status.lock().unwrap() = Status::default();
         self.set("vid", if audio_only { "no" } else { "auto" });
         self.run(&["change-list", "audio-files", "clr", ""], true);
@@ -567,6 +577,13 @@ impl Player {
         self.set("sid", "no");
         self.set("pause", "no");
         self.run(&["loadfile", url, "replace"], false);
+        self.now_playing(order);
+    }
+
+    /// Ends what is still waiting for the video before. Only after the engine was told about the
+    /// new one, or it would take that for a fault of the new one.
+    fn now_playing(&self, order: Order) {
+        std::mem::replace(&mut *self.order.lock().unwrap(), order).give_up();
     }
 
     pub fn load(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
@@ -579,13 +596,14 @@ impl Player {
         }
         // Lists of pieces have addresses of their own in them, which the engine follows itself.
         let plain = |u: &str| u.contains("/videoplayback") && !u.contains(".m3u8");
+        let order = Order::default();
         if plain(url) && audio.is_none_or(plain) {
             let proxy = self.shared.proxy.lock().unwrap().clone();
-            let url = crate::stream::name(url, &proxy);
-            let audio = audio.map(|a| crate::stream::name(a, &proxy));
-            self.load_inner(&url, audio.as_deref(), start, audio_only);
+            let url = order.name(url, &proxy);
+            let audio = audio.map(|a| order.name(a, &proxy));
+            self.load_inner(&url, audio.as_deref(), start, audio_only, order);
         } else {
-            self.load_inner(url, audio, start, audio_only);
+            self.load_inner(url, audio, start, audio_only, order);
         }
     }
 
@@ -597,16 +615,17 @@ impl Player {
             };
             return;
         };
-        self.load_inner(path_str, None, start, audio_only);
+        self.load_inner(path_str, None, start, audio_only, Order::default());
     }
 
     #[cfg(test)]
     fn load_raw(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
-        self.load_inner(url, audio, start, audio_only);
+        self.load_inner(url, audio, start, audio_only, Order::default());
     }
 
     pub fn stop(&self) {
         self.run(&["stop"], false);
+        self.now_playing(Order::default());
         *self.shared.status.lock().unwrap() = Status::default();
         *self.shared.frame.lock().unwrap() = None;
         self.shared.frame_no.fetch_add(1, Ordering::SeqCst);
@@ -903,6 +922,7 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.shared.quit.store(true, Ordering::SeqCst);
         self.shared.poke();
+        self.now_playing(Order::default());
         unsafe { (self.fns.wakeup)(self.handle.0) };
         if let Some(gs) = self.gl_state.take() {
             unsafe {
@@ -1263,6 +1283,35 @@ fn renders_video() {
         }
     }
     panic!("No video frame arrived");
+}
+
+#[test]
+#[ignore = "Requires libmpv"]
+fn a_silent_server_holds_up_neither_the_next_video_nor_the_end() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/videoplayback", l.local_addr().unwrap());
+    std::thread::spawn(move || l.incoming().collect::<Vec<_>>());
+    let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+
+    let p = Player::new(&Context::default(), true, None, Path::new("")).unwrap();
+    p.load(&format!("{url}?a"), None, 0.0, false);
+    nap(700);
+    let began = std::time::Instant::now();
+    p.stop();
+    p.load_raw("av://lavfi:testsrc=size=320x180:rate=30", None, 0.0, false);
+    while !p.status().loaded && began.elapsed().as_secs() < 20 {
+        nap(10);
+    }
+    let next = began.elapsed();
+    let error = p.status().error;
+
+    p.load(&format!("{url}?b"), Some(&format!("{url}?c")), 0.0, false);
+    nap(700);
+    let began = std::time::Instant::now();
+    drop(p);
+    let end = began.elapsed();
+    println!("next video after {next:?}, end after {end:?}, error {error:?}");
+    assert!(next.as_secs_f32() < 2.0 && end.as_secs_f32() < 2.0 && error.is_none());
 }
 
 #[cfg(test)]

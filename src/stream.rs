@@ -63,6 +63,42 @@ struct Source {
     /// It stopped coming before its end.
     lost: AtomicBool,
     taken: AtomicBool,
+    /// Set once the engine has it open; from then on the engine closes it.
+    in_use: AtomicBool,
+    order: OnceLock<Order>,
+}
+
+/// What a player was last told to play. Each player has its own, so letting go of one leaves
+/// the others alone.
+#[derive(Clone, Default)]
+pub struct Order(Arc<AtomicBool>);
+
+impl Order {
+    /// The name under which the engine can open this address. Fetching begins at once.
+    pub fn name(&self, url: &str, proxy: &str) -> String {
+        let s = open(url, proxy);
+        let _ = s.order.set(self.clone());
+        s.taken.store(true, Ordering::SeqCst);
+        format!("{}://{}", PROTOCOL.to_str().unwrap_or("hometube"), s.id)
+    }
+
+    /// The player has moved on or is going away. The engine can't end the wait for a server
+    /// that doesn't answer, so that ends here, and what was never opened is let go.
+    pub fn give_up(&self) {
+        self.0.store(true, Ordering::SeqCst);
+        let all = known().lock().unwrap();
+        for s in all.iter() {
+            if s.order.get().is_some_and(|o| Arc::ptr_eq(&o.0, &self.0))
+                && !s.in_use.load(Ordering::SeqCst)
+            {
+                s.close();
+            }
+        }
+    }
+
+    fn given_up(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 fn known() -> &'static Mutex<VecDeque<Arc<Source>>> {
@@ -115,6 +151,8 @@ impl Source {
             refused: AtomicBool::new(false),
             lost: AtomicBool::new(false),
             taken: AtomicBool::new(false),
+            in_use: AtomicBool::new(false),
+            order: OnceLock::new(),
         });
         let mut all = known().lock().unwrap();
         all.push_back(s.clone());
@@ -342,13 +380,6 @@ fn open(url: &str, proxy: &str) -> Arc<Source> {
     })
 }
 
-/// The name under which the engine can open this address. Fetching begins at once.
-pub fn name(url: &str, proxy: &str) -> String {
-    let s = open(url, proxy);
-    s.taken.store(true, Ordering::SeqCst);
-    format!("{}://{}", PROTOCOL.to_str().unwrap_or("hometube"), s.id)
-}
-
 fn last(url: &str) -> Option<Arc<Source>> {
     known()
         .lock()
@@ -453,9 +484,10 @@ impl Reader {
     /// Waits until the server has answered. False if it won't.
     fn ready(&self) -> bool {
         let s = &self.from;
+        let given_up = || s.order.get().is_some_and(Order::given_up);
         let mut st = s.state.lock().unwrap();
         loop {
-            if st.failed || st.closed || self.stop.load(Ordering::SeqCst) {
+            if st.failed || st.closed || given_up() {
                 return false;
             }
             if st.size.is_some() || st.pieces.values().any(|p| !p.data.is_empty() || p.done) {
@@ -481,9 +513,14 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
     let Some(mut from) = from else {
         return LOADING_FAILED;
     };
+    let order = from.order.get().cloned().unwrap_or_default();
+    if order.given_up() {
+        return LOADING_FAILED;
+    }
     if from.state.lock().unwrap().closed {
         // Opened before and let go, as when a video repeats.
         from = Source::new(&from.url.clone(), &from.proxy.clone());
+        let _ = from.order.set(order);
         from.taken.store(true, Ordering::SeqCst);
         from.want(&mut from.state.lock().unwrap(), 0, 1);
     }
@@ -497,6 +534,7 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
         r.from.close();
         return LOADING_FAILED;
     }
+    r.from.in_use.store(true, Ordering::SeqCst);
     unsafe {
         *info = Info {
             cookie: hand_out(r),
@@ -554,6 +592,7 @@ pub unsafe fn teach(add: AddFn, handle: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
@@ -672,6 +711,24 @@ mod tests {
         assert_eq!(r.read(&mut [0; 10]), None);
     }
 
+    fn empty() -> Info {
+        Info {
+            cookie: std::ptr::null_mut(),
+            read: None,
+            seek: None,
+            size: None,
+            close: None,
+            cancel: None,
+        }
+    }
+
+    /// Opens a file as the engine does.
+    fn engine_opens(name: &str) -> Option<Info> {
+        let (uri, mut info) = (CString::new(name).unwrap(), empty());
+        let r = unsafe { on_open(std::ptr::null_mut(), uri.as_ptr() as *mut _, &mut info) };
+        (r == 0).then_some(info)
+    }
+
     #[test]
     fn a_cancel_after_the_end_or_during_it_does_nothing() {
         let from = reader(&format!("{}/end", serve(sample(), 0, true))).from;
@@ -704,6 +761,56 @@ mod tests {
             assert!(next.iter().all(|b| b.iter().all(|x| *x == 0x55)));
             assert!(opened(n).is_none());
         }
+    }
+
+    /// Takes every request and never answers.
+    fn silent() -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || l.incoming().collect::<Vec<_>>());
+        at
+    }
+
+    #[test]
+    fn a_player_that_moves_on_ends_its_own_wait_and_no_other() {
+        let base = silent();
+        let (mine, other) = (Order::default(), Order::default());
+        let wait = |o: &Order, what: &str| {
+            let name = o.name(&format!("{base}/{what}"), "");
+            std::thread::spawn(move || {
+                let began = Instant::now();
+                (engine_opens(&name).is_some(), began.elapsed())
+            })
+        };
+        let (a, b) = (wait(&mine, "a"), wait(&other, "b"));
+        let late = mine.name(&format!("{base}/late"), "");
+        std::thread::sleep(Duration::from_millis(300));
+        mine.give_up();
+        let (opened, took) = a.join().unwrap();
+        assert!(!opened && took < Duration::from_secs(2), "{took:?}");
+        // The engine may only get round to the next one afterwards.
+        let began = Instant::now();
+        assert!(engine_opens(&late).is_none());
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(!b.is_finished());
+        other.give_up();
+        assert!(b.join().unwrap().1 < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn files_of_a_skipped_video_are_let_go() {
+        let base = serve(sample(), 0, true);
+        let (skipped, playing) = (Order::default(), Order::default());
+        let url = |what: &str| format!("{base}/{what}");
+        skipped.name(&url("skipped"), "");
+        let f = engine_opens(&playing.name(&url("playing"), "")).unwrap();
+        skipped.give_up();
+        playing.give_up();
+        assert!(last(&url("skipped")).unwrap().state.lock().unwrap().closed);
+        // The engine still has this one, and closes it itself.
+        assert!(!last(&url("playing")).unwrap().state.lock().unwrap().closed);
+        unsafe { f.close.unwrap()(f.cookie) };
+        assert!(last(&url("playing")).unwrap().state.lock().unwrap().closed);
     }
 
     #[test]
