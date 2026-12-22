@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,42 @@ struct Source {
     /// It stopped coming before its end.
     lost: AtomicBool,
     taken: AtomicBool,
+    /// Set once the engine has it open; from then on the engine closes it.
+    in_use: AtomicBool,
+    order: OnceLock<Order>,
+}
+
+/// What a player was last told to play. Each player has its own, so letting go of one leaves
+/// the others alone.
+#[derive(Clone, Default)]
+pub struct Order(Arc<AtomicBool>);
+
+impl Order {
+    /// The name under which the engine can open this address. Fetching begins at once.
+    pub fn name(&self, url: &str, proxy: &str) -> String {
+        let s = open(url, proxy);
+        let _ = s.order.set(self.clone());
+        s.taken.store(true, Ordering::SeqCst);
+        format!("{}://{}", PROTOCOL.to_str().unwrap_or("hometube"), s.id)
+    }
+
+    /// The player has moved on or is going away. The engine can't end the wait for a server
+    /// that doesn't answer, so that ends here, and what was never opened is let go.
+    pub fn give_up(&self) {
+        self.0.store(true, Ordering::SeqCst);
+        let all = known().lock().unwrap();
+        for s in all.iter() {
+            if s.order.get().is_some_and(|o| Arc::ptr_eq(&o.0, &self.0))
+                && !s.in_use.load(Ordering::SeqCst)
+            {
+                s.close();
+            }
+        }
+    }
+
+    fn given_up(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 fn known() -> &'static Mutex<VecDeque<Arc<Source>>> {
@@ -115,6 +151,8 @@ impl Source {
             refused: AtomicBool::new(false),
             lost: AtomicBool::new(false),
             taken: AtomicBool::new(false),
+            in_use: AtomicBool::new(false),
+            order: OnceLock::new(),
         });
         let mut all = known().lock().unwrap();
         all.push_back(s.clone());
@@ -342,13 +380,6 @@ fn open(url: &str, proxy: &str) -> Arc<Source> {
     })
 }
 
-/// The name under which the engine can open this address. Fetching begins at once.
-pub fn name(url: &str, proxy: &str) -> String {
-    let s = open(url, proxy);
-    s.taken.store(true, Ordering::SeqCst);
-    format!("{}://{}", PROTOCOL.to_str().unwrap_or("hometube"), s.id)
-}
-
 fn last(url: &str) -> Option<Arc<Source>> {
     known()
         .lock()
@@ -383,6 +414,25 @@ pub struct Info {
 
 pub type OpenFn = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut Info) -> c_int;
 pub type AddFn = unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void, OpenFn) -> c_int;
+
+/// The files the engine has open, by number. It is only ever given the number: some versions
+/// cancel a file they have closed already, or are just closing, and then find nothing here.
+fn open_files() -> &'static Mutex<BTreeMap<usize, Arc<Reader>>> {
+    static OPEN: OnceLock<Mutex<BTreeMap<usize, Arc<Reader>>>> = OnceLock::new();
+    OPEN.get_or_init(Default::default)
+}
+
+fn hand_out(r: Reader) -> *mut c_void {
+    // Never the same number twice, and never 0.
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    open_files().lock().unwrap().insert(n, Arc::new(r));
+    n as *mut c_void
+}
+
+fn opened(n: *mut c_void) -> Option<Arc<Reader>> {
+    open_files().lock().unwrap().get(&(n as usize)).cloned()
+}
 
 struct Reader {
     from: Arc<Source>,
@@ -434,9 +484,10 @@ impl Reader {
     /// Waits until the server has answered. False if it won't.
     fn ready(&self) -> bool {
         let s = &self.from;
+        let given_up = || s.order.get().is_some_and(Order::given_up);
         let mut st = s.state.lock().unwrap();
         loop {
-            if st.failed || st.closed || self.stop.load(Ordering::SeqCst) {
+            if st.failed || st.closed || given_up() {
                 return false;
             }
             if st.size.is_some() || st.pieces.values().any(|p| !p.data.is_empty() || p.done) {
@@ -462,9 +513,14 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
     let Some(mut from) = from else {
         return LOADING_FAILED;
     };
+    let order = from.order.get().cloned().unwrap_or_default();
+    if order.given_up() {
+        return LOADING_FAILED;
+    }
     if from.state.lock().unwrap().closed {
         // Opened before and let go, as when a video repeats.
         from = Source::new(&from.url.clone(), &from.proxy.clone());
+        let _ = from.order.set(order);
         from.taken.store(true, Ordering::SeqCst);
         from.want(&mut from.state.lock().unwrap(), 0, 1);
     }
@@ -478,9 +534,10 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
         r.from.close();
         return LOADING_FAILED;
     }
+    r.from.in_use.store(true, Ordering::SeqCst);
     unsafe {
         *info = Info {
-            cookie: Box::into_raw(Box::new(r)) as *mut c_void,
+            cookie: hand_out(r),
             read: Some(on_read),
             seek: Some(on_seek),
             size: Some(on_size),
@@ -491,35 +548,37 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
     0
 }
 
-unsafe extern "C" fn on_read(r: *mut c_void, buf: *mut c_char, n: u64) -> i64 {
-    let r = unsafe { &*(r as *const Reader) };
-    let out = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, n as usize) };
-    r.read(out).map_or(-1, |n| n as i64)
+unsafe extern "C" fn on_read(n: *mut c_void, buf: *mut c_char, len: u64) -> i64 {
+    let out = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+    opened(n)
+        .and_then(|r| r.read(out))
+        .map_or(-1, |got| got as i64)
 }
 
-unsafe extern "C" fn on_seek(r: *mut c_void, to: i64) -> i64 {
-    let r = unsafe { &*(r as *const Reader) };
+unsafe extern "C" fn on_seek(n: *mut c_void, to: i64) -> i64 {
+    let Some(r) = opened(n) else { return -1 };
     r.pos.store(to.max(0) as u64, Ordering::SeqCst);
     r.run.store(0, Ordering::SeqCst);
     to.max(0)
 }
 
-unsafe extern "C" fn on_size(r: *mut c_void) -> i64 {
-    let r = unsafe { &*(r as *const Reader) };
-    let size = r.from.state.lock().unwrap().size;
+unsafe extern "C" fn on_size(n: *mut c_void) -> i64 {
+    let size = opened(n).and_then(|r| r.from.state.lock().unwrap().size);
     size.map_or(-1, |s| s as i64)
 }
 
-unsafe extern "C" fn on_cancel(r: *mut c_void) {
-    let r = unsafe { &*(r as *const Reader) };
+unsafe extern "C" fn on_cancel(n: *mut c_void) {
+    let Some(r) = opened(n) else { return };
     r.stop.store(true, Ordering::SeqCst);
     let _st = r.from.state.lock().unwrap();
     r.from.news.notify_all();
 }
 
-unsafe extern "C" fn on_close(r: *mut c_void) {
-    let r = unsafe { Box::from_raw(r as *mut Reader) };
-    r.from.close();
+unsafe extern "C" fn on_close(n: *mut c_void) {
+    let r = open_files().lock().unwrap().remove(&(n as usize));
+    if let Some(r) = r {
+        r.from.close();
+    }
 }
 
 /// Teaches an engine to open the names that `name` gives out.
@@ -533,6 +592,7 @@ pub unsafe fn teach(add: AddFn, handle: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
@@ -622,9 +682,10 @@ mod tests {
     #[test]
     fn jumps_land_where_they_should() {
         let data = sample();
-        let r = reader(&format!("{}/b", serve(data.clone(), 0, true)));
+        let n = hand_out(reader(&format!("{}/b", serve(data.clone(), 0, true))));
+        let r = opened(n).unwrap();
         for at in [2_000_000usize, 5, 1_048_570, data.len() - 3, data.len()] {
-            unsafe { on_seek(&r as *const Reader as *mut c_void, at as i64) };
+            unsafe { on_seek(n, at as i64) };
             let mut buf = [0; 3];
             let mut got = Vec::new();
             while got.len() < 3 {
@@ -648,6 +709,108 @@ mod tests {
         let r = reader(&format!("{base}/c"));
         r.stop.store(true, Ordering::SeqCst);
         assert_eq!(r.read(&mut [0; 10]), None);
+    }
+
+    fn empty() -> Info {
+        Info {
+            cookie: std::ptr::null_mut(),
+            read: None,
+            seek: None,
+            size: None,
+            close: None,
+            cancel: None,
+        }
+    }
+
+    /// Opens a file as the engine does.
+    fn engine_opens(name: &str) -> Option<Info> {
+        let (uri, mut info) = (CString::new(name).unwrap(), empty());
+        let r = unsafe { on_open(std::ptr::null_mut(), uri.as_ptr() as *mut _, &mut info) };
+        (r == 0).then_some(info)
+    }
+
+    #[test]
+    fn a_cancel_after_the_end_or_during_it_does_nothing() {
+        let from = reader(&format!("{}/end", serve(sample(), 0, true))).from;
+        for i in 0..2000 {
+            let n = hand_out(Reader {
+                from: from.clone(),
+                pos: AtomicU64::new(0),
+                run: AtomicU64::new(0),
+                stop: AtomicBool::new(false),
+            });
+            if i % 2 == 0 {
+                // At the same moment, from two threads, as the engine may do.
+                let (there, here) = (n as usize, Arc::new(std::sync::Barrier::new(2)));
+                let at_once = here.clone();
+                let other = std::thread::spawn(move || {
+                    at_once.wait();
+                    unsafe { on_cancel(there as *mut c_void) };
+                });
+                here.wait();
+                unsafe { on_close(n) };
+                other.join().unwrap();
+            } else {
+                unsafe { on_close(n) };
+            }
+            // Whatever takes the place of the closed file in memory must stay as it is.
+            let next: Vec<_> = (0..8)
+                .map(|_| Box::new([0x55u8; size_of::<Reader>()]))
+                .collect();
+            unsafe { on_cancel(n) };
+            assert!(next.iter().all(|b| b.iter().all(|x| *x == 0x55)));
+            assert!(opened(n).is_none());
+        }
+    }
+
+    /// Takes every request and never answers.
+    fn silent() -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || l.incoming().collect::<Vec<_>>());
+        at
+    }
+
+    #[test]
+    fn a_player_that_moves_on_ends_its_own_wait_and_no_other() {
+        let base = silent();
+        let (mine, other) = (Order::default(), Order::default());
+        let wait = |o: &Order, what: &str| {
+            let name = o.name(&format!("{base}/{what}"), "");
+            std::thread::spawn(move || {
+                let began = Instant::now();
+                (engine_opens(&name).is_some(), began.elapsed())
+            })
+        };
+        let (a, b) = (wait(&mine, "a"), wait(&other, "b"));
+        let late = mine.name(&format!("{base}/late"), "");
+        std::thread::sleep(Duration::from_millis(300));
+        mine.give_up();
+        let (opened, took) = a.join().unwrap();
+        assert!(!opened && took < Duration::from_secs(2), "{took:?}");
+        // The engine may only get round to the next one afterwards.
+        let began = Instant::now();
+        assert!(engine_opens(&late).is_none());
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(!b.is_finished());
+        other.give_up();
+        assert!(b.join().unwrap().1 < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn files_of_a_skipped_video_are_let_go() {
+        let base = serve(sample(), 0, true);
+        let (skipped, playing) = (Order::default(), Order::default());
+        let url = |what: &str| format!("{base}/{what}");
+        skipped.name(&url("skipped"), "");
+        let f = engine_opens(&playing.name(&url("playing"), "")).unwrap();
+        skipped.give_up();
+        playing.give_up();
+        assert!(last(&url("skipped")).unwrap().state.lock().unwrap().closed);
+        // The engine still has this one, and closes it itself.
+        assert!(!last(&url("playing")).unwrap().state.lock().unwrap().closed);
+        unsafe { f.close.unwrap()(f.cookie) };
+        assert!(last(&url("playing")).unwrap().state.lock().unwrap().closed);
     }
 
     #[test]
