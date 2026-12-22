@@ -258,6 +258,12 @@ pub struct Player {
     order: Mutex<Order>,
 }
 
+/// The engine raises its volume to the third power, so half of it would be an eighth of the
+/// sound. This undoes that: half the slider is half the sound, and 2.0 is twice as much.
+fn engine_volume(slider: f32) -> f64 {
+    100.0 * f64::from(slider.max(0.0)).cbrt()
+}
+
 fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
@@ -664,7 +670,7 @@ impl Player {
     }
 
     pub fn set_volume(&self, volume: f32, muted: bool) {
-        self.set("volume", &format!("{:.0}", volume * 100.0));
+        self.set("volume", &format!("{:.2}", engine_volume(volume)));
         self.set("mute", if muted { "yes" } else { "no" });
     }
 
@@ -1314,6 +1320,44 @@ fn a_silent_server_holds_up_neither_the_next_video_nor_the_end() {
     assert!(next.as_secs_f32() < 2.0 && end.as_secs_f32() < 2.0 && error.is_none());
 }
 
+/// Listens to what the engine really gives out.
+#[test]
+#[ignore = "Requires libmpv"]
+fn half_the_slider_is_half_the_sound() {
+    let loudest = |slider: f32| {
+        let file = std::env::temp_dir().join(format!("hometube-sound-{}", std::process::id()));
+        let options = vec![
+            ("config", "no"),
+            ("vo", "libmpv"),
+            ("idle", "yes"),
+            ("volume-max", "200"),
+            ("ao", "pcm"),
+            ("ao-pcm-waveheader", "no"),
+            ("ao-pcm-file", file.to_str().unwrap()),
+            ("audio-format", "s16"),
+        ];
+        let p = Player::new_with_options(&Context::default(), options, None, [640, 360]).unwrap();
+        p.set_volume(slider, false);
+        p.load_raw("av://lavfi:sine=frequency=440:duration=1", None, 0.0, false);
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(p);
+        let bytes = std::fs::read(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let samples = bytes.as_chunks::<2>().0.iter();
+        samples
+            .map(|b| i16::from_le_bytes(*b).unsigned_abs())
+            .max()
+            .unwrap() as f32
+    };
+    let full = loudest(1.0);
+    let heard = [0.25, 0.5, 0.66, 1.5, 2.0].map(|s| (s, loudest(s) / full));
+    println!("{heard:?}");
+    assert!(
+        heard.iter().all(|(s, got)| (s - got).abs() < 0.02),
+        "{heard:?}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1337,6 +1381,17 @@ mod tests {
             one
         );
         assert_eq!(std::mem::offset_of!(OpenglInitParams, extra_exts), 2 * one);
+    }
+
+    #[test]
+    fn the_volume_slider_is_even() {
+        for slider in [0.0, 0.01, 0.25, 0.5, 0.66, 1.0, 1.5, 2.0] {
+            let heard = (engine_volume(slider) / 100.0).powi(3);
+            assert!((heard - f64::from(slider)).abs() < 1e-6, "{slider} {heard}");
+        }
+        assert_eq!(engine_volume(1.0), 100.0);
+        // Louder than this would be cut off by the engine's limit.
+        assert!(engine_volume(2.0) < 200.0);
     }
 
     #[test]
