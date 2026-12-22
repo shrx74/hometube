@@ -87,6 +87,9 @@ The Windows version is new and has had little testing on real computers. Please
 On Linux, run the install command again. It updates both the app and the server. On Windows,
 download and open the newest installer.
 
+HomeTube tells you when a new version is out (Settings › General). To install the code from your own
+copy of this repository instead of the newest release, run `./install.sh --no-server` inside it.
+
 ## Uninstall
 
 On Windows, remove HomeTube in Settings, under Apps. On Linux, run:

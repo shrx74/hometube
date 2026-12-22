@@ -1,5 +1,6 @@
 //! The video player and the page around it.
 
+use crate::live::Live;
 use crate::api::*;
 use crate::app::{cx, App};
 use crate::chat::LiveChat;
@@ -118,6 +119,9 @@ pub struct Watch {
     /// User toggled "Show original title/thumbnail" for DeArrow on this watch page.
     show_original_branding: bool,
     chat: Option<LiveChat>,
+    live: Live,
+    /// Opened again by itself because the livestream broke off.
+    rejoined: bool,
 }
 
 pub struct Screen {
@@ -346,69 +350,82 @@ impl App {
             let dl = self.downloads.clone();
             let strict_server_only = self.store.data.settings.strict_server_only;
             let allow_ytdlp = self.downloads.allowed && !strict_server_only;
+            let on_air = video.live;
             (
-                Load::start(ctx, move || match api.details(&id, via) {
-                    Ok(mut d) => {
-                        let empty =
-                            d.qualities.is_empty() && d.hls.is_none() && d.dash.is_none();
-                        if (d.video.live || empty) && !d.video.upcoming {
-                            if allow_ytdlp {
-                                match dl.fetch_ytdlp_details(&id) {
-                                    Ok(yt) => {
-                                        if yt.hls.is_some() {
-                                            d.hls = yt.hls;
+                Load::start(ctx, move || {
+                    // The server has no addresses for livestreams, so both are asked at once.
+                    let early = (on_air && allow_ytdlp).then(|| {
+                        let (dl, id) = (dl.clone(), id.clone());
+                        std::thread::spawn(move || dl.fetch_ytdlp_details(&id))
+                    });
+                    let ask = |early: Option<std::thread::JoinHandle<_>>| {
+                        early
+                            .and_then(|t| t.join().ok())
+                            .unwrap_or_else(|| dl.fetch_ytdlp_details(&id))
+                    };
+                    match api.details(&id, via) {
+                        Ok(mut d) => {
+                            let empty =
+                                d.qualities.is_empty() && d.hls.is_none() && d.dash.is_none();
+                            if (d.video.live || empty) && !d.video.upcoming {
+                                if allow_ytdlp {
+                                    match ask(early) {
+                                        Ok(yt) => {
+                                            if yt.hls.is_some() {
+                                                d.hls = yt.hls;
+                                            }
+                                            if !yt.qualities.is_empty() {
+                                                d.qualities = yt.qualities;
+                                            }
+                                            if yt.audio.is_some() {
+                                                d.audio = yt.audio;
+                                            }
+                                            if !yt.audio_tracks.is_empty() {
+                                                d.audio_tracks = yt.audio_tracks;
+                                            }
+                                            if yt.video.live {
+                                                d.video.live = true;
+                                            }
+                                            if d.hls.is_some()
+                                                || !d.qualities.is_empty()
+                                                || d.dash.is_some()
+                                            {
+                                                d.problem = None;
+                                            }
                                         }
-                                        if !yt.qualities.is_empty() {
-                                            d.qualities = yt.qualities;
-                                        }
-                                        if yt.audio.is_some() {
-                                            d.audio = yt.audio;
-                                        }
-                                        if !yt.audio_tracks.is_empty() {
-                                            d.audio_tracks = yt.audio_tracks;
-                                        }
-                                        if yt.video.live {
-                                            d.video.live = true;
-                                        }
-                                        if d.hls.is_some()
-                                            || !d.qualities.is_empty()
-                                            || d.dash.is_some()
-                                        {
-                                            d.problem = None;
+                                        Err(e) => {
+                                            if d.video.live {
+                                                d.problem =
+                                                    Some(format!("Couldn't open this livestream: {e}"));
+                                            }
                                         }
                                     }
-                                    Err(e) => {
-                                        if d.video.live {
-                                            d.problem =
-                                                Some(format!("Couldn't open this livestream: {e}"));
-                                        }
-                                    }
+                                } else if strict_server_only && empty {
+                                    d.problem = Some(
+                                        "This stream isn't available from your server, and direct YouTube fallback is turned off in Privacy settings."
+                                            .into(),
+                                    );
                                 }
-                            } else if strict_server_only && empty {
-                                d.problem = Some(
-                                    "This stream isn't available from your server, and direct YouTube fallback is turned off in Privacy settings."
-                                        .into(),
-                                );
                             }
+                            Ok(d)
                         }
-                        Ok(d)
-                    }
-                    Err(server_err) => {
-                        if allow_ytdlp {
-                            match dl.fetch_ytdlp_details(&id) {
-                                Ok(yt) => Ok(yt),
-                                Err(yt_err) => {
-                                    if server_err.contains("no answer") {
-                                        Err(format!(
-                                            "Couldn't load this video from your server or yt-dlp: {yt_err}"
-                                        ))
-                                    } else {
-                                        Err(server_err)
+                        Err(server_err) => {
+                            if allow_ytdlp {
+                                match ask(early) {
+                                    Ok(yt) => Ok(yt),
+                                    Err(yt_err) => {
+                                        if server_err.contains("no answer") {
+                                            Err(format!(
+                                                "Couldn't load this video from your server or yt-dlp: {yt_err}"
+                                            ))
+                                        } else {
+                                            Err(server_err)
+                                        }
                                     }
                                 }
+                            } else {
+                                Err(server_err)
                             }
-                        } else {
-                            Err(server_err)
                         }
                     }
                 }),
@@ -498,6 +515,7 @@ impl App {
         let limit = self.store.data.settings.quality;
         let strict_server_only = self.store.data.settings.strict_server_only;
         let allow_ytdlp = self.downloads.allowed && !strict_server_only;
+        let speed = self.store.data.settings.speed;
         let sub_cache = self.sub_cache_dir();
         let mut sub_request: Option<(String, bool)> = None;
         {
@@ -507,7 +525,10 @@ impl App {
             let Some(d) = w.details.ready() else { return };
             w.started = true;
             w.ended_at = None;
-            engine.set_loop(self.screen.looping);
+            engine.set_loop(self.screen.looping && !d.video.live);
+            engine.set_live(d.video.live);
+            engine.set_speed(if d.video.live { 1.0 } else { speed });
+            w.live = Live::default();
             let start_at = if d.video.live { 0.0 } else { at };
 
             if !w.is_local && w.audio_track.is_none() && !d.audio_tracks.is_empty() {
@@ -1109,19 +1130,72 @@ impl App {
     }
 
     pub fn jump_to_live(&mut self) {
-        let s = self.status();
-        if let Some(e) = &self.engine {
-            e.seek_to_live();
-            if s.paused {
+        let now = self.clock();
+        let (Some(w), Some(e)) = (&mut self.watch, &self.engine) else {
+            return;
+        };
+        match w.live.place(now) {
+            Some(to) => {
+                e.seek(to);
+                w.live.went(now, to);
+                w.live.following = true;
                 e.set_paused(false);
             }
+            None => w.live.reopen = true,
+        }
+    }
+
+    /// A livestream's bar: the oldest moment that is still there, the newest, and the one playing.
+    /// Someone who follows is at the very end, although the player needs a few seconds' lead.
+    fn live_span(&self, s: &Status) -> Option<(f64, f64, f64)> {
+        let w = self.watch.as_ref().filter(|w| w.video.live)?;
+        let hi = w.live.edge(self.clock());
+        let lo = s.cached_from.unwrap_or(s.pos).min(s.pos).min(hi - 1.0);
+        Some((lo, hi, if w.live.following { hi } else { s.pos }))
+    }
+
+    /// Keeps a livestream live, and opens it again when it broke off.
+    fn tend_live(&mut self, ctx: &egui::Context, s: &Status, now: f64) {
+        let chosen = self.store.data.settings.speed;
+        let (Some(w), Some(e)) = (&mut self.watch, &self.engine) else {
+            return;
+        };
+        if !w.video.live || !w.started || w.problem.is_some() {
+            return;
+        }
+        if (s.ended || s.error.is_some()) && w.live.age(now) > 30.0 {
+            // The address runs out after some hours, or the connection was gone for long.
+            if let Some(w) = self.watch.take() {
+                self.open_video(ctx, w.video, w.queue, w.queue_title, Some(0.0));
+                if let Some(w) = &mut self.watch {
+                    w.rejoined = true;
+                }
+            }
+            return;
+        }
+        if std::mem::take(&mut w.live.reopen) {
+            w.tried.clear();
+            self.start_stream(ctx, 0.0);
+            return;
+        }
+        let want = w.live.look(now, s, chosen);
+        if want.speed != w.live.speed {
+            w.live.speed = want.speed;
+            e.set_speed(want.speed);
+        }
+        if want.jump {
+            self.jump_to_live();
         }
     }
 
     pub fn toggle_pause(&mut self) {
         let s = self.status();
         let Some(e) = &self.engine else { return };
-        if s.ended {
+        if s.ended && self.watch.as_ref().is_some_and(|w| w.video.live) {
+            if let Some(w) = &mut self.watch {
+                w.live.reopen = true;
+            }
+        } else if s.ended {
             e.seek(0.0);
             e.set_paused(false);
             if let Some(w) = &mut self.watch {
@@ -1144,34 +1218,53 @@ impl App {
     pub fn seek_by(&mut self, by: f64) {
         let s = self.status();
         let is_live = self.watch.as_ref().is_some_and(|w| w.video.live);
-        let max_dur = if is_live { s.dur.max(s.cached_to) } else { s.dur };
-        if let Some(e) = &self.engine {
-            if max_dur > 0.0 {
-                let hi = if is_live {
-                    max_dur
+        // There is nothing after now.
+        if by > 0.0 && is_live && self.watch.as_ref().is_some_and(|w| w.live.following) {
+            return;
+        }
+        if self.engine.is_some() && s.dur > 0.0 {
+            let to = s.pos + by;
+            self.seek_to(if is_live { to } else { to.clamp(0.0, (s.dur - 0.2).max(0.0)) });
+            let going = self.screen.flash.is_some_and(|(_, at)| self.clock() - at < 0.8)
+                && self.screen.jumped * by > 0.0;
+            self.screen.jumped = if going { self.screen.jumped + by } else { by };
+            self.screen.flash = Some((
+                if by > 0.0 {
+                    ICON_FAST_FORWARD
                 } else {
-                    (max_dur - 0.2).max(0.0)
-                };
-                e.seek((s.pos + by).clamp(0.0, hi));
-                let going = self.screen.flash.is_some_and(|(_, at)| self.clock() - at < 0.8)
-                    && self.screen.jumped * by > 0.0;
-                self.screen.jumped = if going { self.screen.jumped + by } else { by };
-                self.screen.flash = Some((
-                    if by > 0.0 {
-                        ICON_FAST_FORWARD
-                    } else {
-                        ICON_FAST_REWIND
-                    },
-                    self.clock(),
-                ));
-                self.screen.moved = self.clock();
-            }
+                    ICON_FAST_REWIND
+                },
+                self.clock(),
+            ));
+            self.screen.moved = self.clock();
         }
     }
 
     pub fn seek_to(&mut self, to: f64) {
-        if let Some(e) = &self.engine {
+        let now = self.clock();
+        let span = self.live_span(&self.status());
+        let (Some(w), Some(e)) = (&mut self.watch, &self.engine) else {
+            return;
+        };
+        let Some((lo, hi, _)) = span else {
             e.seek(to);
+            return;
+        };
+        if to >= hi - w.live.home() {
+            self.jump_to_live();
+        } else {
+            let to = to.max(lo);
+            e.seek(to);
+            w.live.went(now, to);
+        }
+    }
+
+    /// Goes to a tenth of the video, counted from its start.
+    pub fn seek_to_part(&mut self, part: f64) {
+        let s = self.status();
+        let (lo, hi) = self.live_span(&s).map_or((0.0, s.dur), |(lo, hi, _)| (lo, hi));
+        if hi > lo {
+            self.seek_to(lo + (hi - lo) * part);
         }
     }
 
@@ -1189,7 +1282,9 @@ impl App {
         let clamped = ((speed.clamp(0.25, 4.0)) * 20.0).round() / 20.0;
         self.store.data.settings.speed = clamped;
         self.store.touch();
-        if let Some(e) = &self.engine {
+        // For a livestream, `tend_live` decides when it counts.
+        let live = self.watch.as_ref().is_some_and(|w| w.video.live);
+        if let Some(e) = self.engine.as_ref().filter(|_| !live) {
             e.set_speed(clamped);
         }
     }
@@ -1296,7 +1391,12 @@ impl App {
                         if w.video.id.is_empty() {
                             w.video.id = old.id;
                         }
-                        begin = Some(w.start);
+                        if w.rejoined && !w.video.live {
+                            // What is left is the recording, which would start from the beginning.
+                            w.problem = Some("This livestream has ended.".into());
+                        } else {
+                            begin = Some(w.start);
+                        }
                         // Fill in names for queue entries that only had an address.
                         if let Some(q) = w.queue.get_mut(w.queue_at) {
                             if q.id == w.video.id && q.title.is_empty() {
@@ -1360,8 +1460,10 @@ impl App {
             self.start_stream(ctx, at);
         }
 
-        let s = self.status();
         let now = self.clock();
+        let s = self.status();
+        self.tend_live(ctx, &s, now);
+        let s = self.status();
         let short = self.route() == Route::Shorts;
         if let Some((path, label)) = apply_sub {
             if s.loaded {
@@ -1851,7 +1953,9 @@ impl App {
     }
 
     fn mini_controls(&mut self, ui: &mut Ui, rect: Rect, s: &Status, a: f32) {
-        let done = if s.dur > 0.0 {
+        let done = if let Some((lo, hi, pos)) = self.live_span(s) {
+            ((pos - lo) / (hi - lo)) as f32
+        } else if s.dur > 0.0 {
             (s.pos / s.dur) as f32
         } else {
             0.0
@@ -2075,13 +2179,9 @@ impl App {
         // Time, and the chapter being played.
         let live = self.watch.as_ref().is_some_and(|w| w.video.live);
         if live {
-            let live_edge = s.dur.max(s.cached_to);
-            let behind = if live_edge > 0.0 {
-                (live_edge - s.pos).max(0.0)
-            } else {
-                0.0
-            };
-            let is_behind = behind > 15.0;
+            let now = self.clock();
+            let behind = self.watch.as_ref().map_or(0.0, |w| w.live.behind(now, s.pos));
+            let is_behind = self.watch.as_ref().is_some_and(|w| !w.live.following);
             let label = if is_behind {
                 format!("Live  -{}", clock(behind))
             } else {
@@ -2097,7 +2197,7 @@ impl App {
             let tip = if is_behind {
                 "Jump to live"
             } else {
-                "At live edge"
+                "You're watching live"
             };
             let resp = hit(ui, trect, "live-pill").on_hover_text(tip);
             glass(ui, trect, resp.hovered());
@@ -2297,7 +2397,12 @@ impl App {
         let r = ui
             .interact(area, ui.scope_id().with("seek"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::PointingHand);
-        let at = |x: f32| ((x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * s.dur;
+        let span = self.live_span(s);
+        let is_live = span.is_some();
+        let (lo, hi, playing) = span.unwrap_or((0.0, s.dur, s.pos));
+        let at = |x: f32| {
+            lo + ((x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * (hi - lo)
+        };
         if r.is_pointer_button_down_on() {
             if let Some(p) = r.interact_pointer_pos() {
                 self.screen.drag = Some(at(p.x));
@@ -2305,20 +2410,21 @@ impl App {
         } else if let Some(to) = self.screen.drag.take() {
             self.seek_to(to);
         }
-        let pos = self.screen.drag.unwrap_or(s.pos);
+        let pos = self.screen.drag.unwrap_or(playing);
         let hover = r.hover_pos().map(|p| at(p.x)).or(self.screen.drag);
         let grow = ui
             .ctx()
             .animate_bool(ui.scope_id().with("seek-grow"), hover.is_some());
 
-        let chapters = self.effective_chapters();
-        let x_of = |t: f64| bar.left() + bar.width() * (t / s.dur).clamp(0.0, 1.0) as f32;
+        let chapters = if is_live { Vec::new() } else { self.effective_chapters() };
+        let x_of =
+            |t: f64| bar.left() + bar.width() * ((t - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
         let mut cuts: Vec<f64> = if chapters.is_empty() {
-            vec![0.0]
+            vec![lo]
         } else {
             chapters.iter().map(|c| c.0).collect()
         };
-        cuts.push(s.dur);
+        cuts.push(hi);
         for seg in cuts.windows(2) {
             let inside = hover.is_some_and(|h| h >= seg[0] && h < seg[1]);
             let half = 1.5
@@ -2328,7 +2434,7 @@ impl App {
                     } else {
                         1.0
                     };
-            let right = x_of(seg[1]) - if seg[1] < s.dur { 2.0 } else { 0.0 };
+            let right = x_of(seg[1]) - if seg[1] < hi { 2.0 } else { 0.0 };
             let part = |to: f64, color: Color32| {
                 let x1 = x_of(to).min(right);
                 if x1 > x_of(seg[0]) {
@@ -2353,7 +2459,7 @@ impl App {
         let marked = self
             .watch
             .as_ref()
-            .filter(|_| st.sponsor_block)
+            .filter(|_| st.sponsor_block && !is_live)
             .and_then(|w| w.segments.ready());
         for seg in marked.into_iter().flatten() {
             match seg.action {
@@ -2382,6 +2488,7 @@ impl App {
         let notes = self
             .watch
             .as_ref()
+            .filter(|_| !is_live)
             .map(|w| self.store.notes_of(&downloads::online(&w.video).id))
             .unwrap_or_default();
         for n in notes.iter().filter(|n| n.at >= 0.0) {
@@ -2398,7 +2505,7 @@ impl App {
 
         // The preview above the pointer.
         let Some(h) = hover else { return };
-        let title = self.chapter_at(h);
+        let title = if is_live { None } else { self.chapter_at(h) };
         let shot = self
             .watch
             .as_ref()
@@ -2430,12 +2537,12 @@ impl App {
                 .rect_filled(r, round(4.0), Color32::from_black_alpha(170));
             ui.painter().galley(r.min + vec2(6.0, 2.0), g, WHITE);
         };
-        let is_live = self.watch.as_ref().is_some_and(|w| w.video.live);
+        let lead = self.watch.as_ref().map_or(0.0, |w| w.live.home());
         let time_label = if is_live {
-            if (s.dur - h) <= 10.0 {
+            if hi - h <= lead {
                 "Live".to_string()
             } else {
-                format!("-{}", clock(s.dur - h))
+                format!("-{}", clock(hi - h - lead + 1.0))
             }
         } else {
             clock(h)

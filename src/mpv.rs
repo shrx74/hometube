@@ -51,6 +51,7 @@ struct EventEndFile {
     error: c_int,
 }
 
+const FMT_STRING: c_int = 1;
 const FMT_FLAG: c_int = 3;
 const FMT_DOUBLE: c_int = 5;
 
@@ -148,6 +149,8 @@ pub struct Status {
     pub paused: bool,
     pub buffering: bool,
     pub cached_to: f64,
+    /// The oldest moment of a livestream that can still be gone back to.
+    pub cached_from: Option<f64>,
     pub ended: bool,
     pub width: f64,
     pub height: f64,
@@ -163,6 +166,7 @@ impl Default for Status {
             paused: false,
             buffering: false,
             cached_to: 0.0,
+            cached_from: None,
             ended: false,
             width: 16.0,
             height: 9.0,
@@ -179,6 +183,7 @@ struct Shared {
     wake: Mutex<bool>,
     wake_cv: Condvar,
     gl_dirty: AtomicBool,
+    live: AtomicBool,
     ctx: Context,
     quit: AtomicBool,
 }
@@ -347,6 +352,7 @@ impl Player {
             wake: Mutex::new(false),
             wake_cv: Condvar::new(),
             gl_dirty: AtomicBool::new(false),
+            live: AtomicBool::new(false),
             ctx: ctx.clone(),
             quit: AtomicBool::new(false),
         });
@@ -397,6 +403,7 @@ impl Player {
             ("paused-for-cache", FMT_FLAG),
             ("seeking", FMT_FLAG),
             ("demuxer-cache-time", FMT_DOUBLE),
+            ("demuxer-cache-state", FMT_STRING),
             ("eof-reached", FMT_FLAG),
             ("dwidth", FMT_DOUBLE),
             ("dheight", FMT_DOUBLE),
@@ -599,13 +606,18 @@ impl Player {
         self.run(&["seek", &format!("{to:.2}"), "absolute"], false);
     }
 
-    pub fn seek_to_live(&self) {
-        {
-            let mut s = self.shared.status.lock().unwrap();
-            s.ended = false;
-            s.pos = s.dur.max(s.cached_to);
+    /// Call before `load`. A livestream starts closer to its end, and more of it is kept, so
+    /// that pausing and going back work: YouTube itself only offers the last half minute.
+    pub fn set_live(&self, live: bool) {
+        self.shared.live.store(live, Ordering::SeqCst);
+        for (name, normal, on_air) in [
+            ("demuxer-lavf-o", "", "live_start_index=-2"),
+            ("demuxer-readahead-secs", "25", "3600"),
+            ("demuxer-max-bytes", "48MiB", "96MiB"),
+            ("demuxer-max-back-bytes", "16MiB", "64MiB"),
+        ] {
+            self.set(name, if live { on_air } else { normal });
         }
-        self.run(&["seek", "100", "absolute-percent"], false);
     }
 
     pub fn set_volume(&self, volume: f32, muted: bool) {
@@ -1010,6 +1022,26 @@ pub fn split_shell_words(s: &str) -> Vec<String> {
     out
 }
 
+/// The loaded stretches (from, to) in the player's description of its store. After a jump they
+/// can overlap; those are one stretch to the viewer.
+fn ranges(state: &str) -> Option<Vec<(f64, f64)>> {
+    let v: serde_json::Value = serde_json::from_str(state).ok()?;
+    let list = v["seekable-ranges"].as_array()?;
+    let mut all: Vec<(f64, f64)> = list
+        .iter()
+        .filter_map(|r| Some((r["start"].as_f64()?, r["end"].as_f64()?)))
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for r in all {
+        match out.last_mut() {
+            Some(last) if r.0 <= last.1 + 1.0 => last.1 = last.1.max(r.1),
+            _ => out.push(r),
+        }
+    }
+    Some(out)
+}
+
 fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
     while !shared.quit.load(Ordering::SeqCst) {
         let ev = unsafe { &*(fns.wait_event)(handle, 0.5) };
@@ -1032,8 +1064,24 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
                     .then(|| unsafe { *(p.data as *const f64) });
                 let flag = (p.format == FMT_FLAG && !p.data.is_null())
                     .then(|| unsafe { *(p.data as *const c_int) } != 0);
+                let from = (p.format == FMT_STRING
+                    && !p.data.is_null()
+                    && shared.live.load(Ordering::SeqCst))
+                .then(|| unsafe { CStr::from_ptr(*(p.data as *const *const c_char)) })
+                .and_then(|t| ranges(&t.to_string_lossy()));
                 let mut s = shared.status.lock().unwrap();
                 match name {
+                    "demuxer-cache-state" => {
+                        repaint = false;
+                        if let Some(all) = from {
+                            let pos = s.pos;
+                            s.cached_from = all
+                                .iter()
+                                .find(|r| r.0 <= pos && pos <= r.1 + 1.0)
+                                .or(all.last())
+                                .map(|r| r.0);
+                        }
+                    }
                     "time-pos" => {
                         if let Some(v) = num {
                             // Repaint a few times a second, not for every tiny step.
@@ -1181,6 +1229,15 @@ fn renders_video() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_stretches_that_touch_are_one() {
+        let got = |t: &str| ranges(t);
+        let state = r#"{"seekable-ranges":[{"start":50.0,"end":65.0},{"start":20.0,"end":60.0},{"start":2.0,"end":9.0}]}"#;
+        assert_eq!(got(state), Some(vec![(2.0, 9.0), (20.0, 65.0)]));
+        assert_eq!(got(r#"{"seekable-ranges":[]}"#), Some(vec![]));
+        assert_eq!(got("nonsense"), None);
+    }
 
     #[test]
     fn build_external_args_validates_target_and_separates_options() {

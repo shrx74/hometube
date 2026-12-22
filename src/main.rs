@@ -11,6 +11,7 @@ mod downloads_ui;
 mod images;
 mod import;
 mod keys;
+mod live;
 mod lock;
 mod motion;
 mod mpv;

@@ -1602,10 +1602,7 @@ impl App {
             }
             _ if playing && key as i32 >= Key::Num0 as i32 && key as i32 <= Key::Num9 as i32 => {
                 let n = key as i32 - Key::Num0 as i32;
-                let d = self.status().dur;
-                if d > 0.0 {
-                    self.seek_to(d * n as f64 / 10.0);
-                }
+                self.seek_to_part(n as f64 / 10.0);
             }
             _ => {}
         }
@@ -3958,7 +3955,11 @@ impl App {
                 id: w.video.id.clone(),
                 title: w.video.title.clone(),
                 artist: w.video.author.clone(),
-                length: if s.dur > 0.0 { s.dur } else { w.video.length as f64 },
+                length: if w.video.live {
+                    0.0
+                } else if s.dur > 0.0 {
+                    s.dur
+                } else { w.video.length as f64 },
                 playing: Some(s.loaded && !s.paused && !s.ended),
             },
             None => crate::media::NowPlaying::default(),
