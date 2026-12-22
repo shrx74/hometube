@@ -75,7 +75,7 @@ fn agent(proxy: &str) -> ureq::Agent {
     let mut all = LAST.get_or_init(Default::default).lock().unwrap();
     all.entry(proxy.to_string())
         .or_insert_with(|| {
-            let proxy = crate::api::validate_proxy(proxy).ok().flatten();
+            let proxy = crate::net::validate_proxy(proxy).ok().flatten();
             ureq::Agent::config_builder()
                 .timeout_connect(Some(Duration::from_secs(5)))
                 .timeout_recv_response(Some(Duration::from_secs(6)))

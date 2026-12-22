@@ -1923,7 +1923,7 @@ impl App {
             self.proxy_input = typed;
             if save {
                 let typed = self.proxy_input.trim().to_string();
-                match crate::api::validate_proxy(&typed) {
+                match crate::net::validate_proxy(&typed) {
                     Ok(_) => {
                         self.toast(if typed.is_empty() {
                             "Proxy removed"

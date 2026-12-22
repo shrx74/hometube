@@ -2,6 +2,7 @@
 //! with automatic failover, optional HTTP/SOCKS5/Tor proxy support, cancellable fetches,
 //! and multi-track adaptive audio parsing.
 
+use crate::net::{validate_proxy, Client, Patience, Rule};
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -487,11 +488,20 @@ pub trait Backend: Send + Sync {
 
 // ---------------------------------------------------------------- the Invidious backend
 
+/// Why a server gave nothing, which decides whether the next one is asked.
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    /// It isn't there, or something else answers in its place.
+    Down,
+    /// It works, but not for this.
+    Refused,
+    /// Another one would say the same.
+    Final,
+}
+
 #[derive(Clone)]
 pub struct Api {
-    agent: Arc<RwLock<ureq::Agent>>,
-    direct_agent: ureq::Agent,
-    proxy_url: Arc<RwLock<String>>,
+    client: Arc<RwLock<Client>>,
     servers: Arc<RwLock<Vec<String>>>,
     active_idx: Arc<AtomicUsize>,
     /// While set, no list contains a short.
@@ -554,38 +564,6 @@ pub fn is_loopback_url(url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-pub fn normalize_proxy_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 9 && bytes[..9].eq_ignore_ascii_case(b"socks5://") {
-        format!("socks5h://{}", &trimmed[9..])
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub fn validate_proxy(raw: &str) -> Result<Option<ureq::Proxy>, String> {
-    let normalized = normalize_proxy_url(raw);
-    if normalized.is_empty() {
-        return Ok(None);
-    }
-    ureq::Proxy::new(&normalized)
-        .map(Some)
-        .map_err(|e| format!("Invalid proxy address: {e}"))
-}
-
-fn build_agent(proxy: &str) -> ureq::Agent {
-    let mut cfg = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_global(Some(Duration::from_secs(45)))
-        .http_status_as_error(false);
-    match validate_proxy(proxy) {
-        Ok(Some(p)) => cfg = cfg.proxy(Some(p)),
-        _ => cfg = cfg.proxy(None),
-    }
-    cfg.build().into()
-}
-
 pub fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -603,9 +581,7 @@ impl Api {
     pub fn with_servers(servers: Vec<String>, proxy: &str) -> Self {
         let cleaned = normalize_servers(servers);
         Self {
-            agent: Arc::new(RwLock::new(build_agent(proxy))),
-            direct_agent: build_agent(""),
-            proxy_url: Arc::new(RwLock::new(normalize_proxy_url(proxy))),
+            client: Arc::new(RwLock::new(Self::client_for(proxy))),
             servers: Arc::new(RwLock::new(cleaned)),
             active_idx: Arc::new(AtomicUsize::new(0)),
             no_shorts: Arc::default(),
@@ -639,19 +615,22 @@ impl Api {
     }
 
     pub fn set_proxy(&self, proxy: &str) -> Result<(), String> {
-        let _ = validate_proxy(proxy)?;
-        let agent = build_agent(proxy);
-        *self.agent.write().unwrap() = agent;
-        *self.proxy_url.write().unwrap() = normalize_proxy_url(proxy);
+        validate_proxy(proxy)?;
+        *self.client.write().unwrap() = Self::client_for(proxy);
         Ok(())
     }
 
-    fn agent_for(&self, url: &str) -> ureq::Agent {
-        if is_loopback_url(url) {
-            self.direct_agent.clone()
-        } else {
-            self.agent.read().unwrap().clone()
-        }
+    /// Lists and pictures always come from the person's own server, never from YouTube.
+    fn client_for(proxy: &str) -> Client {
+        let rule = Rule {
+            proxy: proxy.trim().into(),
+            youtube: false,
+        };
+        Client::new(&rule, Patience::default())
+    }
+
+    fn client(&self) -> Client {
+        self.client.read().unwrap().clone()
     }
 
     fn sift(&self, mut items: Vec<Item>) -> Vec<Item> {
@@ -663,15 +642,7 @@ impl Api {
 
     /// Text from an address outside the person's own server (SponsorBlock, DeArrow, etc.).
     pub fn outside(&self, url: &str) -> Result<String, String> {
-        let agent = self.agent_for(url);
-        let mut resp = agent
-            .get(url)
-            .header("User-Agent", "HomeTube/0.1")
-            .config()
-            .timeout_global(Some(Duration::from_secs(12)))
-            .build()
-            .call()
-            .map_err(|e| e.to_string())?;
+        let mut resp = self.client().get(url, &[], Some(Duration::from_secs(12)))?;
         let status = resp.status().as_u16();
         if status == 404 {
             return Ok(String::new());
@@ -690,19 +661,14 @@ impl Api {
         last_modified: &str,
         seconds: u64,
     ) -> Result<ConditionalResponse, String> {
-        let agent = self.agent_for(url);
-        let mut req = agent
-            .get(url)
-            .config()
-            .timeout_global(Some(Duration::from_secs(seconds)))
-            .build();
-        if !etag.is_empty() {
-            req = req.header("If-None-Match", etag);
-        }
-        if !last_modified.is_empty() {
-            req = req.header("If-Modified-Since", last_modified);
-        }
-        let mut resp = req.call().map_err(|e| e.to_string())?;
+        let mut headers = vec![
+            ("If-None-Match", etag),
+            ("If-Modified-Since", last_modified),
+        ];
+        headers.retain(|(_, v)| !v.is_empty());
+        let mut resp = self
+            .client()
+            .get(url, &headers, Some(Duration::from_secs(seconds)))?;
         let status = resp.status().as_u16();
         if status == 304 {
             return Ok(ConditionalResponse::NotModified);
@@ -741,13 +707,26 @@ impl Api {
         Ok(avatar(&v, &base))
     }
 
+    /// The address at one of the person's own servers where this picture is, if there is one.
+    pub fn at_home(&self, url: &str) -> Option<String> {
+        let base = self.base();
+        let url = fix_url(&base, &moved_url(&base, url));
+        let own = self.servers.read().unwrap();
+        own.iter()
+            .any(|s| {
+                url.strip_prefix(s.as_str())
+                    .is_some_and(|p| p.starts_with('/'))
+            })
+            .then_some(url)
+    }
+
     pub fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
-        let target = moved_url(&self.base(), url);
-        let agent = self.agent_for(&target);
-        let mut resp = agent
-            .get(&target)
-            .header("User-Agent", "HomeTube/0.1")
-            .call()
+        // Addresses out of other apps' files lead to Google; the server has the same pictures.
+        let base = self.base();
+        let target = fix_url(&base, &moved_url(&base, url));
+        let mut resp = self
+            .client()
+            .get(&target, &[], None)
             .map_err(|_| "The server didn't answer.".to_string())?;
         let status = resp.status().as_u16();
         if status == 204 || status >= 400 {
@@ -782,6 +761,9 @@ impl Api {
             order.push(0);
         }
         let mut last_err = "Your video server isn't answering.".to_string();
+        // One video that a server can't give is no reason to hand everything that follows,
+        // searches and subscriptions too, to the next one. Only a server that is gone is.
+        let mut all_down = true;
         for idx in order {
             let base = servers
                 .get(idx)
@@ -789,37 +771,44 @@ impl Api {
                 .unwrap_or_else(|| DEFAULT_SERVER.into());
             match self.call_server(&base, path, seconds) {
                 Ok(v) => {
-                    self.active_idx.store(idx, Ordering::Relaxed);
+                    if all_down {
+                        self.active_idx.store(idx, Ordering::Relaxed);
+                    }
                     return Ok((v, base));
                 }
-                Err((err, retryable)) => {
+                Err((err, Fault::Final)) => return Err(err),
+                Err((err, fault)) => {
                     last_err = err;
-                    if !retryable {
-                        return Err(last_err);
-                    }
+                    all_down &= fault == Fault::Down;
                 }
             }
         }
         Err(last_err)
     }
 
-    fn call_server(&self, base: &str, path: &str, seconds: u64) -> Result<Value, (String, bool)> {
+    fn call_server(&self, base: &str, path: &str, seconds: u64) -> Result<Value, (String, Fault)> {
         let url = format!("{base}/api/v1/{path}");
-        let agent = self.agent_for(&url);
-        let mut resp = agent
-            .get(&url)
-            .config()
-            .timeout_global(Some(Duration::from_secs(seconds)))
-            .build()
-            .call()
-            .map_err(|_| ("Your video server isn't answering.".to_string(), true))?;
+        let mut resp = self
+            .client()
+            .get(&url, &[], Some(Duration::from_secs(seconds)))
+            .map_err(|_| {
+                (
+                    "Your video server isn't answering.".to_string(),
+                    Fault::Down,
+                )
+            })?;
         let status = resp.status().as_u16();
+        let broken = if status >= 500 {
+            Fault::Down
+        } else {
+            Fault::Final
+        };
         let text = resp
             .body_mut()
             .with_config()
             .limit(40 << 20)
             .read_to_string()
-            .map_err(|e| (e.to_string(), status >= 500))?;
+            .map_err(|e| (e.to_string(), broken))?;
         let value: Value = serde_json::from_str(&text).map_err(|_| {
             let msg = if status >= 400 {
                 format!("The server answered {status} instead of a list.")
@@ -828,7 +817,7 @@ impl Api {
             } else {
                 "The server sent something this app can't read.".to_string()
             };
-            (msg, status >= 500)
+            (msg, broken)
         })?;
         if status >= 400 {
             let msg = st(&value, "error");
@@ -837,7 +826,13 @@ impl Api {
             } else {
                 msg
             };
-            return Err((err, status >= 500));
+            // It is there and says why, as with a video YouTube won't give it.
+            let fault = if status >= 500 {
+                Fault::Refused
+            } else {
+                Fault::Final
+            };
+            return Err((err, fault));
         }
         Ok(value)
     }
@@ -909,6 +904,12 @@ impl Api {
         };
         let (v, base) = self.get_with_base(&format!("videos/{id}{how}"), 45)?;
         let mut d = details(&v, &base);
+        if through_server {
+            // Without this the lists lead to YouTube's own addresses.
+            for list in [&mut d.hls, &mut d.dash].into_iter().flatten() {
+                *list = local_list(&base, list);
+            }
+        }
         if !crate::util::is_id(&d.video.id) {
             d.video.id = id.to_string();
         }
@@ -1216,6 +1217,16 @@ fn moved_url(base: &str, url: &str) -> String {
         Some(path) if path.starts_with('/') => format!("{base}{path}"),
         _ => url.into(),
     }
+}
+
+/// Asks the server for a list of pieces that come through it as well.
+fn local_list(base: &str, url: &str) -> String {
+    let own = url.strip_prefix(base).is_some_and(|p| p.starts_with('/'));
+    if !own || url.contains("local=true") {
+        return url.into();
+    }
+    let sign = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sign}local=true")
 }
 
 /// Points an address at the person's own server wherever the server can fetch it for them,
@@ -1746,15 +1757,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_validation_and_cancellation_work() {
-        assert!(validate_proxy("").unwrap().is_none());
-        assert!(validate_proxy("http://127.0.0.1:8080").unwrap().is_some());
-        assert!(validate_proxy("socks5://127.0.0.1:9050").unwrap().is_some());
-        assert!(validate_proxy("socks5h://127.0.0.1:9050")
-            .unwrap()
-            .is_some());
-        assert!(validate_proxy("notaproto://bad").is_err());
-
+    fn cancelling_is_noticed() {
         let tok = CancelToken::new();
         assert!(!tok.is_cancelled());
         tok.cancel();
@@ -1772,29 +1775,101 @@ mod tests {
         assert!(!is_loopback_url("https://localhost.example/"));
     }
 
+    /// Answers each address by `what` and notes what was asked.
+    fn server(what: fn(&str) -> (u16, &'static str)) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let notes = asked.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let lines: Vec<String> = BufReader::new(c.try_clone().unwrap())
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|l| !l.is_empty())
+                    .collect();
+                let path = lines[0].split(' ').nth(1).unwrap().to_string();
+                let (status, body) = what(&path);
+                notes.lock().unwrap().push(path);
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (at, asked)
+    }
+
     #[test]
-    fn normalize_proxy_url_upgrades_socks5_only() {
+    fn one_refused_video_does_not_hand_everything_to_the_backup_server() {
+        let (own, _) = server(|p| {
+            if p.contains("/videos/") {
+                (500, r#"{"error": "Sign in to confirm you're not a bot"}"#)
+            } else {
+                (200, "[]")
+            }
+        });
+        let (backup, asked) = server(|_| (200, r#"{"videoId": "aaaaaaaaaaa"}"#));
+        let api = Api::with_servers(vec![own.clone(), backup.clone()], "");
+        assert!(api.details("aaaaaaaaaaa", true).is_ok());
+        assert_eq!(api.active_server(), (own, false));
+        api.search("private words", "", 1).unwrap();
+        assert_eq!(asked.lock().unwrap().len(), 1, "only the video");
+        // One that is gone is still replaced.
+        let api = Api::with_servers(vec!["http://127.0.0.1:9".into(), backup.clone()], "");
+        let _ = api.details("aaaaaaaaaaa", true);
+        assert_eq!(api.active_server(), (backup, true));
+    }
+
+    #[test]
+    fn a_saved_proxy_that_cannot_be_read_stops_requests_to_the_outside() {
+        let (own, asked) = server(|_| (200, "hi"));
+        let api = Api::with_servers(vec![own.clone()], "sock5://127.0.0.1:9050");
+        let e = api.outside("http://outside.invalid/").unwrap_err();
+        assert!(e.contains("proxy"), "{e}");
+        assert!(api.outside(&own).is_ok());
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pictures_out_of_other_files_come_from_the_own_server() {
+        let (own, asked) = server(|_| (200, "hi"));
+        let api = Api::with_servers(vec![own.clone()], "");
+        for url in [
+            "https://yt3.ggpht.com/abc=s88",
+            "https://yt3.googleusercontent.com/abc=s88",
+            "http://old-server.invalid/ggpht/abc=s88",
+        ] {
+            api.bytes(url).unwrap();
+            assert_eq!(asked.lock().unwrap().pop().unwrap(), "/ggpht/abc=s88");
+            assert_eq!(api.at_home(url), Some(format!("{own}/ggpht/abc=s88")));
+        }
+        assert_eq!(api.at_home("http://elsewhere.invalid/a.jpg"), None);
+        assert_eq!(api.at_home(&format!("{own}0/a.jpg")), None);
+    }
+
+    #[test]
+    fn lists_of_pieces_are_asked_for_through_the_server() {
+        let (own, _) = server(|_| {
+            (
+                200,
+                r#"{"videoId": "aaaaaaaaaaa", "liveNow": true, "hlsUrl": "/api/manifest/hls_variant/a?b=c", "dashUrl": "/api/manifest/dash/id/a"}"#,
+            )
+        });
+        let api = Api::with_servers(vec![own.clone()], "");
+        let d = api.details("aaaaaaaaaaa", true).unwrap();
+        let (dash, hls) = (d.dash.unwrap(), d.hls.unwrap());
+        assert_eq!(dash, format!("{own}/api/manifest/dash/id/a?local=true"));
         assert_eq!(
-            normalize_proxy_url("socks5://127.0.0.1:9050"),
-            "socks5h://127.0.0.1:9050"
+            hls,
+            format!("{own}/api/manifest/hls_variant/a?b=c&local=true")
         );
-        assert_eq!(
-            normalize_proxy_url("  SOCKS5://127.0.0.1:9050  "),
-            "socks5h://127.0.0.1:9050"
-        );
-        assert_eq!(
-            normalize_proxy_url("http://127.0.0.1:8080"),
-            "http://127.0.0.1:8080"
-        );
-        assert_eq!(
-            normalize_proxy_url("https://127.0.0.1:8443"),
-            "https://127.0.0.1:8443"
-        );
-        assert_eq!(
-            normalize_proxy_url("socks5h://127.0.0.1:9050"),
-            "socks5h://127.0.0.1:9050"
-        );
-        assert_eq!(normalize_proxy_url(""), "");
+        assert_eq!(local_list(&own, &hls), hls);
+        let d = api.details("aaaaaaaaaaa", false).unwrap();
+        assert!(!d.dash.unwrap().contains("local"));
     }
 
     #[test]

@@ -660,7 +660,7 @@ impl Player {
     }
 
     pub fn set_proxy(&self, proxy: &str) {
-        let normalized = crate::api::normalize_proxy_url(proxy);
+        let normalized = crate::net::normalize_proxy_url(proxy);
         self.set("http-proxy", &normalized);
         *self.shared.proxy.lock().unwrap() = proxy.into();
     }
@@ -963,7 +963,7 @@ pub fn build_external_args(
     let p = if is_local_file {
         String::new()
     } else {
-        crate::api::normalize_proxy_url(proxy)
+        crate::net::normalize_proxy_url(proxy)
     };
     let p_is_http = p
         .get(..7)

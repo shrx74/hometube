@@ -351,7 +351,7 @@ fn arguments(o: &DlOptions, r: &Rules, work: &Path, ffmpeg: bool) -> Result<Vec<
     if r.limit > 0 {
         add(&["--limit-rate", &format!("{}K", r.limit)]);
     }
-    let proxy = crate::api::normalize_proxy_url(&r.proxy);
+    let proxy = crate::net::normalize_proxy_url(&r.proxy);
     if !proxy.is_empty() {
         add(&["--proxy", &proxy]);
     }
@@ -428,7 +428,7 @@ pub(crate) fn fetch_bytes(url: &str, proxy: &str) -> Result<Vec<u8>, String> {
     let mut cfg = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(Duration::from_secs(900)));
-    match crate::api::validate_proxy(proxy)? {
+    match crate::net::validate_proxy(proxy)? {
         Some(p) => cfg = cfg.proxy(Some(p)),
         None => cfg = cfg.proxy(None),
     }
@@ -1007,7 +1007,7 @@ impl Downloads {
             return Err("That doesn't look like a valid video ID.".into());
         }
         let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
         let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
         c.args(["-J", "--no-playlist", "--no-warnings"]);
@@ -1033,7 +1033,7 @@ impl Downloads {
             return Err("That doesn't look like a valid video ID.".into());
         }
         let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
         let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
         c.args([
@@ -1089,7 +1089,7 @@ impl Downloads {
         fs::create_dir_all(&temp_dir)
             .map_err(|e| format!("Couldn't prepare a subtitle cache folder: {e}"))?;
         let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
         let tool = match self.tools.ready(&proxy, rules.auto_update_tools) {
             Ok(t) => t,
             Err(e) => {
@@ -1567,7 +1567,7 @@ impl Downloads {
                 j.stage = "Getting the downloader (first time only)…".into()
             });
         }
-        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
         let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
         let work = work_dir(job);
         fs::create_dir_all(&work).map_err(|e| {
