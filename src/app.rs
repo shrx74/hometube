@@ -123,6 +123,9 @@ pub fn house(p: &egui::Painter, c: egui::Pos2, size: f32, red: Color32) {
     ));
 }
 
+/// When the program began, for --timings.
+pub static LAUNCHED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 /// How the program was started.
 #[derive(Clone, Default)]
 pub struct Options {
@@ -266,6 +269,8 @@ pub struct App {
     /// Keys that scroll: how far, in points or in screenfuls.
     nudge: Option<Nudge>,
     beats: Vec<(Instant, Duration)>,
+    /// With --timings: when a video was opened, until it plays.
+    pub video_asked: Option<Instant>,
     checking: Option<Fetch<String>>,
     checked_at: f64,
     /// The pages of the tab on screen; see `tabs` for how it gets here.
@@ -514,6 +519,7 @@ impl App {
             ahead: Default::default(),
             nudge: None,
             beats: Vec::new(),
+            video_asked: None,
             checking: None,
             checked_at: -100.0,
             past: Vec::new(),
@@ -671,6 +677,7 @@ impl App {
             }
             "channel" => Route::Channel(rest.into()),
             "playlist" => Route::Playlist(rest.into()),
+            "list" => Route::List(rest.into()),
             _ => {
                 let act = link_act(what);
                 if !matches!(act, Act::Browser(_)) {
@@ -3402,6 +3409,25 @@ impl App {
         }
     }
 
+    /// Remembers how long this frame took, and says when the first one and a video came.
+    fn note_timings(&mut self, began: Instant) {
+        if self.beats.is_empty() {
+            if let Some(start) = LAUNCHED.get() {
+                let ms = start.elapsed().as_millis();
+                eprintln!("timings: first frame after {ms} ms");
+            }
+        }
+        self.beats.push((began, began.elapsed()));
+        if let Some(asked) = self.video_asked {
+            let s = self.status();
+            if s.loaded && s.pos > 0.0 {
+                let ms = asked.elapsed().as_millis();
+                eprintln!("timings: video plays after {ms} ms");
+                self.video_asked = None;
+            }
+        }
+    }
+
     /// Prints how evenly the last frames came, leaving out the first second when enough remain.
     fn say_timings(&self) {
         let from = self.beats.first().map(|b| b.0 + Duration::from_secs(1));
@@ -3849,7 +3875,7 @@ impl eframe::App for App {
         self.nudge = None;
         self.rehearsed.clear();
         if self.opts.timings {
-            self.beats.push((began, began.elapsed()));
+            self.note_timings(began);
         }
         self.take_shot(&ctx);
     }
@@ -4127,17 +4153,17 @@ fn timing_summary(intervals_ms: &[f64], draw_ms: &[f64]) -> String {
     let dropped_60 = intervals_ms.iter().filter(|&&ms| ms > 16.7).count();
     let dropped_30 = intervals_ms.iter().filter(|&&ms| ms > 33.3).count();
 
-    let (draw_mean, draw_p95) = if draw_ms.is_empty() {
-        (0.0, 0.0)
+    let (draw_mean, draw_p95, draw_p99) = if draw_ms.is_empty() {
+        (0.0, 0.0, 0.0)
     } else {
         let mut sorted_draw = draw_ms.to_vec();
         sorted_draw.sort_by(f64::total_cmp);
         let mean = sorted_draw.iter().sum::<f64>() / sorted_draw.len() as f64;
-        (mean, pct(&sorted_draw, 0.95))
+        (mean, pct(&sorted_draw, 0.95), pct(&sorted_draw, 0.99))
     };
 
     format!(
-        "timings: {frames} frames | interval p50 {p50:.2} ms, p95 {p95:.2} ms, p99 {p99:.2} ms, max {max:.2} ms | dropped >16.7ms (60 fps): {dropped_60}, >33.3ms (30 fps): {dropped_30} | ui draw mean {draw_mean:.2} ms, p95 {draw_p95:.2} ms"
+        "timings: {frames} frames | interval p50 {p50:.2} ms, p95 {p95:.2} ms, p99 {p99:.2} ms, max {max:.2} ms | dropped >16.7ms (60 fps): {dropped_60}, >33.3ms (30 fps): {dropped_30} | ui draw mean {draw_mean:.2} ms, p95 {draw_p95:.2} ms, p99 {draw_p99:.2} ms"
     )
 }
 

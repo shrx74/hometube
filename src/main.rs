@@ -65,12 +65,13 @@ const HELP: &str = "HomeTube, a video front end for your own Invidious server
   --light             use the light theme for this run
   --theme ID          use a theme preset for this run (e.g. catppuccin-mocha, nord)
   --renderer NAME     draw with gl or wgpu instead of choosing by itself
-  --timings           with --screenshot: also say how evenly the frames came
+  --timings           say how fast the window and a video came, and how evenly the frames
   --visible           with --screenshot: keep the window visible (e.g. for scroll smoothness)
   --controls          keep the player's buttons visible
   --server-files      write the server's Docker setup file, say which folder it is in, and exit";
 
 fn main() -> eframe::Result {
+    let _ = app::LAUNCHED.set(std::time::Instant::now());
     let mut opts = Options {
         frames: 120,
         ..Default::default()

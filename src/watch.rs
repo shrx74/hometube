@@ -394,6 +394,7 @@ impl App {
             self.preview.stop();
         }
         self.hold_others();
+        self.video_asked = self.opts.timings.then(std::time::Instant::now);
         if self.store.data.alerts.open(&video.id) {
             self.store.save_alerts();
         }
