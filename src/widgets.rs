@@ -190,10 +190,45 @@ pub fn hit(ui: &Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug) ->
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// One of the things that go by the same name on a page, such as the menu of a video that is listed
+/// twice: where it was on the page, when that was, and which of them it is.
+#[derive(Clone)]
+struct Twin {
+    at: Pos2,
+    pass: u64,
+    nth: usize,
+}
+
+/// Like `hit`, for things that can be on a page more than once. They are told apart by their place
+/// on the page. The place on screen changes while the page glides: a click begun on one thing
+/// would end on another, and be lost.
+fn hit_one_of(ui: &Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> Response {
+    let name = ui.scope_id().with(&salt);
+    let at = rect.min - ui.max_rect().min.to_vec2();
+    let pass = ui.ctx().cumulative_pass_nr();
+    let nth = ui.ctx().data_mut(|d| {
+        let all: &mut Vec<Twin> = d.get_temp_mut_or_default(name);
+        all.retain(|t| t.pass + 1 >= pass);
+        // Places are rounded a little, so the same one is only nearly the same.
+        let same = all
+            .iter_mut()
+            .find(|t| t.pass < pass && (t.at - at).abs().max_elem() < 0.5);
+        if let Some(t) = same {
+            (t.at, t.pass) = (at, pass);
+            return t.nth;
+        }
+        let free = (0..).find(|n| all.iter().all(|t| t.nth != *n));
+        let nth = free.unwrap_or_default();
+        all.push(Twin { at, pass, nth });
+        nth
+    });
+    hit(ui, rect, (salt, nth))
+}
+
 /// A round button with just an icon.
 pub fn icon_button(ui: &Ui, center: Pos2, ic: MaterialIcon, pal: &Pal, tip: &str) -> Response {
     let rect = Rect::from_center_size(center, Vec2::splat(40.0));
-    let r = hit(ui, rect, ("icon", tip, center.x as i32, center.y as i32));
+    let r = hit_one_of(ui, rect, ("icon", tip));
     let t = motion::hover(ui, r.id, r.hovered() || r.is_pointer_button_down_on());
     if t > 0.0 {
         ui.painter()
@@ -259,7 +294,7 @@ pub fn pill_shaped(
 ) -> Response {
     let width = pill_width(ui, ic.is_some(), label);
     let rect = Rect::from_min_size(pos, vec2(width, 36.0));
-    let r = hit(ui, rect, ("pill", label, pos.x as i32, pos.y as i32));
+    let r = hit_one_of(ui, rect, ("pill", label));
     let t = motion::hover(ui, r.id, r.hovered());
     let (fill, ink) = match tone {
         Tone::Soft => (mix(pal.fill, pal.fill_hover, t), pal.text),
@@ -994,7 +1029,7 @@ pub fn verified(ui: &Ui, pos: Pos2, color: Color32) {
 /// The three-dot menu of a video. `from` names the saved list the video is shown in.
 pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&str>) {
     let rect = Rect::from_center_size(center, Vec2::splat(36.0));
-    let r = hit(ui, rect, ("dots", &v.id, center.x as i32, center.y as i32));
+    let r = hit_one_of(ui, rect, ("dots", &v.id));
     if r.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) {
         ui.painter().circle_filled(center, 18.0, cx.pal.fill_hover);
     }
@@ -1124,7 +1159,7 @@ fn channel_name(ui: &Ui, cx: &mut Cx, pos: Pos2, v: &Video, size: f32, width: f3
     let probe = spec(regular(size), cx.pal.sub, width - 20.0, 1, size + 6.0);
     let g = galley(ui.painter(), &v.author, &probe);
     let rect = Rect::from_min_size(pos, g.size());
-    let r = hit(ui, rect, ("by", &v.id, pos.x as i32, pos.y as i32));
+    let r = hit_one_of(ui, rect, ("by", &v.id));
     let ink = if r.hovered() { cx.pal.text } else { cx.pal.sub };
     ui.painter()
         .galley_with_override_text_color(pos, g.clone(), ink);
@@ -1234,11 +1269,7 @@ pub fn playlist_card(
     count: i64,
     sub: &str,
 ) -> Response {
-    let r = hit(
-        ui,
-        rect,
-        ("list", title, rect.min.x as i32, rect.min.y as i32),
-    );
+    let r = hit_one_of(ui, rect, ("list", title));
     let pic_rect = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0));
     playlist_thumb(ui, cx, pic_rect, pic, count);
     let y = pic_rect.bottom() + 12.0;
@@ -1558,7 +1589,7 @@ pub fn video_row(
     let width = ui.available_width();
     let pic_h = pic_w * 9.0 / 16.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, pic_h + 16.0), Sense::hover());
-    let r = hit(ui, rect, ("row", &v.id, rect.min.y as i32));
+    let r = hit_one_of(ui, rect, ("row", &v.id));
     if !ui.is_rect_visible(rect) {
         return r;
     }
@@ -1836,5 +1867,43 @@ mod tests {
         // No room at all: in the middle, wherever it was meant to be.
         assert_eq!(between(5.0, 8.0, 6.0), 7.0);
         assert_eq!(between(f32::NAN, 0.0, 10.0), 0.0);
+    }
+    /// Draws a page moved up by `by` with `draw` and says which ids its things got.
+    fn page(ctx: &egui::Context, by: f32, draw: &dyn Fn(&mut Ui) -> Vec<Id>) -> Vec<Id> {
+        let mut ids = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let all = Rect::from_min_size(pos2(0.0, 96.3 - by), vec2(900.0, 9000.0));
+            let mut page = ui.new_child(egui::UiBuilder::new().max_rect(all).id_salt("page"));
+            ids = draw(&mut page);
+        });
+        out.textures_delta.clear();
+        ids
+    }
+
+    #[test]
+    fn a_gliding_page_keeps_its_things_the_same() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let pal = Pal::new(true);
+        let draw = |ui: &mut Ui| {
+            let mut ids = Vec::new();
+            // The same video twice, each with buttons of the same name.
+            for _ in 0..2 {
+                let (r, _) = ui.allocate_exact_size(vec2(800.0, 154.375), Sense::hover());
+                ids.push(hit_one_of(ui, r, ("row", "same video")).id);
+                ids.push(icon_button(ui, r.center(), ICON_ADD, &pal, "Add").id);
+                ids.push(pill(ui, r.min, None, "Rename", Tone::Soft, &pal).id);
+            }
+            ids
+        };
+        let before = page(&ctx, 0.0, &draw);
+        let all: std::collections::HashSet<_> = before.iter().collect();
+        assert_eq!(all.len(), 6, "each has an id of its own");
+        // Small and large steps, as a page makes them while it glides.
+        let mut by = 0.0;
+        for step in [0.37, 1.013, 17.9, 63.21, 40.007, 8.3, 0.011] {
+            by += step;
+            assert_eq!(page(&ctx, by, &draw), before, "moved by {by}");
+        }
     }
 }
