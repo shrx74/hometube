@@ -10,3 +10,4 @@
 /windows/stage/
 /dist/
 /mpv.7z
+__pycache__/
