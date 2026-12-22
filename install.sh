@@ -19,6 +19,9 @@ FORCE_BUILD=no
 WORK=""
 NOTES_FILE=""
 SUDO_PID=""
+WATCH_PID=""
+DOING=""
+DONE=()
 FAMILY=""
 LOCAL_SOURCE=""
 SOURCE=""
@@ -79,7 +82,8 @@ init_log() {
 start_sudo_keepalive() {
     (
         exec </dev/null >/dev/null 2>&1
-        while true; do
+        # Not longer than this script itself, also when that was killed.
+        while kill -0 "$$"; do
             sudo -n true || exit 0
             sleep 50
         done
@@ -87,7 +91,49 @@ start_sudo_keepalive() {
     SUDO_PID=$!
 }
 
+# Runs beside a step, at a terminal: turns the spinner, and answers Ctrl-C right away.
+watch_step() {
+    local text="$1" i=0
+    local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
+    trap 'text="Stopping as soon as that is safe"; printf "\r\033[K%s...\n" "$text"' INT
+    while kill -0 "$$" 2>/dev/null; do
+        if [ "$VERBOSE" = no ]; then
+            printf '\r\033[K%s %s...' "${frames[i]}" "$text"
+        fi
+        i=$(( (i + 1) % ${#frames[@]} ))
+        sleep 0.1 || true
+    done
+}
+
+end_watch() {
+    if [ -n "$WATCH_PID" ]; then
+        kill "$WATCH_PID" 2>/dev/null || true
+        wait "$WATCH_PID" 2>/dev/null || true
+        WATCH_PID=""
+        if [ "$VERBOSE" = no ]; then printf '\r\033[K'; fi
+    fi
+}
+
+# After Ctrl-C, or when the terminal is closed: starts nothing more and says how far it got.
+stopped() {
+    trap '' INT TERM HUP
+    set +e
+    end_watch
+    printf '\n%sStopped.%s Nothing more is started.\n' "$C_BOLD" "$C_RESET"
+    if [ "${#DONE[@]}" -gt 0 ]; then
+        printf '\nAlready done, and left as it is:\n'
+        printf '  - %s\n' "${DONE[@]}"
+    fi
+    if [ -n "$DOING" ]; then
+        printf '\nNot finished, but parts of it may be there:\n  - %s\n' "$DOING"
+    fi
+    print_notes
+    printf '\nTo go on, run this again. What was done so far is in %s\n' "$LOG"
+    exit 130
+}
+
 cleanup() {
+    end_watch
     if [ -n "$SUDO_PID" ]; then
         kill "$SUDO_PID" 2>/dev/null || true
         wait "$SUDO_PID" 2>/dev/null || true
@@ -98,6 +144,14 @@ cleanup() {
     fi
 }
 
+# Package managers started through sudo often finish normally after Ctrl-C, as if nothing happened.
+# So the step has to remember it by itself, or it would go on with the next command.
+step() {
+    trap 'exit 130' INT TERM HUP
+    set -e
+    "$@"
+}
+
 # Run a single step cleanly: quiet with spinner + log file by default, or full output with --verbose.
 # Usage: _run_step <allow_fail: yes|no> <idx> <total> <label> <cmd...>
 _run_step() {
@@ -105,42 +159,35 @@ _run_step() {
     shift 4
     local start_s="$SECONDS" rc=0
 
+    DOING="$label"
+
+    # The step itself always runs in front: bash makes what runs in the background deaf to Ctrl-C.
+    if [ -t 1 ]; then
+        watch_step "[$idx/$total] $label" &
+        WATCH_PID=$!
+    fi
+    printf '\n--- [%s/%s] %s ---\n' "$idx" "$total" "$label" >>"$LOG"
     if [ "$VERBOSE" = yes ]; then
         printf '\n==> [%s/%s] %s\n' "$idx" "$total" "$label"
-        printf '\n--- [%s/%s] %s ---\n' "$idx" "$total" "$label" >>"$LOG"
         set +e
-        ( set -e; "$@" ) 2>&1 | tee -a "$LOG"
+        ( step "$@" ) 2>&1 | tee -i -a "$LOG"
         rc=${PIPESTATUS[0]}
         set -e
     else
-        printf '\n--- [%s/%s] %s ---\n' "$idx" "$total" "$label" >>"$LOG"
-        if [ -t 1 ]; then
-            local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
-            local i=0 pid
-            ( set -e; "$@" ) >>"$LOG" 2>&1 &
-            pid=$!
-            while kill -0 "$pid" 2>/dev/null; do
-                printf '\r\033[K%s [%s/%s] %s...' "${frames[i]}" "$idx" "$total" "$label"
-                i=$(( (i + 1) % ${#frames[@]} ))
-                sleep 0.1
-            done
-            set +e
-            wait "$pid"
-            rc=$?
-            set -e
-            printf '\r\033[K'
-        else
-            printf '[%s/%s] %s...\n' "$idx" "$total" "$label"
-            set +e
-            ( set -e; "$@" ) >>"$LOG" 2>&1
-            rc=$?
-            set -e
-        fi
+        if [ ! -t 1 ]; then printf '[%s/%s] %s...\n' "$idx" "$total" "$label"; fi
+        set +e
+        ( step "$@" ) >>"$LOG" 2>&1
+        rc=$?
+        set -e
     fi
+    if [ "$rc" -eq 130 ]; then stopped; fi
+    end_watch
+    DOING=""
 
     local elapsed=$(( SECONDS - start_s ))
     if [ "$rc" -eq 0 ]; then
         printf '%s✓%s [%s/%s] %s (%ss)\n' "$C_GREEN" "$C_RESET" "$idx" "$total" "$label" "$elapsed"
+        DONE+=("$label")
         return 0
     fi
 
@@ -343,11 +390,17 @@ install_docker() {
 
     local me
     me="$(id -un)"
-    if ! id -nG "$me" | tr ' ' '\n' | grep -qx docker; then
-        sudo groupadd -f docker </dev/null
-        sudo usermod -aG docker "$me" </dev/null
-        note "You were added to the 'docker' group so HomeTube can start and stop its server. Log out and in once for it to count everywhere."
-    fi
+    case " $(id -nG "$me") " in
+        *" docker "*) ;;
+        *)
+            sudo groupadd -f docker </dev/null
+            # These two belong together: nobody is added without hearing about it. The script itself
+            # still notices Ctrl-C, and stops after this step.
+            trap '' INT TERM HUP
+            sudo usermod -aG docker "$me" </dev/null
+            note "You were added to the 'docker' group so HomeTube can start and stop its server. Log out and in once for it to count everywhere."
+            ;;
+    esac
 }
 
 get_source() {
@@ -479,6 +532,7 @@ main() {
         NOTES_FILE="$WORK/notes"
         : >"$NOTES_FILE"
         trap cleanup EXIT
+        trap stopped INT TERM HUP
         start_sudo_keepalive
         uninstall
         exit 0
@@ -501,6 +555,7 @@ main() {
     NOTES_FILE="$WORK/notes"
     : >"$NOTES_FILE"
     trap cleanup EXIT
+    trap stopped INT TERM HUP
     start_sudo_keepalive
 
     LOCAL_SOURCE="$(detect_local_source || true)"
