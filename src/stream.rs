@@ -8,17 +8,17 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const PIECE: u64 = 1 << 20;
 /// Pieces asked for at once, counting the one being read.
 const AHEAD: u64 = 3;
-/// How long a piece is tried for while a video plays, so that a short loss of the network
-/// only makes it wait. A file that doesn't even begin gets less, as there may be another one.
-const PATIENCE: Duration = Duration::from_secs(40);
 /// When nothing has come for this long, the same is asked again beside it: now and then one
 /// request takes seconds while the next is answered at once.
 const SLOW: Duration = Duration::from_millis(450);
+/// A file that doesn't even begin is given up after this, as there may be another one. One that
+/// plays is tried until the network is back: if the picture alone were given up, the sound would
+/// go on without it.
 const FIRST_TRIES: u32 = 2;
 /// Read this much in one go and it is playing, not looking for a place to start.
 const STEADY: u64 = 256 << 10;
@@ -216,7 +216,6 @@ impl Source {
     }
 
     fn fetch(&self, n: u64, mark: u64, second: bool) {
-        let began = Instant::now();
         let mut turn = 0;
         loop {
             match self.fetch_once(n, mark, second) {
@@ -241,11 +240,7 @@ impl Source {
             drop(st);
             turn += 1;
             let begun = self.state.lock().unwrap().size.is_some();
-            if if begun {
-                began.elapsed() > PATIENCE
-            } else {
-                turn >= FIRST_TRIES
-            } {
+            if !begun && turn >= FIRST_TRIES {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100 << turn.min(5)));
@@ -595,6 +590,7 @@ mod tests {
     use std::ffi::CString;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::time::Instant;
 
     /// Serves `data`; the first `bad` requests break off half way, and "/gone" is refused.
     fn serve(data: Vec<u8>, bad: usize, ranges: bool) -> String {
@@ -811,6 +807,55 @@ mod tests {
         assert!(!last(&url("playing")).unwrap().state.lock().unwrap().closed);
         unsafe { f.close.unwrap()(f.cookie) };
         assert!(last(&url("playing")).unwrap().state.lock().unwrap().closed);
+    }
+
+    /// Reads a file while the network is away for a time after its first piece.
+    fn through_an_outage(gone: Duration) {
+        let data = sample();
+        let from = serve(data.clone(), 0, true).replace("http://", "");
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/outage", l.local_addr().unwrap());
+        let away = Arc::new(AtomicBool::new(false));
+        let is_away = away.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                // Drops the connection without a word while the network is away.
+                if is_away.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let mut to = std::net::TcpStream::connect(&from).unwrap();
+                let (mut c2, mut to2) = (c.try_clone().unwrap(), to.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut c2, &mut to2));
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut to, &mut c);
+                    let _ = c.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        let r = reader(&url);
+        assert!(r.ready());
+        let mut buf = vec![0; 1000];
+        let got = r.read(&mut buf).unwrap();
+        assert!(buf[..got] == data[..got]);
+        away.store(true, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            std::thread::sleep(gone);
+            away.store(false, Ordering::SeqCst);
+        });
+        assert!(all(&r) == data[got..], "it ended early");
+        assert!(!lost(&url));
+    }
+
+    #[test]
+    fn a_file_goes_on_when_the_network_is_back() {
+        through_an_outage(Duration::from_secs(3));
+    }
+
+    #[test]
+    #[ignore = "Takes a minute"]
+    fn a_file_goes_on_after_a_long_time_without_network() {
+        through_an_outage(Duration::from_secs(50));
     }
 
     #[test]
