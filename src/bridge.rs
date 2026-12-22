@@ -521,6 +521,19 @@ fn from_base64(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// For the test with broken input.
+#[cfg(test)]
+pub fn read_anything(bytes: &[u8]) {
+    if let Some(h) = parsed(bytes) {
+        for l in &h.lines {
+            field(l, "proxy-authorization").and_then(from_base64);
+        }
+        net::split_port(&h.target, 443);
+    }
+    from_base64(&String::from_utf8_lossy(bytes));
+    from_base64(&to_base64(bytes));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

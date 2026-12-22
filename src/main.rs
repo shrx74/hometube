@@ -11,6 +11,8 @@ mod dearrow;
 mod discord;
 mod downloads;
 mod downloads_ui;
+#[cfg(test)]
+mod fuzz;
 mod images;
 mod import;
 mod kept;

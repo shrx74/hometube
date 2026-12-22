@@ -675,7 +675,7 @@ pub fn read_probe(v: &Value) -> Probe {
         let size = match size_of_format(f) {
             0 => 0,
             s if has(f, "acodec") => s,
-            s => s + audio_size,
+            s => s.saturating_add(audio_size),
         };
         match heights.iter_mut().find(|x| x.0 == h) {
             Some(x) => x.1 = x.1.max(size),
@@ -718,8 +718,11 @@ pub fn read_probe(v: &Value) -> Probe {
             } else {
                 format!("{id}+ba/{id}")
             };
-            let order = f["height"].as_i64().unwrap_or(0) * 100_000
-                + f["tbr"].as_f64().unwrap_or(0.0) as i64;
+            let order = f["height"]
+                .as_i64()
+                .unwrap_or(0)
+                .saturating_mul(100_000)
+                .saturating_add(f["tbr"].as_f64().unwrap_or(0.0) as i64);
             (
                 order,
                 Stream {

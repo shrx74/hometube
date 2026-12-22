@@ -1664,6 +1664,23 @@ pub fn parse_previews(text: &str, base: &str) -> Vec<Preview> {
     out
 }
 
+/// Everything a server can answer, for the test with broken input.
+#[cfg(test)]
+pub fn read_anything(v: &Value, base: &str) {
+    for x in std::iter::once(v).chain(list(v)) {
+        let read = video(x, base);
+        crate::util::when(&read);
+        crate::util::ago(read.published);
+        channel(x, base);
+        playlist(x, base);
+    }
+    list(&v["comments"]).iter().for_each(|c| {
+        comment(c, base);
+    });
+    let d = details(v, base);
+    assert!(d.chapters.iter().all(|c| c.0.is_finite()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
