@@ -6,9 +6,11 @@ use crate::backups::Why;
 use crate::store::{BlockedChannel, Data, List, Note, Profile, Seen, Settings, Sub};
 use crate::vault::{self, Key};
 use rusqlite::{params, Connection, OpenFlags};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -95,8 +97,157 @@ pub enum DbOp {
     /// Something that is written as a whole, under its name.
     Keep(&'static str, String),
     Read(Ask),
-    Flush(SyncSender<()>),
+    /// Answers whether everything so far is on the disk.
+    Flush(SyncSender<bool>),
     Shutdown,
+}
+
+/// How often saving is tried again while it doesn't work.
+const AGAIN: Duration = Duration::from_secs(5);
+
+/// How the saving goes, as the app sees it.
+#[derive(Default)]
+struct Saving {
+    /// Changes handed over so far, and how many of them are on the disk (or never will be).
+    asked: AtomicU64,
+    done: AtomicU64,
+    /// Why it doesn't work at the moment.
+    trouble: Mutex<Option<String>>,
+    /// Something that can't be saved, however often it is tried.
+    lost: Mutex<Option<String>>,
+}
+
+impl Saving {
+    fn set(&self, trouble: Option<String>) {
+        *self.trouble.lock().unwrap() = trouble;
+    }
+}
+
+/// Whether the same change may well go through a little later.
+fn may_pass(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(
+        e.sqlite_error_code(),
+        Some(
+            DiskFull
+                | DatabaseBusy
+                | DatabaseLocked
+                | SystemIoFailure
+                | ReadOnly
+                | CannotOpen
+                | PermissionDenied
+                | OutOfMemory
+                | FileLockingProtocolFailed
+        )
+    )
+}
+
+fn in_words(e: &rusqlite::Error) -> String {
+    use rusqlite::ErrorCode::*;
+    match e.sqlite_error_code() {
+        Some(DiskFull) => "the disk is full".into(),
+        Some(DatabaseBusy | DatabaseLocked) => "another program is using the library".into(),
+        Some(ReadOnly | CannotOpen | PermissionDenied) => "its file can't be written".into(),
+        _ => e.to_string(),
+    }
+}
+
+/// Changes that couldn't be saved yet, in their order.
+#[derive(Default)]
+struct Waiting(VecDeque<DbOp>);
+
+impl Waiting {
+    /// What comes every few seconds takes the place of the one before, so a long wait stays small.
+    fn push(&mut self, op: DbOp) {
+        let same = match (self.0.back_mut(), &op) {
+            // It is fetched again anyway.
+            (_, DbOp::SaveFeedCache { .. }) => return,
+            (Some(DbOp::SaveSettings(_)), DbOp::SaveSettings(_)) => true,
+            (Some(DbOp::Keep(a, _)), DbOp::Keep(b, _)) => a == b,
+            (
+                Some(DbOp::UpdateHistoryPos {
+                    video_id: a,
+                    watched: before,
+                    ..
+                }),
+                DbOp::UpdateHistoryPos {
+                    video_id: b,
+                    watched,
+                    ..
+                },
+            ) => a == b && (*watched || !*before),
+            _ => false,
+        };
+        if same {
+            self.0.pop_back();
+        }
+        self.0.push_back(op);
+    }
+}
+
+/// Does one change after the other. One that doesn't go through is tried until it does, and
+/// those after it wait for their turn.
+fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving) {
+    let mut waiting = Waiting::default();
+    let mut all_done = 0;
+    let go = |conn: &mut Connection, waiting: &mut Waiting, seen: u64| -> bool {
+        while let Some(op) = waiting.0.front() {
+            match apply_op(conn, op) {
+                Err(e) if may_pass(&e) => {
+                    saving.set(Some(in_words(&e)));
+                    return false;
+                }
+                Err(e) => *saving.lost.lock().unwrap() = Some(in_words(&e)),
+                Ok(()) => {}
+            }
+            waiting.0.pop_front();
+        }
+        saving.set(None);
+        saving.done.store(seen, Ordering::Release);
+        true
+    };
+    let mut next = Instant::now();
+    loop {
+        let op = if waiting.0.is_empty() {
+            rx.recv().ok()
+        } else {
+            match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(op) => Some(op),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    go(&mut conn, &mut waiting, all_done);
+                    next = Instant::now() + AGAIN;
+                    continue;
+                }
+            }
+        };
+        match op {
+            None | Some(DbOp::Shutdown) => {
+                go(&mut conn, &mut waiting, all_done);
+                return;
+            }
+            Some(DbOp::Flush(done)) => {
+                let _ = done.send(go(&mut conn, &mut waiting, all_done));
+            }
+            Some(DbOp::Read(ask)) => ask(&conn),
+            Some(op) => {
+                all_done += 1;
+                let first = waiting.0.is_empty();
+                if first {
+                    // Not through `push`, which leaves out what isn't worth waiting for.
+                    waiting.0.push_back(op);
+                    if !go(&mut conn, &mut waiting, all_done) {
+                        next = Instant::now() + AGAIN;
+                        if let Some(op) = waiting.0.pop_back() {
+                            waiting.push(op);
+                        }
+                    }
+                } else {
+                    waiting.push(op);
+                }
+            }
+        }
+    }
 }
 
 pub struct Db {
@@ -106,6 +257,7 @@ pub struct Db {
     worker: Option<JoinHandle<()>>,
     broken: bool,
     locked: bool,
+    saving: Arc<Saving>,
 }
 
 impl Db {
@@ -164,32 +316,11 @@ impl Db {
         }
 
         let data = load_all(&conn).unwrap_or_default();
-        drop(conn);
 
         let (tx, rx) = mpsc::channel::<DbOp>();
-        let worker_path = path.clone();
-        let worker = std::thread::spawn(move || {
-            let Ok(mut conn) = open_rw(&worker_path) else {
-                for op in rx {
-                    if let DbOp::Flush(done) = op {
-                        let _ = done.send(());
-                    }
-                }
-                return;
-            };
-            for op in rx {
-                match op {
-                    DbOp::Shutdown => break,
-                    DbOp::Flush(done) => {
-                        let _ = done.send(());
-                    }
-                    DbOp::Read(ask) => ask(&conn),
-                    other => {
-                        let _ = apply_op(&mut conn, other);
-                    }
-                }
-            }
-        });
+        let saving = Arc::new(Saving::default());
+        let seen = saving.clone();
+        let worker = std::thread::spawn(move || work(conn, rx, &seen));
 
         (
             Self {
@@ -199,6 +330,7 @@ impl Db {
                 worker: Some(worker),
                 broken: false,
                 locked: false,
+                saving,
             },
             data,
         )
@@ -213,6 +345,7 @@ impl Db {
             worker: None,
             broken,
             locked: false,
+            saving: Default::default(),
         }
     }
 
@@ -245,17 +378,23 @@ impl Db {
         let (tx, rx) = mpsc::channel::<DbOp>();
         let (to, key) = (path.clone(), key.clone());
         let folder = dir.to_path_buf();
+        let saving = Arc::new(Saving::default());
+        let seen = saving.clone();
         let worker = std::thread::spawn(move || {
+            let unsealed = still_readable;
             let mut still_readable = still_readable;
-            let mut write = move |conn: &mut Connection| -> Result<(), String> {
-                write_vault(conn, &to, &key)?;
+            let mut asked = 0;
+            let mut write = |conn: &mut Connection, asked: u64| -> Result<(), String> {
+                write_vault(conn, &to, &key).inspect_err(|e| seen.set(Some(e.clone())))?;
+                seen.set(None);
+                seen.done.store(asked, Ordering::Release);
                 if std::mem::take(&mut still_readable) && read_vault(&to, &key).is_ok() {
                     let _ = drop_readable(&folder);
                 }
                 Ok(())
             };
             // When the changes so far have to be in the file.
-            let mut due = still_readable.then(Instant::now);
+            let mut due = unsealed.then(Instant::now);
             loop {
                 let op = match due {
                     None => rx.recv().ok(),
@@ -264,9 +403,9 @@ impl Db {
                         Ok(op) => Some(op),
                         Err(mpsc::RecvTimeoutError::Disconnected) => None,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            due = write(&mut conn)
+                            due = write(&mut conn, asked)
                                 .err()
-                                .map(|_| Instant::now() + Duration::from_secs(30));
+                                .map(|_| Instant::now() + AGAIN);
                             continue;
                         }
                     },
@@ -274,10 +413,10 @@ impl Db {
                 match op {
                     None | Some(DbOp::Shutdown) => break,
                     Some(DbOp::Flush(done)) => {
-                        if due.is_some() && write(&mut conn).is_ok() {
+                        if due.is_some() && write(&mut conn, asked).is_ok() {
                             due = None;
                         }
-                        let _ = done.send(());
+                        let _ = done.send(due.is_none());
                     }
                     Some(DbOp::Read(ask)) => ask(&conn),
                     Some(op) => {
@@ -286,14 +425,17 @@ impl Db {
                             DbOp::UpdateHistoryPos { .. } | DbOp::AddStat(_) => 60,
                             _ => 3,
                         };
-                        let _ = apply_op(&mut conn, op);
+                        asked += 1;
+                        if let Err(e) = apply_op(&mut conn, &op) {
+                            *seen.lost.lock().unwrap() = Some(in_words(&e));
+                        }
                         let at = Instant::now() + Duration::from_secs(wait);
                         due = Some(due.map_or(at, |d| d.min(at)));
                     }
                 }
             }
             if due.is_some() {
-                let _ = write(&mut conn);
+                let _ = write(&mut conn, asked);
             }
         });
         (
@@ -304,6 +446,7 @@ impl Db {
                 worker: Some(worker),
                 broken: false,
                 locked: true,
+                saving,
             },
             data,
         )
@@ -331,21 +474,35 @@ impl Db {
             return;
         }
         if let Some(tx) = &self.tx {
+            if !matches!(op, DbOp::Read(_) | DbOp::Flush(_) | DbOp::Shutdown) {
+                self.saving.asked.fetch_add(1, Ordering::AcqRel);
+            }
             let _ = tx.send(op);
         }
     }
 
-    /// Waits for all queued background writes to finish committing to SQLite.
-    pub fn flush(&self) {
-        if self.read_only {
-            return;
-        }
-        if let Some(tx) = &self.tx {
-            let (done_tx, done_rx) = mpsc::sync_channel(1);
-            if tx.send(DbOp::Flush(done_tx)).is_ok() {
-                let _ = done_rx.recv();
-            }
-        }
+    /// Waits until every change so far has been tried. False if one of them isn't saved yet.
+    pub fn flush(&self) -> bool {
+        let Some(tx) = self.tx.as_ref().filter(|_| !self.read_only) else {
+            return true;
+        };
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        tx.send(DbOp::Flush(done_tx)).is_ok() && done_rx.recv().unwrap_or(false)
+    }
+
+    /// Whether there are changes that aren't on the disk yet.
+    pub fn saving(&self) -> bool {
+        self.saving.asked.load(Ordering::Acquire) != self.saving.done.load(Ordering::Acquire)
+    }
+
+    /// Why saving doesn't work at the moment.
+    pub fn trouble(&self) -> Option<String> {
+        self.saving.trouble.lock().unwrap().clone()
+    }
+
+    /// Something that couldn't be saved and never will be, told once.
+    pub fn lost(&self) -> Option<String> {
+        self.saving.lost.lock().unwrap().take()
     }
 
     /// Reads cached subscription videos for the given channel IDs (or all cached if empty).
@@ -415,7 +572,10 @@ fn read_vault(path: &Path, key: &Key) -> Result<Connection, String> {
 
 fn write_vault(conn: &mut Connection, path: &Path, key: &Key) -> Result<(), String> {
     let img = image_of(conn)?;
-    vault::write_whole(path, &vault::seal(key, FOR_LIBRARY, &img)).map_err(|e| e.to_string())
+    vault::write_whole(path, &vault::seal(key, FOR_LIBRARY, &img)).map_err(|e| match e.kind() {
+        std::io::ErrorKind::StorageFull => "the disk is full".into(),
+        _ => e.to_string(),
+    })
 }
 
 /// Whether a folder holds a library that is readable, or that this key opens.
@@ -977,10 +1137,10 @@ fn load_feed_meta_conn(conn: &Connection) -> rusqlite::Result<HashMap<String, Fe
     Ok(map)
 }
 
-fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
+fn apply_op(conn: &mut Connection, op: &DbOp) -> rusqlite::Result<()> {
     match op {
         DbOp::SaveSettings(s) => {
-            if let Ok(json) = serde_json::to_string(&*s) {
+            if let Ok(json) = serde_json::to_string(s) {
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('app', ?1)",
                     params![json],
@@ -1043,7 +1203,7 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
             channel_id,
             member,
         } => {
-            if member {
+            if *member {
                 conn.execute(
                     "INSERT OR IGNORE INTO profile_subscriptions (profile_id, channel_id) VALUES (?1, ?2)",
                     params![profile_id, channel_id],
@@ -1070,7 +1230,7 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
         } => {
             conn.execute(
                 "UPDATE history SET pos = ?1, watched = CASE WHEN ?2 = 1 THEN 1 ELSE watched END WHERE video_id = ?3",
-                params![pos, i64::from(watched), video_id],
+                params![pos, i64::from(*watched), video_id],
             )?;
         }
         DbOp::DeleteHistory(id) => {
@@ -1081,7 +1241,7 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
         }
         DbOp::UpsertLiked(v, now) => {
-            if let Ok(vj) = serde_json::to_string(&v) {
+            if let Ok(vj) = serde_json::to_string(v) {
                 conn.execute(
                     "INSERT OR REPLACE INTO liked (video_id, video_json, added_at) VALUES (?1, ?2, ?3)",
                     params![v.id, vj, now],
@@ -1092,7 +1252,7 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
             conn.execute("DELETE FROM liked WHERE video_id = ?1", params![id])?;
         }
         DbOp::UpsertLater(v, now) => {
-            if let Ok(vj) = serde_json::to_string(&v) {
+            if let Ok(vj) = serde_json::to_string(v) {
                 conn.execute(
                     "INSERT OR REPLACE INTO watch_later (video_id, video_json, added_at) VALUES (?1, ?2, ?3)",
                     params![v.id, vj, now],
@@ -1223,23 +1383,23 @@ fn apply_op(conn: &mut Connection, op: DbOp) -> rusqlite::Result<()> {
                 params![id],
             )?;
         }
-        DbOp::UpsertNote(n) => put_note(conn, &n)?,
+        DbOp::UpsertNote(n) => put_note(conn, n)?,
         DbOp::DeleteNote(id) => {
             conn.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
         }
         DbOp::ReplaceLater(videos) => {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM watch_later", [])?;
-            put_later(&tx, &videos)?;
+            put_later(&tx, videos)?;
             tx.commit()?;
         }
-        DbOp::AddStat(row) => add_stat(conn, &row)?,
+        DbOp::AddStat(row) => add_stat(conn, row)?,
         DbOp::ClearStats => {
             conn.execute("DELETE FROM stats", [])?;
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
         }
         DbOp::ReplaceAll(data) => {
-            write_all_tx(conn, &data)?;
+            write_all_tx(conn, data)?;
         }
         DbOp::Read(_) | DbOp::Flush(_) | DbOp::Shutdown => {}
     }
@@ -1756,5 +1916,84 @@ mod tests {
         assert!(Db::open(&dir, true, None).1.stats.is_empty());
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn search(db: &Db, q: &str) {
+        db.send(DbOp::UpsertSearch(q.into(), 1));
+    }
+
+    /// As if the disk was full from now on, or had room again.
+    fn full(db: &Db, yes: bool) {
+        db.send(DbOp::Read(Box::new(move |c| {
+            let most = if yes { 1 } else { 1_000_000 };
+            // Never less than what is there already.
+            c.query_row(&format!("PRAGMA max_page_count = {most}"), [], |_| Ok(()))
+                .unwrap();
+        })));
+    }
+
+    #[test]
+    fn what_a_full_disk_refused_is_saved_later() {
+        let dir = tmp_dir("full");
+        let (db, _) = Db::open(&dir, false, None);
+        search(&db, "before");
+        assert!(db.flush() && !db.saving() && db.trouble().is_none());
+        full(&db, true);
+        let long = "x".repeat(20_000);
+        db.send(DbOp::Keep("tabs", long.clone()));
+        search(&db, "after");
+        assert!(!db.flush(), "it is known that this isn't saved");
+        assert_eq!(db.trouble().as_deref(), Some("the disk is full"));
+        assert!(db.saving());
+        full(&db, false);
+        assert!(db.flush());
+        assert!(db.trouble().is_none() && !db.saving());
+        drop(db);
+        let (_, data) = Db::open(&dir, true, None);
+        assert_eq!(data.tabs, long);
+        assert_eq!(data.searches.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_encrypted_library_that_cannot_be_written_is_no_secret() {
+        let dir = tmp_dir("fullvault");
+        let key: Key = std::sync::Arc::new(zeroize::Zeroizing::new([7; 32]));
+        let (db, _) = Db::open(&dir, false, Some(&key));
+        let block = dir.join("library.vault.tmp");
+        std::fs::create_dir_all(&block).unwrap();
+        search(&db, "one");
+        assert!(!db.flush());
+        assert!(db.trouble().is_some() && db.saving());
+        std::fs::remove_dir(&block).unwrap();
+        assert!(db.flush() && db.trouble().is_none() && !db.saving());
+        drop(db);
+        assert_eq!(Db::open(&dir, true, Some(&key)).1.searches, ["one"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_wait_stays_small() {
+        let mut w = Waiting::default();
+        let pos = |pos: f64, watched| DbOp::UpdateHistoryPos {
+            video_id: "a".into(),
+            pos,
+            watched,
+        };
+        for i in 0..100 {
+            w.push(pos(f64::from(i), i > 50));
+            w.push(DbOp::SaveFeedCache {
+                channel_id: "c".into(),
+                videos: Vec::new(),
+                fetched_at: 0,
+                meta: None,
+            });
+        }
+        assert_eq!(w.0.len(), 1);
+        w.push(pos(3.0, false));
+        assert_eq!(w.0.len(), 2, "that it was watched isn't forgotten");
+        w.push(DbOp::ClearHistory);
+        w.push(pos(4.0, false));
+        assert_eq!(w.0.len(), 4, "and the order stays");
     }
 }

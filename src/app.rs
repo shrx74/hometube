@@ -337,6 +337,8 @@ pub struct App {
     pub account_counts_cache: HashMap<String, (usize, usize, usize)>,
     pub choosing_for: Option<String>,
     toast: Option<(String, f64)>,
+    /// When the person was last told that saving doesn't work.
+    told_unsaved: Option<Instant>,
     /// What the "Undo" on that toast puts back.
     undo: Option<crate::store::Removed>,
     /// The note being written belongs to a moment, not to the whole video.
@@ -576,6 +578,7 @@ impl App {
             choosing_for: None,
             toast,
             undo: None,
+            told_unsaved: None,
             note_timed: false,
             usage: Default::default(),
             find: Default::default(),
@@ -3333,6 +3336,28 @@ impl App {
         }
     }
 
+    /// Says when saving stops working, now and then while it doesn't, and when it does again.
+    fn tell_saving(&mut self) {
+        if let Some(why) = self.store.lost() {
+            self.toast(&format!("Something couldn't be saved: {why}"));
+        }
+        match (self.store.trouble(), self.told_unsaved) {
+            (Some(why), told) => {
+                if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                    self.told_unsaved = Some(Instant::now());
+                    self.toast(&format!(
+                        "HomeTube can't save at the moment: {why}. It keeps trying, so leave it open."
+                    ));
+                }
+            }
+            (None, Some(_)) => {
+                self.told_unsaved = None;
+                self.toast("Everything is saved again");
+            }
+            (None, None) => {}
+        }
+    }
+
     /// Puts a backup in the library's place. `kept` names the settings that didn't change.
     fn restore(&mut self, ctx: &egui::Context, data: Data, kept: &str) {
         let before = self.store.data.settings.clone();
@@ -3824,6 +3849,7 @@ impl eframe::App for App {
             self.dialog = Some(Dialog::Notes(notes));
         }
         self.store.save_if_needed(false);
+        self.tell_saving();
         if self.store.waiting() {
             ctx.request_repaint_after(Duration::from_secs(2));
         }

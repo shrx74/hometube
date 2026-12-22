@@ -8,6 +8,7 @@ use crate::vault::{Key, NewLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -535,6 +536,8 @@ pub struct Store {
     db: Db,
     read_only: bool,
     settings_dirty: bool,
+    /// Why the list of profiles couldn't be saved, and when that is tried again.
+    list_unsaved: Option<(String, Instant)>,
     pub active_account_id: String,
     pub accounts: Vec<AccountMeta>,
     /// Set while a password protects the library.
@@ -627,6 +630,7 @@ impl Store {
             db,
             read_only,
             settings_dirty: false,
+            list_unsaved: None,
             active_account_id: reg.active,
             accounts: reg.accounts,
             key,
@@ -670,7 +674,9 @@ impl Store {
         if self.read_only || self.unsaved() {
             return Err("The library can't be written right now.".into());
         }
-        self.save_if_needed(true);
+        if !self.all_saved() {
+            return Err(self.why_not_saved());
+        }
         self.db = Db::open(&self.dir, true, self.key.as_ref()).0;
         Ok(every_dir(&self.root_dir, &self.accounts, self.key.as_ref()))
     }
@@ -747,7 +753,7 @@ impl Store {
             .find(|a| a.id == self.active_account_id)
     }
 
-    fn save_accounts_registry(&self) {
+    fn save_accounts_registry(&mut self) {
         if self.read_only {
             return;
         }
@@ -755,7 +761,9 @@ impl Store {
             active: self.active_account_id.clone(),
             accounts: self.accounts.clone(),
         };
-        let _ = write_accounts(&self.root_dir, &file);
+        self.list_unsaved = write_accounts(&self.root_dir, &file)
+            .err()
+            .map(|e| (e, Instant::now() + Duration::from_secs(5)));
     }
 
     /// Creates a new isolated user profile inheriting server/proxy/theme/zoom settings.
@@ -821,7 +829,12 @@ impl Store {
         if id == self.active_account_id || !self.accounts.iter().any(|a| a.id == id) {
             return false;
         }
-        self.save_if_needed(true);
+        if !self.all_saved() {
+            // What is still waiting would be gone with this library.
+            let why = self.why_not_saved();
+            self.to_say.push(why);
+            return false;
+        }
         let dir = account_dir(&self.root_dir, id);
         let (db, mut data) = Db::open(&dir, self.read_only, self.key.as_ref());
         if let Some(meta) = self.accounts.iter().find(|a| a.id == id) {
@@ -888,9 +901,33 @@ impl Store {
         }
     }
 
+    fn all_saved(&mut self) -> bool {
+        self.save_if_needed(false);
+        self.db.flush()
+    }
+
+    fn why_not_saved(&self) -> String {
+        let why = self.trouble().unwrap_or_default();
+        format!("Something isn't saved yet, so this has to wait. ({why})")
+    }
+
+    /// Why saving doesn't work at the moment. It is tried again and again.
+    pub fn trouble(&self) -> Option<String> {
+        let list = self.list_unsaved.as_ref().map(|(e, _)| e.clone());
+        self.db.trouble().or(list)
+    }
+
+    /// Something that couldn't be saved and never will be, told once.
+    pub fn lost(&self) -> Option<String> {
+        self.db.lost()
+    }
+
     pub fn save_if_needed(&mut self, now: bool) {
         if self.read_only {
             return;
+        }
+        if (self.list_unsaved.as_ref()).is_some_and(|(_, next)| now || Instant::now() >= *next) {
+            self.save_accounts_registry();
         }
         if self.settings_dirty {
             self.settings_dirty = false;
@@ -914,7 +951,7 @@ impl Store {
     }
 
     pub fn waiting(&self) -> bool {
-        self.settings_dirty && !self.read_only
+        !self.read_only && (self.settings_dirty || self.list_unsaved.is_some() || self.db.saving())
     }
 
     /// Replaces the entire library with a backup. What was there before is kept as a backup of
@@ -2700,6 +2737,21 @@ mod tests {
             }
             assert!(Store::open(&dir, false, None).to_say.is_empty());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_list_of_profiles_that_could_not_be_saved_is_tried_again() {
+        let dir = tmp_dir("listagain");
+        let mut s = Store::open(&dir, false, None);
+        let block = in_the_way(&dir.join("accounts.json"));
+        s.create_account("Other", 1, "");
+        assert!(s.trouble().is_some() && s.waiting());
+        std::fs::remove_dir(block).unwrap();
+        s.save_if_needed(true);
+        assert!(s.trouble().is_none());
+        drop(s);
+        assert_eq!(Store::open(&dir, false, None).accounts.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
