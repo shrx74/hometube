@@ -63,12 +63,19 @@ impl HoverPreview {
     }
 
     pub fn stop(&mut self) {
-        if let Some(e) = &self.engine {
-            e.stop();
+        if self.forget() {
+            if let Some(e) = &self.engine {
+                e.stop();
+            }
         }
+    }
+
+    /// True when the engine has to be told. `tick` asks in every frame, and the engine answers
+    /// by asking for a new frame, so telling it each time would keep the app drawing for ever.
+    fn forget(&mut self) -> bool {
         self.active_id = None;
-        self.started = false;
         self.tex = None;
+        std::mem::take(&mut self.started)
     }
 
     pub fn shutdown(&mut self) {
@@ -320,6 +327,55 @@ mod tests {
             HoverPreview::pick_preview_stream(&mixed, true, base).as_deref(),
             Some("http://127.0.0.1:28473/videoplayback?itag=18")
         );
+    }
+
+    #[test]
+    fn the_engine_is_told_to_stop_only_once() {
+        let mut p = HoverPreview::new(false);
+        p.started = true;
+        assert!(p.forget());
+        assert!(!p.forget());
+    }
+
+    #[test]
+    #[ignore = "Requires libmpv"]
+    fn nothing_is_drawn_once_the_pointer_has_left() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let ctx = egui::Context::default();
+        let asked = std::sync::Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut p = HoverPreview::new(false);
+        p.engine = Some(Player::new_preview(&ctx).unwrap());
+        // As after a preview that was looked at.
+        p.started = true;
+        let mut late = 0;
+        for i in 0..90 {
+            // A few, so that egui itself has nothing left to do.
+            for _ in 0..4 {
+                ctx.run_ui(Default::default(), |_| {})
+                    .textures_delta
+                    .clear();
+            }
+            asked.store(0, Ordering::SeqCst);
+            p.begin_frame();
+            p.tick(
+                &ctx,
+                true,
+                false,
+                &Ahead::default(),
+                "",
+                false,
+                Path::new(""),
+            );
+            std::thread::sleep(Duration::from_millis(16));
+            if i >= 40 {
+                late += asked.load(Ordering::SeqCst);
+            }
+        }
+        assert_eq!(late, 0, "frames asked for in 50 frames of rest");
     }
 
     #[test]
