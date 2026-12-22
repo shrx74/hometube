@@ -3950,42 +3950,8 @@ impl App {
             .filter(|_| playing)
             .filter(|w| !w.video.title.is_empty())
             .map(|w| {
-                let v = &w.video;
-                let mut a = crate::discord::Activity {
-                    title: v.title.clone(),
-                    ..Default::default()
-                };
-                if st.discord_time {
-                    let speed = if v.live {
-                        1.0
-                    } else {
-                        st.speed.max(0.1) as f64
-                    };
-                    let start = crate::util::now() - (s.pos / speed) as i64;
-                    a.start = Some(start);
-                    a.end = (!v.live && s.dur > 0.0).then(|| start + (s.dur / speed) as i64);
-                }
-                // Files that didn't come from YouTube have no page and no picture there.
-                let id = crate::downloads::real_id(&v.id).filter(|id| is_id(id));
-                if let (Some(id), true) = (id, st.discord_picture) {
-                    a.picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
-                }
-                if let (Some(id), true) = (id, st.discord_link) {
-                    a.link = format!("{}/watch?v={id}", crate::util::INVIDIOUS);
-                    if v.author_id.starts_with("UC") {
-                        a.channel_link =
-                            format!("{}/channel/{}", crate::util::INVIDIOUS, v.author_id);
-                    }
-                }
-                if st.discord_channel {
-                    a.channel = v.author.clone();
-                    a.face = crate::discord::public_face(&v.avatar);
-                    if a.face.is_empty() && !v.author_id.is_empty() {
-                        a.face =
-                            crate::discord::public_face(&self.store.known_avatar(&v.author_id));
-                    }
-                }
-                a
+                let face = self.store.known_avatar(&w.video.author_id);
+                crate::discord::Activity::about(&w.video, st, s.pos, s.dur, &face)
             });
         let app = crate::discord::app_id(&st.discord_app).to_string();
         self.discord.show(&app, now);

@@ -632,7 +632,7 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
     if let Ok(json) = conn.query_row("SELECT value FROM settings WHERE key = 'app'", [], |r| {
         r.get::<_, String>(0)
     }) {
-        if let Ok(s) = serde_json::from_str::<Settings>(&json) {
+        if let Some(s) = Settings::read(&json) {
             data.settings = s;
         }
     }
@@ -1324,7 +1324,7 @@ pub fn parse_legacy_json(path: &Path) -> Option<Data> {
     let obj = val.as_object()?;
     let mut d = Data::default();
     if let Some(v) = obj.get("settings") {
-        if let Ok(s) = serde_json::from_value::<Settings>(v.clone()) {
+        if let Some(s) = Settings::read(&v.to_string()) {
             d.settings = s;
         }
     }

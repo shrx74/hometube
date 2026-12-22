@@ -240,6 +240,8 @@ pub struct Settings {
     pub discord: bool,
     /// What Discord knows this app by, where none is built in.
     pub discord_app: String,
+    /// The title and everything else about the video; without it only that one is playing.
+    pub discord_title: bool,
     /// What it shows besides the title.
     pub discord_picture: bool,
     pub discord_channel: bool,
@@ -250,6 +252,23 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Reads saved settings, also those an older HomeTube wrote.
+    pub fn read(json: &str) -> Option<Self> {
+        let raw: serde_json::Value = serde_json::from_str(json).ok()?;
+        let mut s = Self::deserialize(&raw).ok()?;
+        s.carry_over(&raw);
+        Some(s)
+    }
+
+    /// What meant something else in 0.2.0. It had no application of its own at Discord: without
+    /// an ID nothing was shown there, and turning it on didn't change that.
+    fn carry_over(&mut self, raw: &serde_json::Value) {
+        let from_then = raw.get("discord").is_some() && raw.get("discord_picture").is_none();
+        if from_then && !crate::discord::is_app_id(&self.discord_app) {
+            self.discord = false;
+        }
+    }
+
     pub fn sponsor_mode(&self, kind: usize) -> u8 {
         let k = &KINDS[kind];
         self.sponsor.get(k.key).copied().unwrap_or(k.usual)
@@ -390,6 +409,7 @@ impl Default for Settings {
             volume_step: 5,
             discord: false,
             discord_app: String::new(),
+            discord_title: true,
             discord_picture: true,
             discord_channel: true,
             discord_time: true,

@@ -1,6 +1,8 @@
 //! Shows on Discord what is being watched, through the socket the Discord app opens on this
 //! computer. Vesktop, Vencord and other clients open the same one. Off unless turned on.
 
+use crate::api::Video;
+use crate::store::Settings;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +46,49 @@ pub struct Activity {
 }
 
 impl Activity {
+    /// What may be told about a video that is `pos` of `dur` seconds in. `face` is the channel's
+    /// picture as the library knows it, for a video that came without one.
+    pub fn about(v: &Video, st: &Settings, pos: f64, dur: f64, face: &str) -> Self {
+        let mut a = Self {
+            title: "A video".into(),
+            ..Default::default()
+        };
+        if st.discord_time {
+            let speed = if v.live {
+                1.0
+            } else {
+                st.speed.max(0.1) as f64
+            };
+            let start = crate::util::now() - (pos / speed) as i64;
+            a.start = Some(start);
+            a.end = (!v.live && dur > 0.0).then(|| start + (dur / speed) as i64);
+        }
+        // Picture, channel and link give away the title too.
+        if !st.discord_title {
+            return a;
+        }
+        a.title = v.title.clone();
+        // Files that didn't come from YouTube have no page and no picture there.
+        let id = crate::downloads::real_id(&v.id).filter(|id| crate::util::is_id(id));
+        if let (Some(id), true) = (id, st.discord_picture) {
+            a.picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
+        }
+        if let (Some(id), true) = (id, st.discord_link) {
+            a.link = format!("{}/watch?v={id}", crate::util::INVIDIOUS);
+            if v.author_id.starts_with("UC") {
+                a.channel_link = format!("{}/channel/{}", crate::util::INVIDIOUS, v.author_id);
+            }
+        }
+        if st.discord_channel {
+            a.channel = v.author.clone();
+            a.face = public_face(&v.avatar);
+            if a.face.is_empty() && !v.author_id.is_empty() {
+                a.face = public_face(face);
+            }
+        }
+        a
+    }
+
     /// The clock wobbles a little; only a jump is worth telling.
     fn same(&self, b: &Self) -> bool {
         let near = |x: Option<i64>, y: Option<i64>| match (x, y) {
@@ -586,6 +631,51 @@ mod tests {
             start: Some(1010),
             ..later
         }));
+    }
+
+    /// Settings as 0.2.0 wrote them, and what it told Discord with them.
+    #[test]
+    fn an_update_tells_no_more_than_before() {
+        let v = Video {
+            id: "demo0000001".into(),
+            title: "Why old bridges hum in the wind".into(),
+            author: "Field Notes Daily".into(),
+            author_id: "UCfieldnotes".into(),
+            avatar: "https://yt3.ggpht.com/abc".into(),
+            length: 600,
+            ..Default::default()
+        };
+        let read = |on: bool, id: &str, title: bool, link: bool| {
+            let old = json!({
+                "discord": on, "discord_app": id, "discord_title": title, "discord_link": link,
+            });
+            Settings::read(&old.to_string()).unwrap()
+        };
+        // Title off: only that a video is playing and how far it is, with or without the link.
+        for link in [true, false] {
+            let st = read(true, ID, false, link);
+            assert!(st.discord);
+            let a = Activity::about(&v, &st, 60.0, 600.0, &v.avatar);
+            let told = message(Some(&a), 1).to_string();
+            assert_eq!(a.title, "A video");
+            assert!(a.start.is_some() && a.end.is_some());
+            for secret in ["bridges", "Field", "demo0000001", "fieldnotes", "ggpht"] {
+                assert!(!told.contains(secret), "{secret} in {told}");
+            }
+        }
+        // Title on: as before. The link only if it was wanted.
+        let a = Activity::about(&v, &read(true, ID, true, false), 60.0, 600.0, "");
+        assert_eq!((a.title.as_str(), a.link.as_str()), (v.title.as_str(), ""));
+        // Turned on without an ID nothing was shown, so nothing is now.
+        assert!(!read(true, "", true, true).discord);
+        assert!(!read(true, "12", false, true).discord);
+        // Turned on since then, it stays on without one.
+        let now = Settings {
+            discord: true,
+            ..Default::default()
+        };
+        let again = Settings::read(&serde_json::to_string(&now).unwrap()).unwrap();
+        assert!(again.discord && again.discord_title);
     }
 
     #[test]

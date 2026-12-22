@@ -416,6 +416,7 @@ pub fn sanitize_backup(
     }
     s.discord = current.discord;
     s.discord_app = current.discord_app.clone();
+    s.discord_title = current.discord_title;
     s.discord_picture = current.discord_picture;
     s.discord_channel = current.discord_channel;
     s.discord_time = current.discord_time;
