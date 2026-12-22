@@ -220,7 +220,9 @@ fn sub_pattern(langs: &str) -> String {
 }
 
 /// The yt-dlp options for a download. `ffmpeg` says whether joining and converting is possible.
-fn arguments(o: &DlOptions, r: &Rules, work: &Path, ffmpeg: bool) -> Result<Vec<String>, String> {
+/// Files go to the folder yt-dlp is started in. Naming that folder here wouldn't do: yt-dlp cleans
+/// the names of folders it is told, so "My: videos" would become another one.
+fn arguments(o: &DlOptions, r: &Rules, ffmpeg: bool) -> Result<Vec<String>, String> {
     let mut a: Vec<String> = Vec::new();
     let mut add = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
     let lang = o.audio_lang.trim();
@@ -369,8 +371,6 @@ fn arguments(o: &DlOptions, r: &Rules, work: &Path, ffmpeg: bool) -> Result<Vec<
         ""
     };
     add(&[
-        "--paths",
-        &work.to_string_lossy(),
         "--output",
         &format!("{folder}{name}{suffix}.%(ext)s"),
         "--write-thumbnail",
@@ -397,7 +397,12 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     }
-    dirs.into_iter().map(|d| d.join(&exe)).find(|p| p.is_file())
+    let found = dirs
+        .into_iter()
+        .map(|d| d.join(&exe))
+        .find(|p| p.is_file())?;
+    // From the root, as programs are also started in other folders.
+    std::path::absolute(found).ok()
 }
 
 pub fn has_ffmpeg() -> bool {
@@ -951,6 +956,8 @@ impl Downloads {
         let dir = std::env::var_os("HOMETUBE_TOOLS")
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir.join("tools"));
+        // yt-dlp is started in another folder than the app.
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
         let memory = (!checking).then(|| data_dir.join("downloads.json"));
         let mut q = Queue {
             rules,
@@ -1139,8 +1146,10 @@ impl Downloads {
             "--sub-format",
             "srt/vtt/best",
             "-o",
+            "%(id)s.%(ext)s",
         ])
-        .arg(temp_dir.join("%(id)s.%(ext)s"));
+        // Not as a part of "-o", as yt-dlp would change some folder names.
+        .current_dir(&temp_dir);
         if !proxy.is_empty() {
             c.args(["--proxy", &proxy]);
         }
@@ -1621,7 +1630,8 @@ impl Downloads {
             "--progress-template",
             &format!("postprocess:{MARK}F%(progress.postprocessor)s"),
         ]);
-        c.args(arguments(&job.opts, &rules, &work, has_ffmpeg())?);
+        c.args(arguments(&job.opts, &rules, has_ffmpeg())?);
+        c.current_dir(&work);
         c.args(["--", &watch_url(&job.video.id)]);
         c.stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
@@ -1828,11 +1838,19 @@ fn has_media_file(dir: &Path) -> bool {
 
 /// Moves a finished download out of its work folder and writes down what it is.
 fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
-    let made = PathBuf::from(info["filepath"].as_str().unwrap_or(""));
-    if !made.is_file() {
-        return Err("The finished file went missing. Try again.".into());
-    }
-    let inside = made.strip_prefix(work).unwrap_or(&made);
+    // yt-dlp says where it is seen from the work folder. Anywhere else, nobody would find it.
+    let inside = info["filepath"]
+        .as_str()
+        .and_then(|f| path_inside(work, &work.join(f)))
+        .and_then(|f| {
+            Some(
+                f.strip_prefix(fs::canonicalize(work).ok()?)
+                    .ok()?
+                    .to_owned(),
+            )
+        })
+        .ok_or("The finished file went missing. Try again.")?;
+    let made = work.join(&inside);
     let mut base_dir = job.root.clone();
     let folder = clean_name(&job.folder);
     if !folder.is_empty() {
@@ -3195,7 +3213,7 @@ mod tests {
             cut: vec!["sponsor".into(), "intro".into()],
             ..Default::default()
         };
-        arguments(o, &r, Path::new("/w"), true).unwrap().join(" ")
+        arguments(o, &r, true).unwrap().join(" ")
     }
 
     #[test]
@@ -3232,7 +3250,7 @@ mod tests {
             proxy: "socks5://127.0.0.1:9050".into(),
             ..Default::default()
         };
-        let a = arguments(&DlOptions::default(), &r, Path::new("/w"), true).unwrap();
+        let a = arguments(&DlOptions::default(), &r, true).unwrap();
         let idx = a.iter().position(|x| x == "--proxy").unwrap();
         assert_eq!(a[idx + 1], "socks5h://127.0.0.1:9050");
     }
@@ -3872,6 +3890,98 @@ mod tests {
             assert!(fs::read(&copy).is_ok_and(|c| c == bad));
         }
         let _ = fs::remove_dir_all(&data);
+    }
+
+    /// Downloads with a stand-in for yt-dlp, a script that knows `says` and `$dir`, the folder it
+    /// was told to work in. Like the real one, it cleans the names of folders it is given.
+    #[cfg(unix)]
+    fn download_with(base: &Path, root: &Path, opts: DlOptions, script: &str) -> Downloads {
+        let tools = base.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let text = format!(
+            r#"#!/bin/sh
+dir=.
+while [ $# -gt 0 ]; do
+  [ "$1" = --paths ] && dir=$(printf %s "$2" | sed -E 's/[:?"]/#/g; s/[. ](\/|$)/#\1/g; s#\$HOME#/home#')
+  shift
+done
+mkdir -p "$dir"
+says() {{ printf '\001M{{"title":"Talk","filepath":"%s"}}\n' "$1"; }}
+{script}
+"#
+        );
+        // Written by another program: one this program has open for writing can't be started, and
+        // tests running beside this one may hold on to it for a moment.
+        let write = r#"printf %s "$1" > "$2" && chmod +x "$2""#;
+        let done = Command::new("sh")
+            .args(["-c", write, "sh", &text])
+            .arg(tools.join("yt-dlp"))
+            .status();
+        assert!(done.unwrap().success());
+        let rules = Rules {
+            auto_update_tools: false,
+            ..Default::default()
+        };
+        let mut d = Downloads::new(&Context::default(), &base.join("data"), rules, false, true);
+        d.tools.dir = tools;
+        let v = job(root, 1, "Talk").video;
+        d.add(v, opts, root.into(), "").unwrap();
+        let since = Instant::now();
+        while !d.q.lock().unwrap().live.is_empty() {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn downloads_arrive_in_folders_with_any_name() {
+        let base = empty("names");
+        for name in [
+            "Plain",
+            "My: videos",
+            "What?",
+            "a \"b\" c",
+            "Etc.",
+            "trail ",
+            "$HOME films",
+            "~",
+            "~old",
+            "50% off %(title)s",
+            "-x",
+            "a: b/c",
+            "日本: x",
+        ] {
+            let root = base.join(name);
+            let d = download_with(
+                &base,
+                &root,
+                DlOptions::default(),
+                r#"echo x > "$dir/Talk.mp4"; says "$dir/Talk.mp4""#,
+            );
+            assert!(
+                matches!(d.news(), Some(News::Done(_))),
+                "{name}: {:?}",
+                d.jobs()
+            );
+            assert!(root.join("Talk/Talk.mp4").is_file(), "not in {name:?}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_file_in_another_place_is_not_a_finished_download() {
+        let base = empty("elsewhere");
+        let j = job(&base.join("downloads"), 1, "Talk");
+        made(&j, &[]);
+        fs::write(base.join("Talk.mp4"), b"video").unwrap();
+        let info = serde_json::json!({"title": "Talk", "filepath": base.join("Talk.mp4")});
+        let e = finish(&j, &info, &work_dir(&j)).unwrap_err();
+        assert!(e.contains("went missing"), "{e}");
+        assert!(base.join("Talk.mp4").is_file());
+        assert!(scan(&j.root, &HashMap::new()).0.is_empty());
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// Really downloads a 19-second video, so it needs the internet:
