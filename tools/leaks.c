@@ -56,7 +56,12 @@ int connect(int fd, const struct sockaddr *to, socklen_t len) {
             inet_pton(AF_INET, "127.0.0.1", &at.sin_addr);
             return real(fd, (struct sockaddr *)&at, sizeof at);
         }
-        if (strncmp(ip, "127.", 4)) note("CONNECT", ip);
+        if (strncmp(ip, "127.", 4) && strcmp(ip, "0.0.0.0")) note("CONNECT", ip);
+    }
+    if (to && to->sa_family == AF_INET6) {
+        const struct in6_addr *at = &((const struct sockaddr_in6 *)to)->sin6_addr;
+        char ip[60];
+        if (!IN6_IS_ADDR_LOOPBACK(at)) note("CONNECT", inet_ntop(AF_INET6, at, ip, sizeof ip));
     }
     return real(fd, to, len);
 }

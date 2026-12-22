@@ -187,10 +187,11 @@ fn settle(
     proxy: bool,
     fetch: impl FnOnce() -> Result<Details, String>,
 ) -> Result<Details, String> {
-    let question = |why: &str| {
+    let question = |live: bool, why: &str| {
         let who = if proxy { "your proxy's" } else { "your" };
+        let what = if live { "livestream" } else { "video" };
         format!(
-            "Your server can't give this video{}\nIt can come from YouTube directly. YouTube then sees {who} address and what you watch.",
+            "Your server can't give this {what}{}\nIt can come from YouTube directly. YouTube then sees {who} address and what you watch.",
             if why.is_empty() { ".".into() } else { format!(": {why}") }
         )
     };
@@ -230,7 +231,7 @@ fn settle(
                 },
                 // Without a list of pieces the server can't pass a livestream on.
                 Beyond::Ask if empty || d.hls.is_none() => {
-                    d.problem = Some(question(d.problem.as_deref().unwrap_or("")));
+                    d.problem = Some(question(d.video.live, d.problem.as_deref().unwrap_or("")));
                     d.ask = true;
                     (d.qualities, d.dash) = (Vec::new(), None);
                 }
@@ -250,7 +251,7 @@ fn settle(
                 }
             }),
             Beyond::Ask => Ok(Details {
-                problem: Some(question(&e)),
+                problem: Some(question(false, &e)),
                 ask: true,
                 ..Default::default()
             }),
