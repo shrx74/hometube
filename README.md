@@ -69,6 +69,9 @@ The Windows version is new and has had little testing on real computers. Please
 
 ## Worth knowing
 
+- **Livestreams** play close to live. You can go back in a stream and return with the **Live** button.
+- **Shorts**: turn on **Block Shorts** (Settings › General) to remove them from the whole app,
+  subscriptions included.
 - **Watch later** keeps notes. Press `B` while watching, or choose "Save with a note" from a video's
   menu. A note can belong to a moment; click its time to jump there.
 - **Stats** count watch time, channels, Shorts and scrolling, on your computer only. Turn them off,

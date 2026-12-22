@@ -121,6 +121,15 @@ jobs:
       - name: Publish the installer
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" HomeTube-Setup.exe
-          --repo "$GITHUB_REPOSITORY" --verify-tag --title "HomeTube ${GITHUB_REF_NAME#v}" --generate-notes
+        # The Linux workflow may have made the release already; then only add the installer to it.
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" HomeTube-Setup.exe \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" HomeTube-Setup.exe \
+              --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "HomeTube ${GITHUB_REF_NAME#v}" --generate-notes \
+            || gh release upload "$GITHUB_REF_NAME" HomeTube-Setup.exe \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          fi
