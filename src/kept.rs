@@ -13,6 +13,13 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// Where a video is changes all the time; that alone is written down this often.
 const PLACE_EVERY: Duration = Duration::from_secs(60);
 
+/// How long to wait when the last look was `passed` ago; nothing when it is time. It takes the
+/// time as one value: asking the clock twice gave two answers, and the app crashed whenever the
+/// second one was just past the limit.
+fn until_next_look(passed: Duration) -> Option<Duration> {
+    LOOK_EVERY.checked_sub(passed).filter(|d| !d.is_zero())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeptTab {
@@ -112,9 +119,9 @@ impl App {
     /// Writes the tabs down when they changed; `now` also when it was only a moment ago.
     pub fn keep_tabs(&mut self, ctx: Option<&egui::Context>, now: bool) {
         if let (Some(t), false) = (self.keeper.looked, now) {
-            if t.elapsed() < LOOK_EVERY {
+            if let Some(left) = until_next_look(t.elapsed()) {
                 if let Some(ctx) = ctx {
-                    ctx.request_repaint_after(LOOK_EVERY - t.elapsed());
+                    ctx.request_repaint_after(left);
                 }
                 return;
             }
@@ -272,6 +279,15 @@ mod tests {
             at,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn looking_at_the_limit_does_not_crash() {
+        let tick = Duration::from_nanos(1);
+        assert_eq!(until_next_look(Duration::ZERO), Some(LOOK_EVERY));
+        assert_eq!(until_next_look(LOOK_EVERY - tick), Some(tick));
+        assert_eq!(until_next_look(LOOK_EVERY), None);
+        assert_eq!(until_next_look(LOOK_EVERY + tick), None);
     }
 
     #[test]
