@@ -248,6 +248,23 @@ packages() {
     esac
 }
 
+# One package source that no longer works makes apt report a failure, though everything needed may
+# still be there. So this never stops the script; it only remembers which source it was.
+update_package_lists() {
+    sudo env LC_ALL=C apt-get update </dev/null 2>&1 | tee -i "$WORK/apt-update" || true
+    sed -n "s/^E: The repository '\([^']*\)'.*/\1/p; s/^[EW]: Failed to fetch \([^ ]*\).*/\1/p" \
+        "$WORK/apt-update" | sort -u >"$WORK/apt-broken"
+    touch "$WORK/apt-updated"
+}
+
+# Ends the step when packages couldn't be installed, and names the package sources that don't work.
+no_packages() {
+    [ -s "$WORK/apt-broken" ] || exit 1
+    die "The packages couldn't be installed. This computer has package sources that don't work, which has nothing to do with HomeTube:
+$(sed 's/^/  /' "$WORK/apt-broken")
+Check your internet connection. If that works, repair or remove them in /etc/apt/sources.list or the folder /etc/apt/sources.list.d, then run this again."
+}
+
 install_runtime_packages() {
     case "$FAMILY" in
         arch)
@@ -256,13 +273,12 @@ install_runtime_packages() {
                 || die "pacman failed. Update your system with 'sudo pacman -Syu', then run this again."
             ;;
         debian)
-            sudo apt-get update </dev/null
-            touch "$WORK/apt-updated"
+            update_package_lists
             packages curl ca-certificates tar libegl1 libgl1 \
                 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxi6 \
-                libfontconfig1 libwayland-client0 libwayland-egl1
+                libfontconfig1 libwayland-client0 libwayland-egl1 || no_packages
             # Ubuntu 22.04 only has the older libmpv1.
-            packages libmpv2 || packages libmpv1
+            packages libmpv2 || packages libmpv1 || no_packages
             ;;
         fedora)
             packages curl tar mpv-libs libglvnd-egl libglvnd-glx \
@@ -289,11 +305,8 @@ install_build_packages() {
                 || die "pacman failed. Update your system with 'sudo pacman -Syu', then run this again."
             ;;
         debian)
-            if [ ! -f "$WORK/apt-updated" ]; then
-                sudo apt-get update </dev/null
-                touch "$WORK/apt-updated"
-            fi
-            packages build-essential
+            if [ ! -f "$WORK/apt-updated" ]; then update_package_lists; fi
+            packages build-essential || no_packages
             ;;
         fedora)
             packages gcc gcc-c++ make
@@ -385,6 +398,9 @@ install_docker() {
     fi
     if ! compose_works; then
         note "Docker Compose 2 isn't available here. See https://docs.docker.com/compose/install/linux/ and then press Start in HomeTube."
+        if [ -s "$WORK/apt-broken" ]; then
+            note "This computer has package sources that don't work, which has nothing to do with HomeTube: $(paste -sd ';' "$WORK/apt-broken")"
+        fi
         return 1
     fi
 

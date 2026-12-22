@@ -33,7 +33,7 @@ case "$*" in
     "docker compose version") [ -e "$FAKE/compose" ] ;;
     *docker-compose*" up "*) exit 0 ;;
     apt-get* | pacman*)
-        if [ -e "$FAKE/nothing-installs" ]; then echo "E: Unable to locate package"; exit 100; fi
+        if [ -e "$FAKE/missing" ] && [[ "$*" =~ $(cat "$FAKE/missing") ]]; then echo "E: Unable to locate package"; exit 100; fi
         [[ "$*" != *docker-compose-v2* ]] || touch "$FAKE/compose" ;;
     install* | rm*) exec "$@" ;;
 esac
@@ -245,6 +245,41 @@ class Install(unittest.TestCase):
                 self.assertIn("usermod -aG docker kim", self.calls())
                 self.assertTrue((self.dir / "usr/bin/hometube").exists())
                 self.assertEqual(self.left(), [])
+
+    def dead_source(self):
+        (self.dir / "update").write_text(
+            f"E: The repository '{GONE}' does not have a Release file.\n"
+        )
+        (self.dir / "update-code").write_text("100")
+
+    def test_a_dead_package_source_does_not_stop_it(self):
+        self.dead_source()
+        for how in ([], ["--build"]):
+            with self.subTest(how=how):
+                self.start("--no-server", *how)
+                self.assertEqual(self.end(), 0, self.screen)
+                self.assertIn("Done. Open HomeTube", self.screen)
+
+    def test_a_dead_package_source_is_named_when_installing_fails(self):
+        self.dead_source()
+        (self.dir / "missing").write_text("install")
+        self.start("--no-server")
+        self.assertEqual(self.end(), 1, self.screen)
+        self.assertIn(GONE, self.screen.split("Error:")[-1])
+        self.assertIn("nothing to do with HomeTube", self.screen)
+
+    def test_a_dead_package_source_is_named_when_docker_fails(self):
+        self.dead_source()
+        (self.dir / "missing").write_text("docker")
+        self.start()
+        self.assertEqual(self.end(), 0, self.screen)
+        self.assertIn(GONE, self.screen.split("Worth knowing")[1])
+
+    def test_no_package_source_is_blamed_without_reason(self):
+        (self.dir / "missing").write_text("install")
+        self.start("--no-server")
+        self.assertEqual(self.end(), 1, self.screen)
+        self.assertNotIn("nothing to do with HomeTube", self.screen)
 
 
 if __name__ == "__main__":
