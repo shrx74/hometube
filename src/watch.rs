@@ -272,6 +272,16 @@ const FAST: f32 = 2.0;
 
 const WHITE: Color32 = Color32::WHITE;
 
+/// Where a video goes on when its stream is started again. One that never began has no place yet,
+/// except where it was meant to begin.
+fn goes_on_at(s: &Status, start: f64) -> f64 {
+    if s.loaded {
+        s.pos
+    } else {
+        start
+    }
+}
+
 /// Where the middle of the preview above the seek bar goes: over the pointer, but inside the
 /// picture. A Short in a low window is narrower than the preview itself.
 fn preview_middle(pointer: f32, wide: f32, screen: Rect) -> f32 {
@@ -690,6 +700,20 @@ impl App {
             }
         }
         true
+    }
+
+    /// The person chose another quality or sound: the same video from the same place, and still
+    /// paused if it was.
+    fn start_stream_again(&mut self, ctx: &egui::Context) {
+        let s = self.status();
+        let Some(w) = &mut self.watch else { return };
+        w.tried.clear();
+        w.problem = None;
+        let at = goes_on_at(&s, w.start);
+        self.start_stream(ctx, at);
+        if let Some(e) = self.engine.as_ref().filter(|_| s.paused && !s.ended) {
+            e.set_paused(true);
+        }
     }
 
     /// Starts the best stream that hasn't failed yet, from `at` seconds.
@@ -1298,25 +1322,17 @@ impl App {
     }
 
     pub fn choose_audio_track(&mut self, ctx: &egui::Context, idx: usize) {
-        let at = self.status().pos;
         if let Some(w) = &mut self.watch {
-            w.tried.clear();
             w.audio_track = Some(idx);
-            w.problem = None;
         }
-        self.start_stream(ctx, at);
+        self.start_stream_again(ctx);
     }
 
     pub fn toggle_audio_only(&mut self, ctx: &egui::Context) {
         let on = !self.store.data.settings.audio_only;
         self.store.data.settings.audio_only = on;
         self.store.touch();
-        let at = self.status().pos;
-        if let Some(w) = &mut self.watch {
-            w.tried.clear();
-            w.problem = None;
-        }
-        self.start_stream(ctx, at);
+        self.start_stream_again(ctx);
         self.toast(if on {
             "Audio-only mode on"
         } else {
@@ -1356,13 +1372,10 @@ impl App {
     }
 
     pub fn choose_quality(&mut self, ctx: &egui::Context, q: Quality) {
-        let at = self.status().pos;
         if let Some(w) = &mut self.watch {
-            w.tried.clear();
             w.current = Some(q);
-            w.problem = None;
         }
-        self.start_stream(ctx, at);
+        self.start_stream_again(ctx);
     }
 
     pub fn choose_caption(&mut self, ctx: &egui::Context, which: Option<usize>) {
@@ -2020,9 +2033,8 @@ impl App {
             _ => {}
         }
         if renew || retry {
-            // One that never began has no place yet, except where it was meant to begin.
             let from = self.watch.as_ref().map_or(0.0, |w| w.start);
-            let at = if s.loaded { s.pos } else { from };
+            let at = goes_on_at(&s, from);
             if renew {
                 self.renew(ctx, at);
             } else {
@@ -5038,5 +5050,14 @@ mod tests {
         // A preview list full of nonsense.
         preview_middle(400.0, f32::NAN, at(500.0));
         preview_middle(f32::NAN, 176.0, at(500.0));
+    }
+    #[test]
+    fn a_choice_made_too_early_keeps_the_place() {
+        let mut s = Status::default();
+        assert_eq!(goes_on_at(&s, 754.0), 754.0);
+        // Once it plays, its own place counts.
+        s.loaded = true;
+        s.pos = 760.5;
+        assert_eq!(goes_on_at(&s, 754.0), 760.5);
     }
 }
