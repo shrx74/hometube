@@ -2,11 +2,22 @@
 //! previous and seeking from the keyboard, headphones or the panel's media widget.
 //! On other systems this does nothing yet.
 
+#[cfg(target_os = "linux")]
+use crate::util::MayFail;
 use eframe::egui;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::Duration;
 
-// Only the Linux part sends these so far.
-#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+#[cfg(target_os = "linux")]
+type Controls = souvlaki::MediaControls;
+/// The other systems have none so far.
+#[cfg(not(target_os = "linux"))]
+type Controls = ();
+
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only Linux has controls that send these so far")
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Play,
@@ -35,8 +46,7 @@ pub struct NowPlaying {
 
 pub struct Media {
     rx: Receiver<Cmd>,
-    #[cfg(target_os = "linux")]
-    controls: Option<souvlaki::MediaControls>,
+    controls: Option<Controls>,
     shown: NowPlaying,
     shown_pos: f64,
     shown_at: f64,
@@ -45,19 +55,10 @@ pub struct Media {
 impl Media {
     /// `enabled` is false for check runs, which must not appear on the desktop.
     pub fn new(ctx: &egui::Context, enabled: bool) -> Self {
-        #[cfg_attr(
-            not(target_os = "linux"),
-            allow(unused_variables, reason = "only Linux has these controls so far")
-        )]
         let (tx, rx) = channel();
-        #[cfg(target_os = "linux")]
-        let controls = enabled.then(|| start(ctx.clone(), tx)).flatten();
-        #[cfg(not(target_os = "linux"))]
-        let _ = (ctx, enabled);
         Self {
             rx,
-            #[cfg(target_os = "linux")]
-            controls,
+            controls: enabled.then(|| start(ctx.clone(), tx)).flatten(),
             shown: NowPlaying::default(),
             shown_pos: 0.0,
             shown_at: 0.0,
@@ -69,72 +70,63 @@ impl Media {
     }
 
     /// Tells the desktop what plays, only when something changed (or the position jumped).
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(unused_variables, reason = "only Linux has these controls so far")
-    )]
     pub fn show(&mut self, now: NowPlaying, pos: f64, clock: f64) {
-        let expected = if self.shown.playing == Some(true) {
-            self.shown_pos + (clock - self.shown_at)
-        } else {
-            self.shown_pos
-        };
-        let jumped = (pos - expected).abs() > 3.0;
-        if now == self.shown && !jumped {
+        if now == self.shown && !self.jumped(pos, clock) {
             return;
         }
-        #[cfg(target_os = "linux")]
         if let Some(c) = &mut self.controls {
-            use souvlaki::{MediaMetadata, MediaPlayback, MediaPosition};
-            use std::time::Duration;
-            if now.id != self.shown.id
+            let other = now.id != self.shown.id
                 || now.title != self.shown.title
-                || now.length != self.shown.length
-            {
-                let _ = c.set_metadata(MediaMetadata {
-                    title: Some(&now.title),
-                    artist: Some(&now.artist),
-                    duration: (now.length > 0.0).then(|| Duration::from_secs_f64(now.length)),
-                    ..Default::default()
-                });
-            }
-            let progress = Some(MediaPosition(Duration::from_secs_f64(pos.max(0.0))));
-            let _ = c.set_playback(match now.playing {
-                None => MediaPlayback::Stopped,
-                Some(true) => MediaPlayback::Playing { progress },
-                Some(false) => MediaPlayback::Paused { progress },
-            });
+                || now.length != self.shown.length;
+            tell(c, &now, pos, other);
         }
         self.shown = now;
         self.shown_pos = pos;
         self.shown_at = clock;
     }
-}
 
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    /// Needs a desktop session bus: `cargo test real_media_keys -- --ignored`.
-    #[test]
-    #[ignore]
-    fn real_media_keys_appear_on_the_session_bus() {
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let mut c = super::start(eframe::egui::Context::default(), tx).expect("session bus");
-        let _ = c.set_metadata(souvlaki::MediaMetadata {
-            title: Some("Test"),
-            ..Default::default()
-        });
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let out = std::process::Command::new("busctl")
-            .args(["--user", "list", "--no-pager"])
-            .output()
-            .expect("busctl");
-        let names = String::from_utf8_lossy(&out.stdout);
-        assert!(names.contains("org.mpris.MediaPlayer2.hometube"), "{names}");
+    /// Whether the video is somewhere else than the desktop thinks by now.
+    fn jumped(&self, pos: f64, clock: f64) -> bool {
+        let expected = if self.shown.playing == Some(true) {
+            self.shown_pos + (clock - self.shown_at)
+        } else {
+            self.shown_pos
+        };
+        (pos - expected).abs() > 3.0
     }
 }
 
+/// A place in a video or its length, as the desktop is told it.
+fn span(seconds: f64) -> Duration {
+    Duration::from_secs_f64(seconds.max(0.0))
+}
+
 #[cfg(target_os = "linux")]
-fn start(ctx: egui::Context, tx: std::sync::mpsc::Sender<Cmd>) -> Option<souvlaki::MediaControls> {
+fn tell(c: &mut Controls, now: &NowPlaying, pos: f64, other: bool) {
+    use souvlaki::{MediaMetadata, MediaPlayback, MediaPosition};
+    if other {
+        c.set_metadata(MediaMetadata {
+            title: Some(&now.title),
+            artist: Some(&now.artist),
+            duration: (now.length > 0.0).then(|| span(now.length)),
+            ..Default::default()
+        })
+        .may_fail("only the desktop's own display would be out of date");
+    }
+    let progress = Some(MediaPosition(span(pos)));
+    c.set_playback(match now.playing {
+        None => MediaPlayback::Stopped,
+        Some(true) => MediaPlayback::Playing { progress },
+        Some(false) => MediaPlayback::Paused { progress },
+    })
+    .may_fail("only the desktop's own display would be out of date");
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tell(_controls: &mut Controls, _now: &NowPlaying, _pos: f64, _other: bool) {}
+
+#[cfg(target_os = "linux")]
+fn start(ctx: egui::Context, tx: Sender<Cmd>) -> Option<Controls> {
     use souvlaki::{MediaControlEvent as E, MediaControls, PlatformConfig, SeekDirection};
     let mut c = MediaControls::new(PlatformConfig {
         display_name: "HomeTube",
@@ -160,9 +152,60 @@ fn start(ctx: egui::Context, tx: std::sync::mpsc::Sender<Cmd>) -> Option<souvlak
             E::Raise => Cmd::Raise,
             _ => return,
         };
-        let _ = tx.send(cmd);
+        tx.send(cmd)
+            .may_fail("the app is closing and listens no more");
         ctx.request_repaint();
     })
     .ok()?;
     Some(c)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start(_ctx: egui::Context, _tx: Sender<Cmd>) -> Option<Controls> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_desktop_is_told_again_only_after_a_jump() {
+        let mut m = Media::new(&egui::Context::default(), false);
+        let playing = |on| NowPlaying {
+            id: "a".into(),
+            playing: Some(on),
+            ..Default::default()
+        };
+        m.show(playing(true), 10.0, 100.0);
+        // It counts on by itself, also over a long time.
+        assert!(!m.jumped(70.0, 160.0));
+        assert!(!m.jumped(68.0, 160.0));
+        assert!(m.jumped(64.0, 160.0));
+        assert!(m.jumped(10.0, 160.0));
+        // While paused, it stays where it was.
+        m.show(playing(false), 70.0, 160.0);
+        assert!(!m.jumped(70.0, 900.0));
+        assert!(m.jumped(80.0, 900.0));
+    }
+
+    /// `cargo test real_media_keys -- --ignored`
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "Needs a desktop session"]
+    fn real_media_keys_appear_on_the_session_bus() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut c = start(egui::Context::default(), tx).expect("session bus");
+        let _ = c.set_metadata(souvlaki::MediaMetadata {
+            title: Some("Test"),
+            ..Default::default()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let out = std::process::Command::new("busctl")
+            .args(["--user", "list", "--no-pager"])
+            .output()
+            .expect("busctl");
+        let names = String::from_utf8_lossy(&out.stdout);
+        assert!(names.contains("org.mpris.MediaPlayer2.hometube"), "{names}");
+    }
 }
