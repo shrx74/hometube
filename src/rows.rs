@@ -94,13 +94,24 @@ fn mark(ui: &Ui, r: Rect, label: &str, about: &str, pal: &Pal) {
     if first {
         ui.scroll_to_rect(r, Some(egui::Align::Center));
     }
-    let left = 1.0 - ((now - from) as f32 / 1.8).clamp(0.0, 1.0);
     ui.painter().rect_filled(
         r.expand2(vec2(12.0, 0.0)),
         round(10.0),
-        pal.link.gamma_multiply(0.22 * left.min(0.5) * 2.0),
+        pal.link.gamma_multiply(shine(now - from)),
     );
     ui.ctx().request_repaint();
+}
+
+/// How strongly a row that was looked for shines, `age` seconds after it came into view.
+fn shine(age: f64) -> f32 {
+    let left = 1.0 - (age as f32 / 1.8).clamp(0.0, 1.0);
+    0.22 * left.min(0.5) * 2.0
+}
+
+/// Writes something with its middle at `at`.
+fn centred(ui: &Ui, at: egui::Pos2, words: &str, look: &TextSpec) {
+    let g = galley(ui.painter(), words, look);
+    ui.painter().galley(at - g.size() / 2.0, g, look.color);
 }
 
 /// How wide menus and sliders are.
@@ -180,60 +191,76 @@ pub fn sub_heading(ui: &mut Ui, title: &str, pal: &Pal) {
     );
 }
 
+/// The label of a row with what is said about it below.
+struct Words {
+    about: Option<std::sync::Arc<egui::Galley>>,
+    width: f32,
+    height: f32,
+}
+
+impl Words {
+    fn new(ui: &Ui, about: &str, width: f32, lines: usize, pal: &Pal) -> Self {
+        let look = spec(regular(12.5), pal.sub, width, lines, 17.0);
+        let about = (!about.is_empty()).then(|| galley(ui.painter(), about, &look));
+        let height = 20.0 + about.as_ref().map_or(0.0, |g| g.size().y + 1.0);
+        Self {
+            about,
+            width,
+            height,
+        }
+    }
+
+    fn draw(self, ui: &Ui, at: egui::Pos2, label: &str, pal: &Pal) {
+        let look = spec(medium(14.5), pal.text, self.width, 1, 20.0);
+        text(ui.painter(), at, label, look);
+        if let Some(g) = self.about {
+            ui.painter().galley(at + vec2(0.0, 21.0), g, pal.sub);
+        }
+    }
+}
+
+/// Where the parts of a row go, measured from its top left corner.
+#[derive(Debug, PartialEq)]
+struct Spots {
+    height: f32,
+    words: f32,
+    control: Vec2,
+}
+
+/// A control stands at the right edge, or `below` the words if they leave no room for it.
+fn spots(width: f32, words: f32, control: Vec2, below: bool) -> Spots {
+    if below {
+        return Spots {
+            height: 8.0 + words + 8.0 + control.y + 8.0,
+            words: 8.0,
+            control: vec2(0.0, 8.0 + words + 8.0),
+        };
+    }
+    let height = (words + 16.0).max(control.y + 12.0).max(46.0);
+    Spots {
+        height,
+        words: (height - words) / 2.0,
+        control: vec2(width - control.x, (height - control.y) / 2.0),
+    }
+}
+
 /// Makes room for one row, writes its label, and returns the row and the place for its control.
 fn lay_row(ui: &mut Ui, label: &str, about: &str, control: Vec2, pal: &Pal) -> (Rect, Rect) {
     let w = ui.available_width();
-    let measure = |s: &str, f: egui::FontId| {
-        galley(ui.painter(), s, &spec(f, pal.text, f32::INFINITY, 1, 20.0))
-            .size()
-            .x
-    };
-    let need = measure(label, medium(14.5)).max(if about.is_empty() {
+    let need = text_width(ui, label, medium(14.5)).max(if about.is_empty() {
         0.0
     } else {
-        measure(about, regular(12.5)).min(150.0)
+        text_width(ui, about, regular(12.5)).min(150.0)
     });
     let beside = w - control.x - 20.0;
     let below = beside < need;
-    let text_w = if below { w } else { beside };
-    let about_g = (!about.is_empty()).then(|| {
-        galley(
-            ui.painter(),
-            about,
-            &spec(regular(12.5), pal.sub, text_w, 3, 17.0),
-        )
-    });
-    let text_h = 20.0 + about_g.as_ref().map_or(0.0, |g| g.size().y + 1.0);
-    let h = if below {
-        8.0 + text_h + 8.0 + control.y + 8.0
-    } else {
-        (text_h + 16.0).max(control.y + 12.0).max(46.0)
-    };
-    let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let words = Words::new(ui, about, if below { w } else { beside }, 3, pal);
+    let spots = spots(w, words.height, control, below);
+    let (r, _) = ui.allocate_exact_size(vec2(w, spots.height), Sense::hover());
     mark(ui, r, label, about, pal);
-    let top = if below {
-        r.top() + 8.0
-    } else {
-        r.center().y - text_h / 2.0
-    };
-    text(
-        ui.painter(),
-        pos2(r.left(), top),
-        label,
-        spec(medium(14.5), pal.text, text_w, 1, 20.0),
-    );
-    if let Some(g) = about_g {
-        ui.painter().galley(pos2(r.left(), top + 21.0), g, pal.sub);
-    }
-    let at = if below {
-        pos2(r.left(), top + text_h + 8.0)
-    } else {
-        pos2(r.right() - control.x, r.center().y - control.y / 2.0)
-    };
-    (
-        r,
-        Rect::from_min_size(at, vec2(control.x.min(w), control.y)),
-    )
+    words.draw(ui, r.min + vec2(0.0, spots.words), label, pal);
+    let size = vec2(control.x.min(w), control.y);
+    (r, Rect::from_min_size(r.min + spots.control, size))
 }
 
 /// One switch with its label; pressing anywhere on it counts.
@@ -253,25 +280,9 @@ fn toggle_cell(ui: &Ui, r: Rect, label: &str, about: &str, value: &mut bool, pal
             mix(pal.card, pal.fill_hover, t * 0.45),
         );
     }
-    let tw = (r.width() - 60.0).max(80.0);
-    let about_g = (!about.is_empty()).then(|| {
-        galley(
-            ui.painter(),
-            about,
-            &spec(regular(12.5), pal.sub, tw, 2, 17.0),
-        )
-    });
-    let h = 20.0 + about_g.as_ref().map_or(0.0, |g| g.size().y + 1.0);
-    let top = r.center().y - h / 2.0;
-    text(
-        ui.painter(),
-        pos2(r.left(), top),
-        label,
-        spec(medium(14.5), pal.text, tw, 1, 20.0),
-    );
-    if let Some(g) = about_g {
-        ui.painter().galley(pos2(r.left(), top + 21.0), g, pal.sub);
-    }
+    let words = Words::new(ui, about, beside_switch(r.width()), 2, pal);
+    let top = r.center().y - words.height / 2.0;
+    words.draw(ui, pos2(r.left(), top), label, pal);
     if resp.clicked() {
         *value = !*value;
     }
@@ -282,16 +293,16 @@ fn toggle_cell(ui: &Ui, r: Rect, label: &str, about: &str, value: &mut bool, pal
     paint_switch(ui, sw, *value, id, t, pal);
 }
 
+/// How wide the words beside a switch may be.
+fn beside_switch(width: f32) -> f32 {
+    (width - 60.0).max(80.0)
+}
+
 fn toggle_height(ui: &Ui, about: &str, width: f32, pal: &Pal) -> f32 {
     if about.is_empty() {
         return 46.0;
     }
-    let g = galley(
-        ui.painter(),
-        about,
-        &spec(regular(12.5), pal.sub, (width - 60.0).max(80.0), 2, 17.0),
-    );
-    21.0 + g.size().y + 18.0
+    Words::new(ui, about, beside_switch(width), 2, pal).height + 18.0
 }
 
 pub fn toggle_row(ui: &mut Ui, label: &str, about: &str, value: &mut bool, pal: &Pal) {
@@ -332,6 +343,15 @@ pub fn toggle_grid(ui: &mut Ui, pal: &Pal, items: &mut [(&str, &str, &mut bool)]
     }
 }
 
+/// The nearest step of a slider. Without steps any amount between the ends will do.
+fn snapped(raw: f32, min: f32, max: f32, step: f32) -> f32 {
+    if step > 0.0 {
+        between(min + ((raw - min) / step).round() * step, min, max)
+    } else {
+        between(raw, min, max)
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "three pages call it like this, and each value is one the row shows"
@@ -360,18 +380,12 @@ pub fn slider_row(
     let x0 = track.left() + rest;
     let x1 = (track.right() - rest).max(x0 + 1.0);
     let span = (max - min).max(f32::EPSILON);
-    let snap = |raw: f32| {
-        if step > 0.0 {
-            (min + ((raw - min) / step).round() * step).clamp(min, max)
-        } else {
-            raw.clamp(min, max)
-        }
-    };
 
     let mut next = *value;
     if resp.dragged() || resp.clicked() {
         if let Some(p) = resp.interact_pointer_pos() {
-            next = snap(min + ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0) * span);
+            let part = ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+            next = snapped(min + part * span, min, max, step);
         }
     }
     let changed = (next - *value).abs() > 1e-5;
@@ -548,16 +562,11 @@ pub fn stepper_row(
     ) {
         out = Some(zoom_step(value, false));
     }
-    let g = galley(
-        ui.painter(),
+    centred(
+        ui,
+        pos2(x0 + btn + readout_w / 2.0, cy),
         &format!("{:.0}%", value * 100.0),
         &spec(medium(14.0), pal.text, readout_w, 1, 20.0),
-    );
-    let rx = x0 + btn + readout_w / 2.0;
-    ui.painter().galley(
-        pos2(rx - g.size().x / 2.0, cy - g.size().y / 2.0),
-        g,
-        pal.text,
     );
     if round_btn(
         ui,
@@ -579,21 +588,11 @@ pub fn stepper_row(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        {
-            let t = motion::hover(ui, resp.id, resp.hovered());
-            ui.painter()
-                .rect_filled(rect, round(16.0), pal.fill_hover.gamma_multiply(t));
-        }
-        let g = galley(
-            ui.painter(),
-            "Reset",
-            &spec(medium(14.0), pal.text, reset_w, 1, 20.0),
-        );
-        ui.painter().galley(
-            pos2(rect.center().x - g.size().x / 2.0, cy - g.size().y / 2.0),
-            g,
-            pal.text,
-        );
+        let t = motion::hover(ui, resp.id, resp.hovered());
+        ui.painter()
+            .rect_filled(rect, round(16.0), pal.fill_hover.gamma_multiply(t));
+        let look = spec(medium(14.0), pal.text, reset_w, 1, 20.0);
+        centred(ui, pos2(rect.center().x, cy), "Reset", &look);
         if resp.clicked() {
             out = Some(1.0);
         }
@@ -689,6 +688,18 @@ pub fn choice_item(ui: &mut Ui, on: bool, label: &str, pal: &Pal) -> bool {
     r.clicked()
 }
 
+/// The languages to choose from, as codes with names, and which of them is on. A code that isn't
+/// in the list, typed in an earlier version, stays available.
+fn languages<'a>(none: Option<&'a str>, own: &'a str) -> (Vec<(&'a str, &'a str)>, usize) {
+    let mut all: Vec<_> = none.map(|name| ("", name)).into_iter().collect();
+    all.extend(LANGS);
+    if !own.trim().is_empty() && !all.iter().any(|(code, _)| *code == own) {
+        all.push((own, own));
+    }
+    let on = all.iter().position(|(code, _)| *code == own);
+    (all, on.unwrap_or(0))
+}
+
 /// Picks a language. `none` names the choice of no language in particular.
 pub fn language_row(
     ui: &mut Ui,
@@ -699,25 +710,12 @@ pub fn language_row(
     value: &mut String,
     pal: &Pal,
 ) {
-    let mut codes: Vec<&str> = Vec::new();
-    let mut names: Vec<&str> = Vec::new();
-    if let Some(n) = none {
-        codes.push("");
-        names.push(n);
-    }
-    for (code, name) in LANGS {
-        codes.push(code);
-        names.push(name);
-    }
     let own = value.clone();
-    // A code typed in an earlier version that isn't in the list stays available.
-    if !codes.contains(&own.as_str()) && !own.trim().is_empty() {
-        codes.push(&own);
-        names.push(&own);
-    }
-    let on = codes.iter().position(|c| *c == own).unwrap_or(0);
-    if let Some(i) = dropdown_row(ui, id_salt, label, about, &names, on, pal) {
-        *value = codes[i].to_string();
+    let (all, on) = languages(none, &own);
+    let names: Vec<&str> = all.iter().map(|l| l.1).collect();
+    let picked = dropdown_row(ui, id_salt, label, about, &names, on, pal);
+    if let Some((code, _)) = picked.and_then(|i| all.get(i)) {
+        *value = code.to_string();
     }
 }
 
@@ -729,15 +727,7 @@ fn segment_width(ui: &Ui, options: &[&str], compact: bool) -> f32 {
     };
     options
         .iter()
-        .map(|o| {
-            galley(
-                ui.painter(),
-                o,
-                &spec(medium(size), Color32::WHITE, f32::INFINITY, 1, 18.0),
-            )
-            .size()
-            .x + pad * 2.0
-        })
+        .map(|o| text_width(ui, o, medium(size)) + pad * 2.0)
         .fold(least, f32::max)
 }
 
@@ -828,6 +818,11 @@ pub fn segmented_row(
     segments(ui, id, at, options, selected, false, pal)
 }
 
+/// "Skip", "Show" and "Off" stand in this order; the settings count them the other way round.
+fn turned(mode: usize) -> usize {
+    2 - mode.min(2)
+}
+
 /// What to do with one kind of SponsorBlock segment.
 pub fn kind_row(ui: &mut Ui, i: usize, mode: u8, pal: &Pal) -> Option<u8> {
     let k = &crate::sponsor::KINDS[i];
@@ -851,16 +846,17 @@ pub fn kind_row(ui: &mut Ui, i: usize, mode: u8, pal: &Pal) -> Option<u8> {
         },
     );
     let id = ui.scope_id().with(("sb-kind", i));
-    segments(
-        ui,
-        id,
-        row.1,
-        &labels,
-        (2 - mode.min(2)) as usize,
-        true,
-        pal,
-    )
-    .map(|j| (2 - j) as u8)
+    segments(ui, id, row.1, &labels, turned(mode.into()), true, pal).map(|j| turned(j) as u8)
+}
+
+/// Black or white, whichever is seen better on this colour.
+fn ink_on(c: Color32) -> Color32 {
+    let light = c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114;
+    if light > 140_000 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
 }
 
 /// Colours to pick from. `None` is "whatever the theme uses", drawn in `auto`.
@@ -900,14 +896,7 @@ pub fn swatch_row(
         // An outline, so black on a dark card and white on a light one are still seen.
         p.circle_stroke(c, rad, Stroke::new(1.0, pal.text.gamma_multiply(0.25)));
         if color.is_none() {
-            let v = color.unwrap_or(auto);
-            let lum = v.r() as u32 * 299 + v.g() as u32 * 587 + v.b() as u32 * 114;
-            let ink = if lum > 140_000 {
-                Color32::BLACK
-            } else {
-                Color32::WHITE
-            };
-            icon(p, c, ICON_AUTO_AWESOME, 12.0, ink);
+            icon(p, c, ICON_AUTO_AWESOME, 12.0, ink_on(auto));
         }
         if on > 0.0 {
             p.circle_stroke(
@@ -923,6 +912,15 @@ pub fn swatch_row(
     picked
 }
 
+/// How many tiles stand side by side, and how wide each is.
+fn tiles(width: f32, gap: f32) -> (usize, f32) {
+    let cols = ((width + gap) / (136.0 + gap)).floor().max(2.0);
+    (
+        cols as usize,
+        ((width - gap * (cols - 1.0)) / cols).min(190.0),
+    )
+}
+
 /// Small pictures of the themes for light or dark.
 pub fn theme_tiles(
     ui: &mut Ui,
@@ -936,8 +934,7 @@ pub fn theme_tiles(
         .collect();
     let gap = 14.0;
     let w = ui.available_width();
-    let cols = ((w + gap) / (136.0 + gap)).floor().max(2.0) as usize;
-    let tile = ((w - gap * (cols - 1) as f32) / cols as f32).min(190.0);
+    let (cols, tile) = tiles(w, gap);
     let pic_h = 74.0;
     let mut picked = None;
     for line in list.chunks(cols) {
@@ -1038,23 +1035,18 @@ pub fn action_row(
     out
 }
 
-/// Fields give up some width before they move below their label.
-fn field_width(ui: &Ui, label: &str, pal: &Pal) -> f32 {
-    let w = ui.available_width();
-    let l = galley(
-        ui.painter(),
-        label,
-        &spec(medium(14.5), pal.text, f32::INFINITY, 1, 20.0),
-    )
-    .size()
-    .x
-    .max(150.0);
-    let beside = w - l - 21.0;
+/// Fields give up some width before they move below their label, which is `label` wide.
+fn field_room(row: f32, label: f32) -> f32 {
+    let beside = row - label.max(150.0) - 21.0;
     if beside >= 170.0 {
         beside.min(300.0)
     } else {
-        w.min(300.0)
+        row.min(300.0)
     }
+}
+
+fn field_width(ui: &Ui, label: &str) -> f32 {
+    field_room(ui.available_width(), text_width(ui, label, medium(14.5)))
 }
 
 /// A label with a text field at its end.
@@ -1066,7 +1058,7 @@ pub fn field_row(
     value: &mut String,
     pal: &Pal,
 ) -> Response {
-    let w = field_width(ui, label, pal);
+    let w = field_width(ui, label);
     let (_, at) = lay_row(ui, label, about, vec2(w, 40.0), pal);
     field_at(ui, at, (label, "field"), hint, value, pal)
 }
@@ -1082,7 +1074,7 @@ pub fn saved_field_row(
     saved: &str,
     pal: &Pal,
 ) -> bool {
-    let w = field_width(ui, label, pal);
+    let w = field_width(ui, label);
     let (_, at) = lay_row(ui, label, about, vec2(w, 40.0), pal);
     let changed = value.trim() != saved;
     let id = ui.scope_id().with((label, "save"));
@@ -1168,20 +1160,12 @@ pub fn tags(ui: &mut Ui, labels: &[String], tip: &str, pal: &Pal) -> Option<usiz
         .iter()
         .map(|l| (chip_width(ui, l) + 20.0).min(width))
         .collect();
-    let mut places = Vec::new();
-    let (mut x, mut y) = (0.0, 0.0);
-    for w in &sizes {
-        if x + w > width && x > 0.0 {
-            x = 0.0;
-            y += 40.0;
-        }
-        places.push(vec2(x, y));
-        x += w + 8.0;
-    }
-    let (r, _) = ui.allocate_exact_size(vec2(width, y + 36.0), Sense::hover());
+    let places = flow(egui::Pos2::ZERO, width, 8.0, &sizes);
+    let last = places.last().map_or(0.0, |p| p.y);
+    let (r, _) = ui.allocate_exact_size(vec2(width, last + 36.0), Sense::hover());
     let mut out = None;
-    for (i, l) in labels.iter().enumerate() {
-        let b = Rect::from_min_size(r.min + places[i], vec2(sizes[i], 32.0));
+    for (i, (l, (at, w))) in labels.iter().zip(places.iter().zip(&sizes)).enumerate() {
+        let b = Rect::from_min_size(r.min + at.to_vec2(), vec2(*w, 32.0));
         let id = ui.scope_id().with(("tag", l));
         let resp = ui
             .interact(b, id, Sense::click())
@@ -1210,14 +1194,7 @@ pub fn tags(ui: &mut Ui, labels: &[String], tip: &str, pal: &Pal) -> Option<usiz
 }
 
 fn keycap_width(ui: &Ui, label: &str) -> f32 {
-    let tw = galley(
-        ui.painter(),
-        label,
-        &spec(medium(12.0), Color32::WHITE, f32::INFINITY, 1, 16.0),
-    )
-    .size()
-    .x;
-    (tw + 16.0).max(26.0)
+    (text_width(ui, label, medium(12.0)) + 16.0).max(26.0)
 }
 
 fn keycap_at(ui: &Ui, pos: egui::Pos2, label: &str, pal: &Pal) -> f32 {
@@ -1246,6 +1223,30 @@ fn keycap_at(ui: &Ui, pos: egui::Pos2, label: &str, pal: &Pal) -> f32 {
     w
 }
 
+/// A sign between two keys, with its middle at `at`.
+fn between_keys(ui: &Ui, at: egui::Pos2, sign: &str, size: f32, pal: &Pal) {
+    ui.painter()
+        .text(at, Align2::CENTER_CENTER, sign, regular(size), pal.sub);
+}
+
+/// How wide keys that are held together are, with a + of this width between them.
+fn combo_width<S: AsRef<str>>(ui: &Ui, keys: &[S], plus: f32) -> f32 {
+    let caps = keys.iter().map(|k| keycap_width(ui, k.as_ref()));
+    caps.sum::<f32>() + plus * keys.len().saturating_sub(1) as f32
+}
+
+/// Draws them; `at` is the middle of their left edge.
+fn combo_at<S: AsRef<str>>(ui: &Ui, at: egui::Pos2, keys: &[S], plus: f32, pal: &Pal) {
+    let mut x = at.x;
+    for (i, key) in keys.iter().enumerate() {
+        if i > 0 {
+            between_keys(ui, pos2(x + plus / 2.0, at.y), "+", 11.5, pal);
+            x += plus;
+        }
+        x += keycap_at(ui, pos2(x, at.y - 12.0), key.as_ref(), pal);
+    }
+}
+
 /// What was pressed on a `keys_row`.
 pub enum KeyPress {
     /// Replace this combination.
@@ -1267,10 +1268,7 @@ pub fn keys_row(
 ) -> Option<KeyPress> {
     const WAIT: &str = "Press the new keys…";
     let plus = 14.0;
-    let wide = |ui: &Ui, combo: &str| -> f32 {
-        let caps = crate::keys::caps(combo);
-        caps.iter().map(|c| keycap_width(ui, c)).sum::<f32>() + plus * (caps.len() - 1) as f32
-    };
+    let wide = |ui: &Ui, combo: &str| combo_width(ui, &crate::keys::caps(combo), plus);
     let wait_w = keycap_width(ui, WAIT);
     let is_waiting = |c: Option<&str>| waiting == Some(c);
     let mut total: f32 = combos
@@ -1333,20 +1331,8 @@ pub fn keys_row(
             Rect::from_min_size(pos2(x, y), vec2(w, 24.0)),
             (label, "key", combo),
         );
-        let mut cx = x;
-        for (i, cap) in crate::keys::caps(combo).iter().enumerate() {
-            if i > 0 {
-                ui.painter().text(
-                    pos2(cx + plus / 2.0, at.center().y),
-                    Align2::CENTER_CENTER,
-                    "+",
-                    regular(11.5),
-                    pal.sub,
-                );
-                cx += plus;
-            }
-            cx += keycap_at(ui, pos2(cx, y), cap, pal);
-        }
+        let caps = crate::keys::caps(combo);
+        combo_at(ui, pos2(x, at.center().y), &caps, plus, pal);
         let t = motion::hover(ui, b.id, b.hovered());
         ui.painter().rect_stroke(
             Rect::from_min_size(pos2(x, y), vec2(w, 24.0)).expand(2.0),
@@ -1372,34 +1358,10 @@ pub fn keys_row(
 
 pub fn shortcut_row(ui: &mut Ui, label: &str, combos: &[&[&str]], pal: &Pal) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-    let plus_w = galley(
-        ui.painter(),
-        "+",
-        &spec(regular(11.5), pal.sub, f32::INFINITY, 1, 16.0),
-    )
-    .size()
-    .x + 8.0;
-    let sep_w = galley(
-        ui.painter(),
-        "/",
-        &spec(regular(12.0), pal.sub, f32::INFINITY, 1, 16.0),
-    )
-    .size()
-    .x + 12.0;
-
-    let mut total_w = 0.0f32;
-    for (ci, combo) in combos.iter().enumerate() {
-        if ci > 0 {
-            total_w += sep_w;
-        }
-        for (ki, key) in combo.iter().enumerate() {
-            if ki > 0 {
-                total_w += plus_w;
-            }
-            total_w += keycap_width(ui, key);
-        }
-    }
-
+    let plus = text_width(ui, "+", regular(11.5)) + 8.0;
+    let or = text_width(ui, "/", regular(12.0)) + 12.0;
+    let widths: Vec<f32> = combos.iter().map(|c| combo_width(ui, c, plus)).collect();
+    let total_w = widths.iter().sum::<f32>() + or * combos.len().saturating_sub(1) as f32;
     let tw = (r.width() - total_w - 16.0).max(80.0);
     text(
         ui.painter(),
@@ -1409,30 +1371,120 @@ pub fn shortcut_row(ui: &mut Ui, label: &str, combos: &[&[&str]], pal: &Pal) {
     );
 
     let mut x = r.right() - total_w;
-    let ky = r.center().y - 12.0;
-    for (ci, combo) in combos.iter().enumerate() {
-        if ci > 0 {
-            ui.painter().text(
-                pos2(x + sep_w / 2.0, r.center().y),
-                Align2::CENTER_CENTER,
-                "/",
-                regular(12.0),
-                pal.sub,
-            );
-            x += sep_w;
+    for (i, (combo, w)) in combos.iter().zip(&widths).enumerate() {
+        if i > 0 {
+            between_keys(ui, pos2(x + or / 2.0, r.center().y), "/", 12.0, pal);
+            x += or;
         }
-        for (ki, key) in combo.iter().enumerate() {
-            if ki > 0 {
-                ui.painter().text(
-                    pos2(x + plus_w / 2.0, r.center().y),
-                    Align2::CENTER_CENTER,
-                    "+",
-                    regular(11.5),
-                    pal.sub,
-                );
-                x += plus_w;
-            }
-            x += keycap_at(ui, pos2(x, ky), key, pal);
+        combo_at(ui, pos2(x, r.center().y), combo, plus, pal);
+        x += w;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_control_moves_below_the_words_and_stays_inside_the_row() {
+        let control = vec2(CONTROL_W, CONTROL_H);
+        let beside = spots(600.0, 38.0, control, false);
+        assert_eq!(
+            beside.control.x + control.x,
+            600.0,
+            "ends at the right edge"
+        );
+        assert_eq!(beside.height, 54.0);
+        // Words and control share their middle.
+        let middle = beside.height / 2.0;
+        assert_eq!(beside.words + 38.0 / 2.0, middle);
+        assert_eq!(beside.control.y + control.y / 2.0, middle);
+        // Even a row with one short word is as high as the others.
+        assert_eq!(spots(600.0, 20.0, vec2(26.0, 20.0), false).height, 46.0);
+
+        let below = spots(200.0, 38.0, control, true);
+        assert_eq!(below.control.x, 0.0);
+        assert!(below.control.y >= below.words + 38.0);
+        assert!(below.height >= below.control.y + control.y);
+    }
+
+    #[test]
+    fn a_slider_only_stops_on_its_steps_and_never_leaves_its_ends() {
+        assert_eq!(snapped(0.61, 0.0, 1.0, 0.25), 0.5);
+        assert_eq!(snapped(0.63, 0.0, 1.0, 0.25), 0.75);
+        // Steps count from the start, not from 0.
+        assert_eq!(snapped(12.4, 5.0, 25.0, 5.0), 10.0);
+        // The last step may lie behind the end.
+        assert_eq!(snapped(10.0, 0.0, 10.0, 3.0), 9.0);
+        assert_eq!(snapped(10.0, 0.0, 10.0, 6.0), 10.0);
+        assert_eq!(snapped(0.123, 0.0, 1.0, 0.0), 0.123);
+        assert_eq!(snapped(-3.0, 0.0, 1.0, 0.0), 0.0);
+        assert_eq!(snapped(3.0, 0.0, 1.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_language_from_an_older_version_can_still_be_chosen() {
+        let (all, on) = languages(None, "de");
+        assert_eq!((all.len(), all[on]), (LANGS.len(), ("de", "German")));
+        let (all, on) = languages(Some("Any"), "");
+        assert_eq!((all.len(), all[on]), (LANGS.len() + 1, ("", "Any")));
+        let (all, on) = languages(Some("Any"), "tlh");
+        assert_eq!((all.len(), all[on]), (LANGS.len() + 2, ("tlh", "tlh")));
+        // Nothing is chosen and nothing is offered for it: the first one is shown.
+        for own in ["", "  "] {
+            let (all, on) = languages(None, own);
+            assert_eq!((all.len(), on), (LANGS.len(), 0));
         }
+    }
+
+    #[test]
+    fn every_way_to_treat_a_segment_comes_back_from_its_place() {
+        for mode in 0..3 {
+            assert_eq!(turned(turned(mode)), mode);
+        }
+        assert_eq!(turned(2), 0, "skipping comes first");
+        // A number nobody knows, from an edited file.
+        assert_eq!(turned(200), 0);
+    }
+
+    #[test]
+    fn a_sign_is_seen_on_dark_and_light_colours() {
+        assert_eq!(ink_on(Color32::BLACK), Color32::WHITE);
+        assert_eq!(ink_on(Color32::WHITE), Color32::BLACK);
+        // Yellow is light and blue is dark, though both have one full colour or more.
+        assert_eq!(ink_on(Color32::from_rgb(255, 255, 0)), Color32::BLACK);
+        assert_eq!(ink_on(Color32::from_rgb(0, 0, 255)), Color32::WHITE);
+    }
+
+    #[test]
+    fn theme_tiles_fit_beside_each_other() {
+        for width in [286.0, 300.0, 600.0, 1100.0] {
+            let (cols, tile) = tiles(width, 14.0);
+            let all = tile * cols as f32 + 14.0 * (cols - 1) as f32;
+            assert!(all <= width + 0.01, "{width}: {cols} of {tile}");
+            assert!((136.0..=190.0).contains(&tile), "{width}: {tile}");
+        }
+        // Two at least, however narrow it is.
+        assert_eq!(tiles(100.0, 14.0).0, 2);
+    }
+
+    #[test]
+    fn a_field_gets_narrower_before_it_moves_below_its_label() {
+        assert_eq!(field_room(900.0, 80.0), 300.0);
+        assert_eq!(field_room(400.0, 80.0), 229.0);
+        assert_eq!(field_room(341.0, 80.0), 170.0);
+        // Below its label it has the whole row.
+        assert_eq!(field_room(340.0, 80.0), 300.0);
+        assert_eq!(field_room(250.0, 80.0), 250.0);
+        assert_eq!(field_room(400.0, 220.0), 300.0);
+    }
+
+    #[test]
+    fn a_row_that_was_looked_for_shines_and_then_fades() {
+        assert_eq!(shine(0.0), 0.22);
+        assert_eq!(shine(0.9), 0.22);
+        assert!(shine(1.4) > 0.0 && shine(1.4) < 0.22);
+        assert_eq!(shine(1.8), 0.0);
+        assert_eq!(shine(60.0), 0.0);
     }
 }
