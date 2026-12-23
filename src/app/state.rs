@@ -9,6 +9,7 @@ use crate::mpv::{GlInit, Player};
 use crate::rss::ChannelRefresh;
 use crate::scroll::{Scroller, SwipeDir, SwipeNav};
 use crate::server::Helper;
+use crate::store::Settings;
 use crate::watch::{Screen, Watch};
 use eframe::egui::{self, Rect};
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// What plays on the tab on screen, and how it is shown.
+#[derive(Default)]
 pub struct Playing {
     pub gl_init: Option<GlInit>,
     pub engine: Option<Player>,
@@ -38,7 +40,18 @@ pub struct Playing {
     pub transcript_find: String,
 }
 
+impl Playing {
+    pub(super) fn new(gl_init: Option<GlInit>) -> Self {
+        Self {
+            gl_init,
+            flip_armed: true,
+            ..Default::default()
+        }
+    }
+}
+
 /// The open tabs, and the pages of the one on screen.
+#[derive(Default)]
 pub struct Tabs {
     pub all: Vec<crate::tabs::Tab>,
     /// The place in `all` of the one on screen.
@@ -65,7 +78,18 @@ pub struct Tabs {
     pub next_key: u64,
 }
 
+impl Tabs {
+    /// None yet; `App::open_tabs` puts the first ones in.
+    pub(super) fn new() -> Self {
+        Self {
+            next_key: 1,
+            ..Default::default()
+        }
+    }
+}
+
 /// The search box at the top.
+#[derive(Default)]
 pub struct SearchBox {
     pub query: String,
     pub asked: String,
@@ -78,6 +102,7 @@ pub struct SearchBox {
 }
 
 /// The window that asks something, and what is typed into it.
+#[derive(Default)]
 pub struct Asking {
     pub dialog: Option<Dialog>,
     pub text: String,
@@ -103,6 +128,23 @@ pub struct Connection {
     pub fallback: String,
 }
 
+impl Connection {
+    pub(super) fn new(helper: Helper, address: String) -> Self {
+        Self {
+            helper,
+            conn: Conn::Checking,
+            misses: 0,
+            tried: None,
+            look_asked: None,
+            checking: None,
+            // Long ago, so the first look comes at once.
+            checked_at: -100.0,
+            address,
+            fallback: String::new(),
+        }
+    }
+}
+
 /// What the pages for downloads keep.
 pub struct Saving {
     pub rules: Rules,
@@ -114,7 +156,21 @@ pub struct Saving {
     pub update: Option<Fetch<String>>,
 }
 
+impl Saving {
+    pub(super) fn new(rules: Rules) -> Self {
+        Self {
+            rules,
+            sheet: None,
+            link: String::new(),
+            list: None,
+            pick: None,
+            update: None,
+        }
+    }
+}
+
 /// New videos of the subscriptions, and how they are narrowed down.
+#[derive(Default)]
 pub struct NewVideos {
     pub videos: Load<Vec<Video>>,
     pub made_for: u64,
@@ -127,6 +183,7 @@ pub struct NewVideos {
 }
 
 /// What Settings keeps while it is open: the part shown, and text not saved yet.
+#[derive(Default)]
 pub struct Prefs {
     pub tab: usize,
     /// Settings layout held while the size buttons are being clicked: (wide, until).
@@ -148,7 +205,30 @@ pub struct Prefs {
     pub discord_app: String,
 }
 
+impl Prefs {
+    pub(super) fn new(st: &Settings) -> Self {
+        let mut p = Self {
+            wide: true,
+            discord_app: st.discord_app.clone(),
+            ..Default::default()
+        };
+        p.follow(st);
+        p
+    }
+
+    /// Puts what is saved into the text fields.
+    pub(super) fn follow(&mut self, st: &Settings) {
+        self.proxy = st.proxy.clone();
+        self.player = st.ext_player.clone();
+        self.player_args = st.ext_player_args.clone();
+        self.sponsor_server = st.sponsor_server.clone();
+        self.dearrow_server = st.dearrow_server.clone();
+        self.screenshot_dir = st.screenshot_dir.clone();
+    }
+}
+
 /// The search, order and dragging on the page of a playlist.
+#[derive(Default)]
 pub struct ListPage {
     pub search: String,
     pub sort: usize,
@@ -156,6 +236,7 @@ pub struct ListPage {
 }
 
 /// Pictures of the profiles.
+#[derive(Default)]
 pub struct Faces {
     pub own: Option<egui::TextureHandle>,
     pub others: HashMap<String, Option<egui::TextureHandle>>,
@@ -165,6 +246,7 @@ pub struct Faces {
 }
 
 /// Short messages over the page.
+#[derive(Default)]
 pub struct Said {
     pub toast: Option<(String, f64)>,
     /// What the "Undo" on that toast puts back.
@@ -174,6 +256,7 @@ pub struct Said {
 }
 
 /// Scrolling and swiping.
+#[derive(Default)]
 pub struct Moves {
     pub scroller: Scroller,
     pub swipe: SwipeNav,
@@ -194,6 +277,18 @@ pub struct Trial {
     pub shot: Shot,
 }
 
+impl Trial {
+    pub(super) fn new() -> Self {
+        Self {
+            beats: Vec::new(),
+            drawn: Instant::now(),
+            steps_done: 0,
+            rehearsed: Vec::new(),
+            shot: Shot::default(),
+        }
+    }
+}
+
 /// The password, and when to lock.
 pub struct Locking {
     /// Go back to the password page.
@@ -207,7 +302,20 @@ pub struct Locking {
     pub input_at: f64,
 }
 
+impl Locking {
+    pub(super) fn new(alone: Option<crate::vault::Alone>) -> Self {
+        Self {
+            now: false,
+            pass: Default::default(),
+            alone,
+            touched: crate::lock::Since::now(),
+            input_at: 0.0,
+        }
+    }
+}
+
 /// The menu on the left.
+#[derive(Default)]
 pub struct SideMenu {
     pub drawer: bool,
     pub more_subs: bool,

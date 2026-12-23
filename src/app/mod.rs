@@ -25,17 +25,16 @@ use crate::mpv::{GlInit, Player};
 use crate::net::Rule;
 use crate::pages::Filters;
 use crate::preview::HoverPreview;
-use crate::scroll::{Scroller, SwipeDir, SwipeNav};
+use crate::scroll::SwipeDir;
 use crate::server::Helper;
-use crate::store::{Data, Store, Sub};
+use crate::store::{Data, Settings, Store, Sub};
 use crate::theme::{self, *};
-use crate::watch::{Mode, Screen};
+use crate::watch::Mode;
 use crate::widgets::*;
 pub use dialogs::{note, text_field};
 use eframe::egui::{self, pos2, vec2, Id, Rect, Ui, UiBuilder};
 pub use side_menu::GUIDE;
 pub use state::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -507,19 +506,8 @@ impl App {
             .map(|z| z.clamp(0.3, 4.0))
             .unwrap_or_else(|| store.data.settings.zoom_clamped());
         ctx.set_zoom_factor(zoom);
-        let theme_id = if let Some(t) = &opts.theme {
-            t.clone()
-        } else if opts.light {
-            "youtube-light".to_string()
-        } else {
-            store.data.settings.resolved_theme_id().to_string()
-        };
-        let accent_idx = if opts.light || opts.theme.is_some() {
-            0
-        } else {
-            store.data.settings.accent
-        };
-        let pal = Pal::for_theme(&theme_id, accent_idx);
+        let (theme_id, accent) = first_look(&opts, &store.data.settings);
+        let pal = Pal::for_theme(&theme_id, accent);
         theme::apply(ctx, &pal);
         let helper = Helper::new(&dir);
         if helper.on_new_port() && store.data.settings.server == OLD_SERVER {
@@ -538,171 +526,60 @@ impl App {
             None => helper.check(ctx),
         }
         let cache_dir = crate::images::cache_dir(&dir, custom_dir);
-        let st_init = store.data.settings.clone();
-        motion::set_still(st_init.less_motion);
-        let active_dir = store.dir().to_path_buf();
-        let dl_rules = Rules::of(&st_init);
+        let st = store.data.settings.clone();
+        motion::set_still(st.less_motion);
+        let rules = Rules::of(&st);
         let downloads = Downloads::new(
             ctx,
             &dir,
-            dl_rules.clone(),
+            rules.clone(),
             read_only,
             !read_only || opts.download_dir.is_some(),
         );
-        let initial_dl_root = opts.download_dir.clone().unwrap_or_else(|| {
-            let own = st_init.download_dir.trim();
-            if own.is_empty() {
-                downloads::default_folder()
-            } else {
-                own.into()
-            }
+        let faces = Faces {
+            own: crate::profile::load(store.dir())
+                .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR)),
+            ..Default::default()
+        };
+        let root = first_download_root(&opts, &st);
+        let img = Images::new(ctx, &api, cache_dir, root, read_only || locked);
+        let mut preview = HoverPreview::new(read_only);
+        preview.set_rule(&Rule::of(&st));
+        let media = crate::media::Media::new(ctx, opts.screenshot.is_none());
+        let update_job = (!read_only && st.update_check).then(|| {
+            let proxy = st.proxy.clone();
+            Fetch::run(ctx, move || crate::updates::newer_version(&proxy))
         });
         let mut app = Self {
-            playing: Playing {
-                gl_init,
-                engine: None,
-                watch: None,
-                screen: Screen::default(),
-                caption_due: None,
-                ahead: Default::default(),
-                video_asked: None,
-                sleep: None,
-                held: None,
-                popout: None,
-                fullscreen: false,
-                keep_going: false,
-                last_flip: 0.0,
-                flip_armed: true,
-                transcript_find: String::new(),
-            },
-            tabs: Tabs {
-                all: Vec::new(),
-                here: 0,
-                stage: 0,
-                behind: false,
-                spare: Vec::new(),
-                closed: Vec::new(),
-                ids: 0,
-                uses: 0,
-                drag: None,
-                strip_at: 0.0,
-                strip_seen: (0, 0),
-                past: Vec::new(),
-                future: Vec::new(),
-                now: Entry::default(),
-                next_key: 1,
-            },
-            search: SearchBox {
-                query: String::new(),
-                asked: String::new(),
-                suggestions: Vec::new(),
-                suggesting: None,
-                open: false,
-                picked: None,
-                focus: false,
-                resolving: None,
-            },
-            ask: Asking {
-                dialog: None,
-                text: String::new(),
-                bio: String::new(),
-                tint: 0,
-                new_list: false,
-                note_timed: false,
-            },
-            server: Connection {
-                helper,
-                conn: Conn::Checking,
-                misses: 0,
-                tried: None,
-                look_asked: None,
-                checking: None,
-                checked_at: -100.0,
-                address: api.base(),
-                fallback: String::new(),
-            },
-            saving: Saving {
-                rules: dl_rules,
-                sheet: None,
-                link: String::new(),
-                list: None,
-                pick: None,
-                update: None,
-            },
-            feed: NewVideos {
-                videos: Load::Idle,
-                made_for: 0,
-                profile: String::new(),
-                cached: Vec::new(),
-                refresh: None,
-                hide_watched: false,
-                hide_live: false,
-                search: String::new(),
-            },
-            list: ListPage {
-                search: String::new(),
-                sort: 0,
-                drag: None,
-            },
-            faces: Faces {
-                own: crate::profile::load(&active_dir)
-                    .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR)),
-                others: HashMap::new(),
-                counts: HashMap::new(),
-                choosing: None,
-                choosing_for: None,
-            },
-            said: Said {
-                toast: None,
-                undo: None,
-                told_unsaved: None,
-            },
-            moves: Moves {
-                scroller: Scroller::default(),
-                swipe: SwipeNav::default(),
-                no_swipe_rects: Vec::new(),
-                pending_swipe: None,
-                nudge: None,
-            },
-            trial: Trial {
-                beats: Vec::new(),
-                drawn: Instant::now(),
-                steps_done: 0,
-                rehearsed: Vec::new(),
-                shot: Shot::default(),
-            },
-            lock: Locking {
-                now: false,
-                pass: Default::default(),
-                alone,
-                touched: crate::lock::Since::now(),
-                input_at: 0.0,
-            },
-            menu: SideMenu {
-                drawer: false,
-                more_subs: false,
-            },
+            playing: Playing::new(gl_init),
+            tabs: Tabs::new(),
+            search: Default::default(),
+            ask: Default::default(),
+            server: Connection::new(helper, api.base()),
+            saving: Saving::new(rules),
+            feed: Default::default(),
+            list: Default::default(),
+            faces,
+            said: Default::default(),
+            moves: Default::default(),
+            trial: Trial::new(),
+            lock: Locking::new(alone),
+            menu: Default::default(),
+            prefs: Prefs::new(&st),
             downloads,
-            img: Images::new(ctx, &api, cache_dir, initial_dl_root, read_only || locked),
+            img,
             dearrow: DeArrowCache::default(),
-            preview: {
-                let mut p = HoverPreview::new(read_only);
-                p.set_rule(&Rule::of(&st_init));
-                p
-            },
+            preview,
             pal,
             api,
             store,
             acts: Vec::new(),
-            data_dir: dir.clone(),
+            data_dir: dir,
             custom_dir,
             started: Instant::now(),
             geometry: None,
-            media: crate::media::Media::new(ctx, opts.screenshot.is_none()),
-            update_job: (!read_only && st_init.update_check).then(|| {
-                let proxy = st_init.proxy.clone();
-                Fetch::run(ctx, move || crate::updates::newer_version(&proxy))
-            }),
+            media,
+            update_job,
             new_version: None,
             bell: Default::default(),
             usage: Default::default(),
@@ -711,23 +588,6 @@ impl App {
             import_job: None,
             frame: 0,
             opts,
-            prefs: Prefs {
-                tab: 0,
-                hold: None,
-                wide: true,
-                find: Default::default(),
-                recording: None,
-                dearrow_test: None,
-                dearrow_said: None,
-                proxy: st_init.proxy,
-                keyword: String::new(),
-                player: st_init.ext_player,
-                player_args: st_init.ext_player_args,
-                sponsor_server: st_init.sponsor_server,
-                dearrow_server: st_init.dearrow_server,
-                screenshot_dir: st_init.screenshot_dir,
-                discord_app: st_init.discord_app.clone(),
-            },
         };
         if locked && !read_only {
             // Usually long gone, unless HomeTube was cut off while the password was being set.
@@ -769,5 +629,77 @@ impl App {
     /// True for the first moment, when nobody knows yet whether the server is there.
     pub fn just_opened(&self) -> bool {
         self.started.elapsed() < Duration::from_millis(400)
+    }
+}
+
+/// The theme to begin with, and its accent. One asked for at the start comes as it is.
+fn first_look(opts: &Options, st: &Settings) -> (String, usize) {
+    match &opts.theme {
+        Some(t) => (t.clone(), 0),
+        None if opts.light => ("youtube-light".into(), 0),
+        None => (st.resolved_theme_id().into(), st.accent),
+    }
+}
+
+/// Where downloads go: for this run only, else where the person wants them, else the usual place.
+fn first_download_root(opts: &Options, st: &Settings) -> PathBuf {
+    match (&opts.download_dir, st.download_dir.trim()) {
+        (Some(d), _) => d.clone(),
+        (None, "") => downloads::default_folder(),
+        (None, own) => own.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_asked_for_at_the_start_wins_over_the_saved_one() {
+        let mut st = Settings::default();
+        (st.theme, st.accent) = ("nord".into(), 2);
+        let mut opts = Options::default();
+        assert_eq!(first_look(&opts, &st), ("nord".into(), 2));
+        opts.light = true;
+        assert_eq!(first_look(&opts, &st), ("youtube-light".into(), 0));
+        opts.theme = Some("dracula".into());
+        assert_eq!(first_look(&opts, &st), ("dracula".into(), 0));
+    }
+
+    #[test]
+    fn downloads_go_where_this_run_was_told_first() {
+        let mut st = Settings::default();
+        let mut opts = Options::default();
+        st.download_dir = "  ".into();
+        assert_eq!(first_download_root(&opts, &st), downloads::default_folder());
+        st.download_dir = " /films ".into();
+        assert_eq!(first_download_root(&opts, &st), PathBuf::from("/films"));
+        opts.download_dir = Some("/tmp/check".into());
+        assert_eq!(first_download_root(&opts, &st), PathBuf::from("/tmp/check"));
+    }
+
+    #[test]
+    fn a_check_never_changes_a_library_that_is_not_its_own() {
+        let mut o = Options::default();
+        assert!(!o.read_only());
+        o.screenshot = Some("a.png".into());
+        o.writes = true;
+        assert!(o.read_only(), "it would be the person's own");
+        o.data_dir = Some("/tmp/check".into());
+        assert!(!o.read_only());
+        o.writes = false;
+        assert!(o.read_only());
+    }
+
+    #[test]
+    fn after_locking_a_check_goes_on_with_its_later_steps() {
+        let o = Options {
+            frames: 100,
+            steps: vec![(10, "a".into()), (40, "b".into()), (60, "c".into())],
+            ..Default::default()
+        };
+        let left = o.after(40);
+        assert_eq!((left.frames, left.steps), (60, vec![(20, "c".into())]));
+        assert_eq!(o.after(500).frames, 0);
     }
 }

@@ -249,12 +249,7 @@ impl App {
         if self.opts.zoom.is_none() {
             ctx.set_zoom_factor(st.zoom_clamped());
         }
-        self.prefs.proxy = st.proxy.clone();
-        self.prefs.player = st.ext_player.clone();
-        self.prefs.player_args = st.ext_player_args.clone();
-        self.prefs.sponsor_server = st.sponsor_server.clone();
-        self.prefs.dearrow_server = st.dearrow_server.clone();
-        self.prefs.screenshot_dir = st.screenshot_dir.clone();
+        self.prefs.follow(&st);
         self.settings_changed(ctx, before);
         self.feed.videos = Load::Idle;
         self.feed.refresh = None;
