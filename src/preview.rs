@@ -2,7 +2,7 @@
 
 use crate::ahead::Ahead;
 use crate::api::{is_http_url, Details, Video};
-use crate::mpv::Player;
+use crate::mpv::{show_frame, Player};
 use crate::net::Rule;
 use eframe::egui;
 use std::path::Path;
@@ -171,17 +171,7 @@ impl HoverPreview {
         if self.started {
             if let Some(e) = &mut self.engine {
                 if let Some(frame) = e.new_frame() {
-                    match (frame, &mut self.tex) {
-                        (Some(img), Some(t)) => t.set(img, egui::TextureOptions::LINEAR),
-                        (Some(img), none) => {
-                            *none = Some(ctx.load_texture(
-                                "hover_preview",
-                                img,
-                                egui::TextureOptions::LINEAR,
-                            ));
-                        }
-                        (None, t) => *t = None,
-                    }
+                    show_frame(&mut self.tex, frame, ctx, "hover_preview");
                 }
                 if e.status().loaded || self.tex.is_some() {
                     ctx.request_repaint_after(Duration::from_millis(33));

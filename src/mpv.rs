@@ -6,7 +6,7 @@ use crate::locks::{Condvar, Mutex};
 use crate::net::Rule;
 use crate::stream::Order;
 use crate::util::MayFail;
-use eframe::egui::{Color32, ColorImage, Context, TextureId};
+use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, CStr, CString};
 use std::path::Path;
@@ -888,6 +888,20 @@ impl Player {
         }
         self.seen = no;
         Some(self.shared.frame.lock().take())
+    }
+}
+
+/// Puts a picture from `new_frame` on screen, or takes the last one away.
+pub fn show_frame(
+    on_screen: &mut Option<TextureHandle>,
+    frame: Option<ColorImage>,
+    ctx: &Context,
+    name: &str,
+) {
+    match (frame, on_screen) {
+        (Some(img), Some(t)) => t.set(img, TextureOptions::LINEAR),
+        (Some(img), none) => *none = Some(ctx.load_texture(name, img, TextureOptions::LINEAR)),
+        (None, t) => *t = None,
     }
 }
 

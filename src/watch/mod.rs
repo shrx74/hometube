@@ -182,6 +182,11 @@ impl Watch {
         }
     }
 
+    /// Whether another video follows by itself. A queue does so also without autoplay.
+    fn plays_on(&self, autoplay: bool) -> bool {
+        autoplay || !self.queue.is_empty()
+    }
+
     pub fn failed(&self) -> bool {
         self.problem.is_some()
     }

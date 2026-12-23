@@ -1,17 +1,16 @@
 //! What happens while a video plays: pausing, seeking, speed, sound, livestreams and skipped parts.
 
-use super::captions::show_subtitles;
+use super::captions::caption_in;
 use super::opening::{goes_on_at, RENEW_AGAIN};
 use super::queue::UP_NEXT_SECONDS;
-use super::{Held, PendingCaption, Sleep, SPEEDS};
+use super::{Held, PendingCaption, Sleep, Watch, SPEEDS};
 use crate::api::*;
 use crate::app::App;
 use crate::chat::LiveChat;
 use crate::mpv::Status;
-use crate::sponsor::{Action, SKIP};
+use crate::sponsor::{Action, Segment, SKIP};
 use crate::util::*;
-use crate::widgets::*;
-use eframe::egui::{self, Rect, TextureOptions};
+use eframe::egui::{self, Rect, Vec2};
 use egui_material_icons::icons::*;
 
 /// Seconds until a press counts as holding.
@@ -89,9 +88,7 @@ impl App {
     /// Someone who follows is at the very end, although the player needs a few seconds' lead.
     pub(super) fn live_span(&self, s: &Status) -> Option<(f64, f64, f64)> {
         let w = self.playing.watch.as_ref().filter(|w| w.video.live)?;
-        let hi = w.live.edge(self.clock());
-        let lo = s.cached_from.unwrap_or(s.pos).min(s.pos).min(hi - 1.0);
-        Some((lo, hi, if w.live.following { hi } else { s.pos }))
+        Some(bar_of(s, w.live.edge(self.clock()), w.live.following))
     }
 
     /// Keeps a livestream live, and opens it again when it broke off.
@@ -233,8 +230,7 @@ impl App {
     }
 
     pub fn set_speed(&mut self, speed: f32) {
-        let clamped = ((speed.clamp(0.25, 4.0)) * 20.0).round() / 20.0;
-        self.store.data.settings.speed = clamped;
+        self.store.data.settings.speed = even_speed(speed);
         self.store.touch();
         self.usual_speed();
     }
@@ -322,125 +318,28 @@ impl App {
     }
 
     pub fn nudge_speed(&mut self, delta: f32) {
-        let next =
-            ((self.store.data.settings.speed + delta).clamp(0.25, 4.0) * 20.0).round() / 20.0;
+        let next = even_speed(self.store.data.settings.speed + delta);
         self.set_speed(next);
         self.toast(&format!("Speed {next:.2}x"));
     }
 
     pub fn step_speed(&mut self, by: i32) {
-        let now = self.store.data.settings.speed;
-        let at = SPEEDS
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| (*a - now).abs().total_cmp(&(*b - now).abs()))
-            .map(|(i, _)| i as i32)
-            .unwrap_or(3);
-        let s = SPEEDS[(at + by).clamp(0, SPEEDS.len() as i32 - 1) as usize];
+        let s = speed_beside(self.store.data.settings.speed, by);
         self.set_speed(s);
         self.toast(&format!("Speed {s}x"));
     }
 
     /// Everything about the current video that moves on by itself.
     pub fn tick_video(&mut self, ctx: &egui::Context) {
-        let mut begin = None;
-        let mut apply_sub: Option<(std::path::PathBuf, String)> = None;
-        let mut sub_err: Option<String> = None;
-        // An answer from the server alone that is no use: ask the long way round.
-        if let Some(w) = &mut self.playing.watch {
-            if w.guessed
-                && w.details.poll()
-                && w.details.ready().is_none_or(|d| d.qualities.is_empty())
-            {
-                let (id, on_air) = (w.video.id.clone(), w.video.live);
-                w.guessed = false;
-                let again = self.look_up(ctx, &id, on_air, false);
-                if let Some(w) = &mut self.playing.watch {
-                    w.details = again;
-                }
-            }
-        }
+        self.ask_the_long_way(ctx);
         self.take_renewal(ctx);
+        let begin = self.meet_details();
+        let subtitles = self.take_subtitles();
         if let Some(w) = &mut self.playing.watch {
-            w.details.poll();
-            // Also when the answer was there from the start.
-            if !w.met && !matches!(w.details, Load::Idle | Load::Busy(_)) {
-                w.met = true;
-                match &w.details {
-                    Load::Ready(d) => {
-                        let old = std::mem::take(&mut w.video);
-                        w.video = d.video.clone();
-                        if w.video.title.is_empty() {
-                            w.video.title = old.title;
-                            w.video.author = old.author;
-                            w.video.author_id = old.author_id;
-                        }
-                        if w.video.length <= 0 {
-                            w.video.length = old.length;
-                        }
-                        if w.video.id.is_empty() {
-                            w.video.id = old.id;
-                        }
-                        if w.rejoined && !w.video.live {
-                            // What is left is the recording, which would start from the beginning.
-                            w.problem = Some("This livestream has ended.".into());
-                        } else {
-                            begin = Some(w.start);
-                        }
-                        // Fill in names for queue entries that only had an address.
-                        if let Some(q) = w.queue.get_mut(w.queue_at) {
-                            if q.id == w.video.id && q.title.is_empty() {
-                                *q = w.video.clone();
-                            }
-                        }
-                        w.previews_later = d.storyboard.clone();
-                        self.store.saw(&w.video, w.start);
-                        if w.video.live && w.chat.is_none() {
-                            w.chat = Some(LiveChat::new(&w.video.id));
-                        }
-                        if !w.video.author_id.is_empty() && !w.video.avatar.is_empty() {
-                            self.store.update_sub_meta(
-                                &w.video.author_id,
-                                &w.video.author,
-                                &w.video.avatar,
-                            );
-                        }
-                    }
-                    Load::Failed(e) => w.problem = Some(e.clone()),
-                    _ => {}
-                }
-            }
-            if let Some(res) = w.sub_job.as_ref().and_then(|j| j.take()) {
-                w.sub_job = None;
-                match res {
-                    Ok(sub) => {
-                        let norm = crate::subtitles::clean_lang(&sub.lang);
-                        let match_idx = w.details.ready().and_then(|d| {
-                            d.captions
-                                .iter()
-                                .position(|c| crate::subtitles::clean_lang(&c.lang) == norm)
-                        });
-                        w.sub_active = Some(sub.clone());
-                        if w.sub_wanted {
-                            w.caption = match_idx;
-                            apply_sub = Some((sub.path, sub.label));
-                        }
-                    }
-                    Err(e) => {
-                        if w.sub_wanted {
-                            w.sub_wanted = false;
-                            w.caption = None;
-                            sub_err = Some(e);
-                        }
-                    }
-                }
-            }
             w.previews.poll();
             w.segments.poll();
-            if let Some(chat) = &mut w.chat {
-                if chat.supported {
-                    chat.poll(ctx, &self.api);
-                }
+            if let Some(chat) = w.chat.as_mut().filter(|c| c.supported) {
+                chat.poll(ctx, &self.api);
             }
         }
         if let Some(at) = begin {
@@ -451,124 +350,26 @@ impl App {
         let s = self.status();
         self.tend_live(ctx, &s, now);
         let s = self.status();
-        // The video comes first. What only goes with it waits until it plays, or can't.
-        let mut subs = None;
-        if let Some(w) = self
-            .playing
-            .watch
-            .as_mut()
-            .filter(|w| s.loaded || w.problem.is_some())
-        {
-            w.begin_paused = false;
-            if let Some(url) = w.previews_later.take() {
-                let api = self.api.clone();
-                w.previews = Load::start(ctx, move || api.previews(&url));
-            }
-            subs = w.sub_later.take();
-        }
-        if let Some((lang, allow_ytdlp)) = subs {
-            self.request_subtitles_with(ctx, &lang, allow_ytdlp);
-        }
-        let short = self.route() == Route::Shorts;
-        if let Some((path, label)) = apply_sub {
-            if s.loaded {
-                if let Some(e) = &self.playing.engine {
-                    show_subtitles(e, &self.store.data.settings, short, &path, &label);
-                }
-            } else {
-                self.playing.caption_due = Some(PendingCaption(path, label));
-            }
-        }
-        if let Some(e) = sub_err {
-            self.toast(&e);
+        self.fetch_what_waited(ctx, &s);
+        match subtitles {
+            Some(Ok(sub)) => self.show_when_loaded(s.loaded, sub),
+            Some(Err(e)) => self.toast(&e),
+            None => {}
         }
         if s.loaded {
-            if let (Some(PendingCaption(path, label)), Some(e)) =
-                (self.playing.caption_due.take(), &self.playing.engine)
-            {
-                show_subtitles(e, &self.store.data.settings, short, &path, &label);
+            if let Some(sub) = self.playing.caption_due.take() {
+                self.show_when_loaded(true, sub);
             }
         }
-        let mut retry = false;
-        let mut next = false;
-        let mut renew = false;
-        if let Some(w) = &mut self.playing.watch {
-            let lost = || w.playing.iter().any(|u| crate::stream::lost(u));
-            let cut = !w.video.live && broke_off(&s, lost);
-            let may = !w.is_local
-                && !w.video.live
-                && w.details.ready().is_some_and(|d| !d.qualities.is_empty())
-                && w.renewed.is_none_or(|t| now - t > RENEW_AGAIN);
-            if w.renewal.is_some() {
-            } else if cut && w.started && w.problem.is_none() {
-                if may {
-                    renew = true;
-                } else {
-                    w.problem = Some(
-                        "The connection to this video was lost. Try again in a moment.".into(),
-                    );
-                }
-            } else if w.started && s.error.is_some() && w.problem.is_none() {
-                let refused = w.playing.iter().any(|u| crate::stream::refused(u));
-                if may && (refused || w.tried.len() >= 4) {
-                    renew = true;
-                } else if w.tried.len() < 4 || w.is_local {
-                    retry = true;
-                } else {
-                    let why = s.error.clone().filter(|_| s.refused);
-                    w.problem = Some(if let Some(why) = why {
-                        why
-                    } else if w.video.live {
-                        "This livestream couldn't be played. It may have ended or lost its connection.".into()
-                    } else {
-                        "This video stream couldn't be played right now. Try again, or pick another quality.".into()
-                    });
-                }
-            }
-            if s.loaded && s.pos > 1.0 && !w.video.live {
-                let pos = if s.ended { 0.0 } else { s.pos };
-                self.store.set_pos(&w.video.id, pos);
-            }
-            if s.ended && !w.stay && !self.playing.screen.looping && !cut {
-                let began = *w.ended_at.get_or_insert(now);
-                if self.store.data.settings.autoplay || !w.queue.is_empty() {
-                    ctx.request_repaint();
-                    next = now - began > UP_NEXT_SECONDS;
-                }
-            } else if !s.ended {
-                w.ended_at = None;
-            }
-        }
-        // The timer is for the video that is playing, whichever tab it is in.
-        match self.playing.sleep.filter(|_| self.on_stage()) {
-            Some(Sleep::At(at)) if now >= at => {
-                self.playing.sleep = None;
-                if s.loaded && !s.paused && !s.ended {
-                    self.toggle_pause();
-                }
-                self.toast("Sleep timer: paused");
-            }
-            Some(Sleep::At(at)) => {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.5)));
-            }
-            Some(Sleep::EndOfVideo) if s.ended && !self.playing.screen.looping => {
-                self.playing.sleep = None;
-                next = false;
-                if let Some(w) = &mut self.playing.watch {
-                    w.stay = true;
-                }
-                self.toast("Sleep timer: stopped at the end");
-            }
-            _ => {}
-        }
-        if renew || retry {
-            let from = self.playing.watch.as_ref().map_or(0.0, |w| w.start);
-            let at = goes_on_at(&s, from);
-            if renew {
-                self.renew(ctx, at);
-            } else {
-                self.start_stream(ctx, at);
-            }
+
+        let (aid, mut next) = self.tend_stream(ctx, &s, now);
+        // Whoever sleeps by the end of this video doesn't want another one.
+        next &= !self.tend_sleep(ctx, &s, now);
+        let from = self.playing.watch.as_ref().map_or(0.0, |w| w.start);
+        match aid {
+            Aid::Renew => self.renew(ctx, goes_on_at(&s, from)),
+            Aid::Retry => self.start_stream(ctx, goes_on_at(&s, from)),
+            Aid::None | Aid::GiveUp(_) => {}
         }
         self.skip_segments(ctx, &s, now);
         if next {
@@ -576,6 +377,184 @@ impl App {
                 w.stay = true;
             }
             self.play_next();
+        }
+    }
+
+    /// The server alone was asked before the video was opened. If its answer is no use, asks again
+    /// with everything that is allowed.
+    fn ask_the_long_way(&mut self, ctx: &egui::Context) {
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
+        let useless = w.guessed
+            && w.details.poll()
+            && w.details.ready().is_none_or(|d| d.qualities.is_empty());
+        if !useless {
+            return;
+        }
+        w.guessed = false;
+        let (id, on_air) = (w.video.id.clone(), w.video.live);
+        let again = self.look_up(ctx, &id, on_air, false);
+        if let Some(w) = &mut self.playing.watch {
+            w.details = again;
+        }
+    }
+
+    /// Does once what follows from the answer about the video. Gives the place to begin at, if it
+    /// can be played.
+    fn meet_details(&mut self) -> Option<f64> {
+        let w = self.playing.watch.as_mut()?;
+        w.details.poll();
+        // Also when the answer was there from the start.
+        if w.met || matches!(w.details, Load::Idle | Load::Busy(_)) {
+            return None;
+        }
+        w.met = true;
+        let d = match &w.details {
+            Load::Ready(d) => d,
+            Load::Failed(e) => {
+                w.problem = Some(e.clone());
+                return None;
+            }
+            _ => return None,
+        };
+        w.video = completed(d.video.clone(), std::mem::take(&mut w.video));
+        // Fill in names for queue entries that only had an address.
+        if let Some(q) = w.queue.get_mut(w.queue_at) {
+            if q.id == w.video.id && q.title.is_empty() {
+                *q = w.video.clone();
+            }
+        }
+        w.previews_later = d.storyboard.clone();
+        self.store.saw(&w.video, w.start);
+        if w.video.live && w.chat.is_none() {
+            w.chat = Some(LiveChat::new(&w.video.id));
+        }
+        if !w.video.author_id.is_empty() && !w.video.avatar.is_empty() {
+            self.store
+                .update_sub_meta(&w.video.author_id, &w.video.author, &w.video.avatar);
+        }
+        if w.rejoined && !w.video.live {
+            // What is left is the recording, which would start from the beginning.
+            w.problem = Some("This livestream has ended.".into());
+            return None;
+        }
+        Some(w.start)
+    }
+
+    /// Subtitles that were fetched, or why there are none, if they are still wanted.
+    fn take_subtitles(&mut self) -> Option<Result<PendingCaption, String>> {
+        let w = self.playing.watch.as_mut()?;
+        let got = w.sub_job.as_ref()?.take()?;
+        w.sub_job = None;
+        match got {
+            Ok(sub) => {
+                w.sub_active = Some(sub.clone());
+                if !w.sub_wanted {
+                    return None;
+                }
+                let lang = crate::subtitles::clean_lang(&sub.lang);
+                w.caption = w
+                    .details
+                    .ready()
+                    .and_then(|d| caption_in(&d.captions, &lang));
+                Some(Ok(PendingCaption(sub.path, sub.label)))
+            }
+            Err(e) => {
+                if !std::mem::take(&mut w.sub_wanted) {
+                    return None;
+                }
+                w.caption = None;
+                Some(Err(e))
+            }
+        }
+    }
+
+    /// The video comes first. What only goes with it waits until it plays, or can't.
+    fn fetch_what_waited(&mut self, ctx: &egui::Context, s: &Status) {
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
+        if !s.loaded && w.problem.is_none() {
+            return;
+        }
+        w.begin_paused = false;
+        if let Some(url) = w.previews_later.take() {
+            let api = self.api.clone();
+            w.previews = Load::start(ctx, move || api.previews(&url));
+        }
+        if let Some((lang, allow_ytdlp)) = w.sub_later.take() {
+            self.request_subtitles_with(ctx, &lang, allow_ytdlp);
+        }
+    }
+
+    /// Notices when the stream is in trouble or over, and remembers the place. Says what the stream
+    /// needs, and whether the next video begins now.
+    fn tend_stream(&mut self, ctx: &egui::Context, s: &Status, now: f64) -> (Aid, bool) {
+        let Some(w) = &mut self.playing.watch else {
+            return (Aid::None, false);
+        };
+        let lost = || w.playing.iter().any(|u| crate::stream::lost(u));
+        let cut = !w.video.live && broke_off(s, lost);
+        let mut aid = Aid::None;
+        if w.renewal.is_none() && w.started && w.problem.is_none() {
+            aid = aid_for(
+                s,
+                &Stream {
+                    cut,
+                    renewable: w.may_renew(now),
+                    refused: s.error.is_some()
+                        && w.playing.iter().any(|u| crate::stream::refused(u)),
+                    tried: w.tried.len(),
+                    local: w.is_local,
+                    live: w.video.live,
+                },
+            );
+            if let Aid::GiveUp(why) = &aid {
+                w.problem = Some(why.clone());
+            }
+        }
+        if s.loaded && s.pos > 1.0 && !w.video.live {
+            let pos = if s.ended { 0.0 } else { s.pos };
+            self.store.set_pos(&w.video.id, pos);
+        }
+        let halted = self.playing.screen.looping || cut;
+        let over = w.over_for(now, s.ended, halted, self.store.data.settings.autoplay);
+        if over.is_some() {
+            ctx.request_repaint();
+        }
+        (aid, over.is_some_and(|t| t > UP_NEXT_SECONDS))
+    }
+
+    /// The sleep timer. True if it has just stopped at the end of the video.
+    fn tend_sleep(&mut self, ctx: &egui::Context, s: &Status, now: f64) -> bool {
+        // It is for the video that is playing, whichever tab it is in.
+        let Some(timer) = self.playing.sleep.filter(|_| self.on_stage()) else {
+            return false;
+        };
+        match timer.due(now, s.ended && !self.playing.screen.looping) {
+            Due::Later(after) => {
+                if let Some(secs) = after {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs));
+                }
+                false
+            }
+            Due::Pause => {
+                self.playing.sleep = None;
+                if s.loaded && !s.paused && !s.ended {
+                    self.toggle_pause();
+                }
+                self.toast("Sleep timer: paused");
+                false
+            }
+            Due::Stay => {
+                self.playing.sleep = None;
+                if let Some(w) = &mut self.playing.watch {
+                    w.stay = true;
+                }
+                self.toast("Sleep timer: stopped at the end");
+                true
+            }
         }
     }
 
@@ -606,15 +585,11 @@ impl App {
             return;
         };
 
+        let counts = |i: usize| {
+            all[i].kind.is_some_and(|k| st.sponsor_mode(k) == SKIP) && !w.kept.contains(&i)
+        };
         // Handle `mute` segments without altering saved `settings.muted`.
-        let should_mute = (0..all.len()).any(|i| {
-            let seg = &all[i];
-            seg.action == Action::Mute
-                && seg.kind.is_some_and(|k| st.sponsor_mode(k) == SKIP)
-                && !w.kept.contains(&i)
-                && s.pos >= seg.from
-                && s.pos < seg.to
-        });
+        let should_mute = muted_at(all, s.pos, counts);
         if should_mute != self.playing.screen.sponsor_muted {
             self.playing.screen.sponsor_muted = should_mute;
             if let Some(e) = &self.playing.engine {
@@ -625,13 +600,7 @@ impl App {
         if self.playing.screen.drag.is_some() || w.skipped.is_some_and(|(_, at)| now - at < 0.7) {
             return;
         }
-        let wanted = |i: usize| {
-            all[i].action == Action::Skip
-                && all[i].kind.is_some_and(|k| st.sponsor_mode(k) == SKIP)
-                && !w.kept.contains(&i)
-        };
-        let here = (0..all.len())
-            .find(|&i| wanted(i) && s.pos >= all[i].from - 0.02 && s.pos < all[i].to - 0.5);
+        let here = part_to_skip(all, s.pos, counts);
         if let Some(i) = here {
             let to = all[i].to.min(s.dur - 0.2);
             w.skipped = Some((i, now));
@@ -642,11 +611,7 @@ impl App {
             ctx.request_repaint();
         } else if !s.paused {
             // Wake up right when the next one begins.
-            let next = (0..all.len())
-                .filter(|&i| wanted(i) && all[i].from > s.pos)
-                .map(|i| all[i].from - s.pos)
-                .reduce(f64::min);
-            if let Some(d) = next.map(|d| d / speed) {
+            if let Some(d) = until_next_skip(all, s.pos, counts).map(|d| d / speed) {
                 if d < 1.0 {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(d));
                 }
@@ -659,22 +624,182 @@ impl App {
             return;
         };
         let px = rect.size() * ctx.pixels_per_point();
-        // Never draw more lines than the video has, except that captions stay sharp at 720.
-        let scale = ((s.height as f32).max(720.0) / px.y).min(1.0);
-        e.want_size(
-            (px.x * scale).round() as usize,
-            (px.y * scale).round() as usize,
-        );
+        let [w, h] = pixels_to_draw(px, s.height as f32);
+        e.want_size(w, h);
         if let Some(frame) = e.new_frame() {
-            match (frame, &mut self.playing.screen.tex) {
-                (Some(img), Some(t)) => t.set(img, TextureOptions::LINEAR),
-                (Some(img), none) => {
-                    *none = Some(ctx.load_texture("video", img, TextureOptions::LINEAR))
-                }
-                (None, t) => *t = None,
-            }
+            crate::mpv::show_frame(&mut self.playing.screen.tex, frame, ctx, "video");
         }
     }
+}
+
+impl Watch {
+    /// New addresses can be asked for, but not again and again.
+    fn may_renew(&self, now: f64) -> bool {
+        !self.is_local
+            && !self.video.live
+            && self
+                .details
+                .ready()
+                .is_some_and(|d| !d.qualities.is_empty())
+            && self.renewed.is_none_or(|t| now - t > RENEW_AGAIN)
+    }
+
+    /// For how many seconds the video has been over, if another one comes after it. `halted` says
+    /// that this isn't the end, whatever it looks like.
+    fn over_for(&mut self, now: f64, ended: bool, halted: bool, autoplay: bool) -> Option<f64> {
+        if !ended {
+            self.ended_at = None;
+            return None;
+        }
+        if self.stay || halted {
+            return None;
+        }
+        let began = *self.ended_at.get_or_insert(now);
+        self.plays_on(autoplay).then_some(now - began)
+    }
+}
+
+/// What the sleep timer does now.
+#[derive(Debug, PartialEq)]
+enum Due {
+    /// Nothing yet, but in so many seconds there may be something.
+    Later(Option<f64>),
+    Pause,
+    /// The video is over, and no other one follows.
+    Stay,
+}
+
+impl Sleep {
+    fn due(self, now: f64, over: bool) -> Due {
+        match self {
+            Self::At(at) if now >= at => Due::Pause,
+            Self::At(at) => Due::Later(Some((at - now).max(0.5))),
+            Self::EndOfVideo if over => Due::Stay,
+            Self::EndOfVideo => Due::Later(None),
+        }
+    }
+}
+
+/// What a stream needs.
+#[derive(Debug, PartialEq)]
+enum Aid {
+    None,
+    /// Another address of those that are known.
+    Retry,
+    /// New addresses.
+    Renew,
+    /// Nothing helps, and this is what the person is told.
+    GiveUp(String),
+}
+
+/// What there is to know about a stream that may be in trouble.
+struct Stream {
+    /// The rest of it isn't coming any more.
+    cut: bool,
+    /// New addresses can be asked for.
+    renewable: bool,
+    /// The server turned an address away.
+    refused: bool,
+    /// How many addresses were tried.
+    tried: usize,
+    local: bool,
+    live: bool,
+}
+
+/// After this many addresses that don't work, others of the same answer won't either.
+const TRIES: usize = 4;
+
+fn aid_for(s: &Status, of: &Stream) -> Aid {
+    if of.cut {
+        return if of.renewable {
+            Aid::Renew
+        } else {
+            Aid::GiveUp("The connection to this video was lost. Try again in a moment.".into())
+        };
+    }
+    let Some(error) = &s.error else {
+        return Aid::None;
+    };
+    if of.renewable && (of.refused || of.tried >= TRIES) {
+        return Aid::Renew;
+    }
+    if of.tried < TRIES || of.local {
+        return Aid::Retry;
+    }
+    Aid::GiveUp(if s.refused {
+        error.clone()
+    } else if of.live {
+        "This livestream couldn't be played. It may have ended or lost its connection.".into()
+    } else {
+        "This video stream couldn't be played right now. Try again, or pick another quality.".into()
+    })
+}
+
+/// The answer about a video, with what it leaves out taken from what was known before.
+fn completed(mut answer: Video, before: Video) -> Video {
+    if answer.title.is_empty() {
+        answer.title = before.title;
+        answer.author = before.author;
+        answer.author_id = before.author_id;
+    }
+    if answer.length <= 0 {
+        answer.length = before.length;
+    }
+    if answer.id.is_empty() {
+        answer.id = before.id;
+    }
+    answer
+}
+
+/// Whether one of the marked parts mutes the video here. `counts` says which of them matter.
+fn muted_at(all: &[Segment], pos: f64, counts: impl Fn(usize) -> bool) -> bool {
+    all.iter()
+        .enumerate()
+        .any(|(i, seg)| seg.action == Action::Mute && pos >= seg.from && pos < seg.to && counts(i))
+}
+
+/// The part to jump over now. One that is nearly over isn't worth a jump.
+fn part_to_skip(all: &[Segment], pos: f64, counts: impl Fn(usize) -> bool) -> Option<usize> {
+    all.iter().enumerate().position(|(i, seg)| {
+        seg.action == Action::Skip && pos >= seg.from - 0.02 && pos < seg.to - 0.5 && counts(i)
+    })
+}
+
+/// Seconds of the video until the next part to jump over.
+fn until_next_skip(all: &[Segment], pos: f64, counts: impl Fn(usize) -> bool) -> Option<f64> {
+    all.iter()
+        .enumerate()
+        .filter(|(i, seg)| seg.action == Action::Skip && seg.from > pos && counts(*i))
+        .map(|(_, seg)| seg.from - pos)
+        .reduce(f64::min)
+}
+
+/// A livestream's bar: its oldest moment, its newest (`edge`), and the one playing.
+fn bar_of(s: &Status, edge: f64, following: bool) -> (f64, f64, f64) {
+    let oldest = s.cached_from.unwrap_or(s.pos).min(s.pos).min(edge - 1.0);
+    (oldest, edge, if following { edge } else { s.pos })
+}
+
+/// How large to draw a video that covers `px` pixels: never with more lines than it has, except
+/// that captions stay sharp at 720.
+fn pixels_to_draw(px: Vec2, lines: f32) -> [usize; 2] {
+    let scale = (lines.max(720.0) / px.y).min(1.0);
+    [px.x, px.y].map(|n| (n * scale).round() as usize)
+}
+
+/// A speed that can be chosen: in steps of 0.05.
+fn even_speed(speed: f32) -> f32 {
+    (speed.clamp(0.25, 4.0) * 20.0).round() / 20.0
+}
+
+/// The speed so many places further in the list, from the one closest to this.
+fn speed_beside(speed: f32, by: i32) -> f32 {
+    let at = SPEEDS
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (*a - speed).abs().total_cmp(&(*b - speed).abs()))
+        .map_or(3, |(i, _)| i as i32);
+    SPEEDS[(at + by).clamp(0, SPEEDS.len() as i32 - 1) as usize]
 }
 
 /// Whether the rest of a video isn't coming any more. That can look as if it had ended; and when
@@ -703,5 +828,215 @@ mod tests {
         assert!(!broke_off(&s, || true), "it is the end");
         s = Default::default();
         assert!(!broke_off(&s, || true), "the next one hasn't begun");
+    }
+    fn failed(error: &str) -> Status {
+        Status {
+            error: Some(error.into()),
+            ..Default::default()
+        }
+    }
+
+    const FINE: Stream = Stream {
+        cut: false,
+        renewable: true,
+        refused: false,
+        tried: 1,
+        local: false,
+        live: false,
+    };
+
+    #[test]
+    fn a_stream_that_fails_is_tried_elsewhere_then_renewed_then_given_up() {
+        assert_eq!(aid_for(&Status::default(), &FINE), Aid::None);
+        let s = failed("loading failed");
+        assert_eq!(aid_for(&s, &FINE), Aid::Retry);
+        // Addresses that were turned away have run out, and so have the others.
+        let refused = Stream {
+            refused: true,
+            ..FINE
+        };
+        assert_eq!(aid_for(&s, &refused), Aid::Renew);
+        let all_tried = Stream { tried: 4, ..FINE };
+        assert_eq!(aid_for(&s, &all_tried), Aid::Renew);
+        // It was renewed a moment ago.
+        let again = Stream {
+            renewable: false,
+            ..refused
+        };
+        assert_eq!(aid_for(&s, &again), Aid::Retry);
+        let last = Stream { tried: 4, ..again };
+        assert!(matches!(aid_for(&s, &last), Aid::GiveUp(w) if w.contains("another quality")));
+        // A file has no other address, and `start_stream` says so better.
+        let file = Stream {
+            local: true,
+            ..last
+        };
+        assert_eq!(aid_for(&s, &file), Aid::Retry);
+    }
+
+    #[test]
+    fn a_stream_that_broke_off_is_renewed_or_given_up_but_never_retried() {
+        let cut = Stream { cut: true, ..FINE };
+        // With or without a word from the engine.
+        for s in [Status::default(), failed("x")] {
+            assert_eq!(aid_for(&s, &cut), Aid::Renew);
+            let late = Stream {
+                renewable: false,
+                ..cut
+            };
+            assert!(matches!(aid_for(&s, &late), Aid::GiveUp(w) if w.contains("was lost")));
+        }
+    }
+
+    #[test]
+    fn what_hometube_refused_itself_is_said_in_its_own_words() {
+        let last = Stream {
+            renewable: false,
+            tried: 4,
+            live: true,
+            ..FINE
+        };
+        let mut s = failed("Your proxy can't be read.");
+        assert!(matches!(aid_for(&s, &last), Aid::GiveUp(w) if w.contains("livestream")));
+        s.refused = true;
+        assert_eq!(aid_for(&s, &last), Aid::GiveUp(s.error.clone().unwrap()));
+    }
+
+    fn watch(qualities: usize) -> Watch {
+        Watch {
+            details: Load::Ready(Details {
+                qualities: vec![Quality::file("x", 360); qualities],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn new_addresses_are_asked_for_once_a_minute_at_most() {
+        let mut w = watch(1);
+        assert!(w.may_renew(5.0));
+        w.renewed = Some(5.0);
+        assert!(!w.may_renew(65.0));
+        assert!(w.may_renew(65.1));
+        w.is_local = true;
+        assert!(!w.may_renew(99.0));
+        assert!(!watch(0).may_renew(5.0), "the server never had any");
+        assert!(!Watch::default().may_renew(5.0), "no answer yet");
+    }
+
+    #[test]
+    fn the_next_video_counts_down_from_the_end_of_this_one() {
+        let mut w = watch(1);
+        assert_eq!(w.over_for(10.0, false, false, true), None);
+        assert_eq!(w.over_for(20.0, true, false, true), Some(0.0));
+        assert_eq!(w.over_for(26.5, true, false, true), Some(6.5));
+        // Someone went back into it: the next end counts anew.
+        assert_eq!(w.over_for(27.0, false, false, true), None);
+        assert_eq!(w.over_for(40.0, true, false, true), Some(0.0));
+        // Without autoplay only a queue goes on by itself.
+        assert_eq!(w.over_for(41.0, true, false, false), None);
+        w.queue = vec![Video::default()];
+        assert_eq!(w.over_for(42.0, true, false, false), Some(2.0));
+        // It repeats, or only looks as if it had ended.
+        assert_eq!(w.over_for(43.0, true, true, true), None);
+        w.stay = true;
+        assert_eq!(w.over_for(44.0, true, false, true), None);
+    }
+
+    #[test]
+    fn the_sleep_timer_waits_for_its_moment() {
+        assert_eq!(Sleep::At(100.0).due(40.0, true), Due::Later(Some(60.0)));
+        assert_eq!(Sleep::At(100.0).due(99.9, false), Due::Later(Some(0.5)));
+        assert_eq!(Sleep::At(100.0).due(100.0, false), Due::Pause);
+        assert_eq!(Sleep::EndOfVideo.due(1e9, false), Due::Later(None));
+        assert_eq!(Sleep::EndOfVideo.due(0.0, true), Due::Stay);
+    }
+
+    #[test]
+    fn what_an_answer_leaves_out_stays_known() {
+        let before = Video {
+            id: "a".into(),
+            title: "Old".into(),
+            author: "Someone".into(),
+            author_id: "UC1".into(),
+            length: 60,
+            ..Default::default()
+        };
+        assert_eq!(completed(Video::default(), before.clone()), before);
+        let answer = Video {
+            id: "a".into(),
+            title: "New".into(),
+            length: 61,
+            ..Default::default()
+        };
+        // An answer that names the video is right about who made it, too.
+        assert_eq!(completed(answer.clone(), before), answer);
+    }
+
+    fn part(action: Action, from: f64, to: f64) -> Segment {
+        Segment {
+            action,
+            kind: Some(0),
+            from,
+            to,
+            description: String::new(),
+        }
+    }
+
+    #[test]
+    fn marked_parts_are_skipped_or_muted_only_where_they_are() {
+        let all = [
+            part(Action::Mute, 5.0, 8.0),
+            part(Action::Skip, 10.0, 20.0),
+            part(Action::Skip, 30.0, 40.0),
+            part(Action::Poi, 25.0, 25.0),
+        ];
+        let any = |_: usize| true;
+        assert!(muted_at(&all, 5.0, any) && !muted_at(&all, 8.0, any));
+        assert!(!muted_at(&all, 12.0, any));
+        assert_eq!(part_to_skip(&all, 6.0, any), None);
+        assert_eq!(part_to_skip(&all, 10.0, any), Some(1));
+        assert_eq!(part_to_skip(&all, 19.6, any), None);
+        assert_eq!(until_next_skip(&all, 12.0, any), Some(18.0));
+        assert_eq!(until_next_skip(&all, 30.0, any), None);
+        // "Undo" was pressed for the first one.
+        let not_first = |i: usize| i != 1;
+        assert_eq!(part_to_skip(&all, 12.0, not_first), None);
+        assert_eq!(until_next_skip(&all, 6.0, not_first), Some(24.0));
+    }
+
+    #[test]
+    fn the_bar_of_a_livestream_never_ends_before_it_begins() {
+        let mut s = Status {
+            pos: 90.0,
+            cached_from: Some(40.0),
+            ..Default::default()
+        };
+        assert_eq!(bar_of(&s, 100.0, true), (40.0, 100.0, 100.0));
+        assert_eq!(bar_of(&s, 100.0, false), (40.0, 100.0, 90.0));
+        // Nothing is known yet, or the player is ahead of what is known.
+        s.cached_from = None;
+        assert_eq!(bar_of(&s, 90.0, false), (89.0, 90.0, 90.0));
+        assert_eq!(bar_of(&s, 0.0, true), (-1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn no_more_is_drawn_than_the_video_has() {
+        let draw = |w: f32, h: f32, lines| pixels_to_draw(Vec2::new(w, h), lines);
+        assert_eq!(draw(3840.0, 2160.0, 1080.0), [1920, 1080]);
+        assert_eq!(draw(3840.0, 2160.0, 360.0), [1280, 720]);
+        assert_eq!(draw(640.0, 360.0, 1080.0), [640, 360]);
+        assert_eq!(draw(0.0, 0.0, 1080.0), [0, 0]);
+    }
+
+    #[test]
+    fn speeds_go_step_by_step_and_stay_within_reach() {
+        assert_eq!(speed_beside(1.0, 1), 1.25);
+        assert_eq!(speed_beside(1.05, -1), 0.75);
+        assert_eq!(speed_beside(4.0, 1), 4.0);
+        assert_eq!(speed_beside(0.25, -1), 0.25);
+        assert_eq!(even_speed(1.03), 1.05);
+        assert_eq!((even_speed(0.0), even_speed(99.0)), (0.25, 4.0));
     }
 }
