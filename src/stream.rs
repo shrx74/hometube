@@ -185,6 +185,12 @@ impl Source {
     /// Asks for the pieces from byte `pos` on that aren't here yet and lets go of the others.
     fn want(self: &Arc<Self>, st: &mut State, pos: u64, ahead: u64) {
         let (at, off) = (pos / PIECE, pos % PIECE);
+        // Asking ahead at an address that is no good would only be more of the same.
+        let ahead = if self.refused.load(Ordering::SeqCst) {
+            1
+        } else {
+            ahead
+        };
         st.at = at;
         let last = st.size.map_or(at + ahead, |s| s.div_ceil(PIECE));
         st.pieces
@@ -884,6 +890,38 @@ mod tests {
     }
 
     const NO: &[u8] = b"HTTP/1.1 403 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[test]
+    fn a_refused_address_is_not_asked_again_and_again() {
+        let refused = Arc::new(AtomicU64::new(0));
+        let count = refused.clone();
+        let url = odd(move |_, from, c| {
+            if from >= PIECE * 2 {
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = c.write_all(NO);
+                return;
+            }
+            let _ = write!(
+                c,
+                "HTTP/1.1 206 P\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {PIECE}\r\nConnection: close\r\n\r\n",
+                from + PIECE - 1,
+                PIECE * 8
+            );
+            let _ = c.write_all(&vec![7; PIECE as usize]);
+        });
+        let r = reader(&format!("{url}/half"));
+        let mut buf = vec![0; 32 << 10];
+        let mut got = 0;
+        while let Some(n @ 1..) = r.read(&mut buf) {
+            got += n as u64;
+            // About as fast as a video is read.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got, PIECE * 2);
+        assert!(lost(&format!("{url}/half")));
+        let asked = refused.load(Ordering::SeqCst);
+        assert!(asked <= 4, "asked {asked} times");
+    }
 
     #[test]
     fn a_wait_ends_when_the_second_request_is_refused_later() {
