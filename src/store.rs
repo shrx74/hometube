@@ -2673,8 +2673,10 @@ mod tests {
 
             s.replace_all(new).unwrap();
             assert_eq!((s.data.lists.len(), s.data.searches.len()), (0, 1));
-            let copy = std::fs::read_dir(dir.join("backups")).unwrap();
-            let copy = copy.flatten().next().unwrap().path();
+            // Today's own copy may be there or on its way, too.
+            let kept = copies(&dir);
+            let copy = kept.iter().find(|n| n.starts_with("before-restore"));
+            let copy = dir.join("backups").join(copy.unwrap());
             let raw = std::fs::read(&copy).unwrap();
             assert_eq!(raw.windows(6).any(|w| w == b"Before"), !password);
             // And it can be restored in turn.
