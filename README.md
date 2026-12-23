@@ -105,6 +105,9 @@ The Windows version is new and has had little testing on real computers. Please
 - **Discord** (Settings › General, off by default): your profile shows what you watch, also through
   Vesktop: the title, and if you like the thumbnail, the channel, the time and a button that opens
   the video on Invidious.
+- **Proxy** (Settings › Advanced): covers HomeTube itself, **not the Invidious server on your own
+  computer**. That one runs in Docker and asks YouTube for everything from your own address, also
+  when a proxy is set.
 - **Sharing** gives an Invidious or a YouTube link, also starting where you are. Invidious links go
   through `redirect.invidious.io`, where friends pick a public server, since yours is only at home.
 

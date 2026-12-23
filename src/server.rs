@@ -1,5 +1,7 @@
 //! Helps the person run Invidious on their own computer: writes its setup file and
 //! starts or stops it with Docker (or Podman), only when they press the button.
+//!
+//! The proxy in HomeTube's settings doesn't reach this server: it asks YouTube by itself.
 
 use crate::downloads::quiet;
 use eframe::egui::Context;
@@ -149,6 +151,7 @@ const PORTS: &str = "127.0.0.1:28473:3000";
 const OLD_PORTS: &str = "127.0.0.1:3000:3000";
 
 const COMPOSE: &str = r#"# Made by HomeTube. Runs Invidious on this computer only.
+# Invidious asks YouTube from this computer's own address: HomeTube's proxy doesn't cover it.
 name: hometube-invidious
 services:
   invidious:
@@ -666,6 +669,7 @@ mod tests {
         assert_eq!(key.len(), 16);
         assert!(t.contains(&format!("SERVER_SECRET_KEY={key}")));
         assert_ne!(compose_text(), t);
+        assert!(t.contains("HomeTube's proxy doesn't cover it"));
     }
 
     #[test]
