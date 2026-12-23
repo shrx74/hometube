@@ -409,3 +409,119 @@ fn video_choices(
     add(ICON_DELETE.outlined(), label, act);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video(id: &str) -> Video {
+        Video {
+            id: id.into(),
+            title: "T".into(),
+            author: "A".into(),
+            author_id: "UCa".into(),
+            ..Default::default()
+        }
+    }
+
+    /// Runs `check` with a library that is thrown away.
+    fn with_store(name: &str, check: impl FnOnce(&mut Store)) {
+        let tag = format!("hometube-menu-{name}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(tag);
+        let mut store = Store::open(&dir, false, None);
+        check(&mut store);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn labels(store: &Store, v: &Video, from: Option<&str>) -> Vec<String> {
+        let all = video_choices(store, v, from);
+        all.into_iter().map(|c| c.1.into_owned()).collect()
+    }
+
+    #[test]
+    fn a_link_starts_where_the_video_is_and_a_file_without_one_gives_its_path() {
+        let links = share_choices("dQw4w9WgXcQ", 0);
+        assert_eq!(links.len(), 2);
+        assert!(links.iter().all(|l| l.1.contains("dQw4w9WgXcQ")));
+        assert!(links.iter().all(|l| !l.1.contains("t=")));
+        let later = share_choices("dQw4w9WgXcQ", 90);
+        assert!(later.iter().all(|l| l.1.contains("t=90")));
+        assert_eq!(
+            share_choices("file:/films/Holiday.mp4", 90),
+            [("Copy file path".to_string(), "/films/Holiday.mp4".to_string())]
+        );
+        assert!(share_choices("", 0).is_empty());
+    }
+
+    #[test]
+    fn the_notes_say_how_many_there_are_only_if_there_are_any() {
+        assert_eq!(notes_label(0), "Notes");
+        assert_eq!(notes_label(2), "Notes · 2 saved");
+    }
+
+    #[test]
+    fn a_live_video_cannot_be_downloaded_and_a_file_can_be_shown_and_deleted() {
+        with_store("kinds", |s| {
+            let v = video("dQw4w9WgXcQ");
+            assert!(labels(s, &v, None).contains(&"Download".into()));
+            for (live, upcoming) in [(true, false), (false, true)] {
+                let v = Video {
+                    live,
+                    upcoming,
+                    ..v.clone()
+                };
+                assert!(!labels(s, &v, None).contains(&"Download".into()));
+            }
+            let all = labels(s, &video("file:/films/Holiday.mp4"), None);
+            for (label, there) in [
+                ("Show in folder", true),
+                ("Delete file", true),
+                ("Copy file path", true),
+                ("Download", false),
+                ("Watch online", false),
+            ] {
+                assert_eq!(all.contains(&label.into()), there, "{label}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_menu_knows_what_was_done_with_the_video_before() {
+        with_store("known", |s| {
+            let v = video("dQw4w9WgXcQ");
+            let before = labels(s, &v, None);
+            assert!(before.contains(&"Save to Watch later".into()));
+            assert!(before.contains(&"Save with a note".into()));
+            assert!(before.contains(&"Mark as watched".into()));
+            s.toggle_later(&v);
+            s.set_watched(&v, true);
+            let after = labels(s, &v, None);
+            assert!(after.contains(&"Remove from Watch later".into()));
+            assert!(after.contains(&"Add a note".into()));
+            assert!(after.contains(&"Mark as unwatched".into()));
+            assert_eq!(before.len(), after.len());
+        });
+    }
+
+    #[test]
+    fn a_video_is_removed_from_the_list_it_is_shown_in() {
+        with_store("lists", |s| {
+            let v = video("dQw4w9WgXcQ");
+            let last = |from| video_choices(s, &v, from).pop().unwrap();
+            assert_eq!(last(None).1, "Hide channel");
+            let (_, label, act) = last(Some("history"));
+            assert_eq!(label, "Remove from history");
+            assert!(matches!(act, Act::ForgetSeen(id) if id == v.id));
+            let (_, label, act) = last(Some("l1"));
+            assert_eq!(label, "Remove from playlist");
+            assert!(matches!(act, Act::RemoveFrom(l, id) if l == "l1" && id == v.id));
+            // A video that says nothing of its channel has none to hide.
+            let nameless = Video {
+                author_id: String::new(),
+                ..v.clone()
+            };
+            assert!(!labels(s, &nameless, None).contains(&"Hide channel".into()));
+        });
+    }
+}
