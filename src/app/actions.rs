@@ -5,6 +5,7 @@ use super::{Conn, Dialog, Entry};
 use crate::api::*;
 use crate::downloads::{self};
 use crate::net::Rule;
+use crate::subtitles::{clean_lang, fetch_subtitle};
 use crate::util::*;
 use crate::widgets::*;
 use eframe::egui::{self};
@@ -43,43 +44,20 @@ impl App {
                 Act::PinTab(id) => self.pin_tab(id),
                 Act::Transcript => self.toggle_transcript(ctx),
                 Act::Play {
-                    mut video,
+                    video,
                     queue,
                     title,
                     start,
-                } => {
-                    // Without the server, a downloaded copy is as good as the original.
-                    if matches!(self.server.conn, Conn::Down(_)) {
-                        if let Some(i) = self.downloads.library.find(&video.id) {
-                            if downloads::local_path(&video.id).is_none() {
-                                video = i.video;
-                            }
-                        }
-                    }
-                    let same = self
-                        .playing
-                        .watch
-                        .as_ref()
-                        .is_some_and(|w| w.video.id == video.id && queue.is_empty());
-                    let id = video.id.clone();
-                    if same {
-                        if let Some(t) = start {
-                            self.seek_to(t);
-                        }
-                    } else {
-                        self.open_video(ctx, video, queue, title, start);
-                    }
-                    self.go(ctx, Route::Watch(id));
-                }
+                } => self.play(ctx, video, queue, title, start),
                 Act::Enqueue(v) => self.enqueue(v),
                 Act::Subscribe(s) => {
                     let name = s.name.clone();
-                    let on = self.store.toggle_sub(s);
-                    self.toast(&if on {
-                        format!("Subscribed to {name}")
+                    let how = if self.store.toggle_sub(s) {
+                        "Subscribed to"
                     } else {
-                        format!("Unsubscribed from {name}")
-                    });
+                        "Unsubscribed from"
+                    };
+                    self.toast(&format!("{how} {name}"));
                 }
                 Act::Like(v) => {
                     let on = self.store.toggle_liked(&v);
@@ -132,29 +110,17 @@ impl App {
                     self.store.reorder_in_list(&list_id, from, to);
                 }
                 Act::SaveRemotePlaylist(name, videos) => {
-                    let label = if name.trim().is_empty() {
-                        "Saved playlist".to_string()
-                    } else {
-                        name.trim().to_string()
+                    let name = match name.trim() {
+                        "" => "Saved playlist",
+                        name => name,
                     };
-                    let (_, n, merged) = self.store.save_remote_playlist(&label, videos);
-                    self.toast(&if merged && n > 0 {
-                        format!("Added {n} new videos to \"{label}\"")
-                    } else if merged {
-                        format!("\"{label}\" is already up to date")
-                    } else {
-                        format!("Saved \"{label}\" ({n} videos)")
-                    });
+                    let (_, new, merged) = self.store.save_remote_playlist(name, videos);
+                    self.toast(&playlist_saved(name, new, merged));
                 }
                 Act::SaveQueueAsPlaylist(name, videos) => {
-                    let count = videos.len();
-                    let label = if name.trim().is_empty() || name == "Queue" {
-                        format!("Queue ({count})")
-                    } else {
-                        name
-                    };
-                    self.store.new_list_with_videos(&label, videos);
-                    self.toast(&format!("Saved queue as \"{label}\""));
+                    let name = queue_name(name, videos.len());
+                    self.store.new_list_with_videos(&name, videos);
+                    self.toast(&format!("Saved queue as \"{name}\""));
                 }
                 Act::MarkWatched(v, watched) => {
                     self.store.set_watched(&v, watched);
@@ -168,37 +134,7 @@ impl App {
                     self.store.block_channel(&id, &name);
                     self.toast(&format!("Hid channel {name}"));
                 }
-                Act::OpenExternal { url, title, pos } => {
-                    let cmd = self.store.data.settings.ext_player.clone();
-                    let args = self.store.data.settings.ext_player_args.clone();
-                    let is_local = std::path::Path::new(&url).is_absolute()
-                        || self
-                            .playing
-                            .watch
-                            .as_ref()
-                            .is_some_and(|w| downloads::local_path(&w.video.id).is_some());
-                    let dl_root = self.download_root();
-                    let allow_local_root = is_local.then_some(dl_root.as_path());
-                    // Opening it there is a choice of its own, like a download.
-                    let rule = Rule::agreed(&self.store.data.settings);
-                    match crate::mpv::launch_external(
-                        &cmd,
-                        &args,
-                        &url,
-                        &title,
-                        pos,
-                        allow_local_root,
-                        &rule,
-                    ) {
-                        Ok(()) => {
-                            if let Some(e) = &self.playing.engine {
-                                e.set_paused(true);
-                            }
-                            self.toast(&format!("Opened in {cmd}"));
-                        }
-                        Err(e) => self.toast(&e),
-                    }
-                }
+                Act::OpenExternal { url, title, pos } => self.open_elsewhere(&url, &title, pos),
                 Act::ToggleSponsorAllow(id, name) => {
                     let on = self.store.toggle_sponsor_allow(&id, &name);
                     self.toast(&if on {
@@ -214,9 +150,7 @@ impl App {
                     self.feed.refresh = None;
                     self.feed.cached.clear();
                 }
-                Act::SwitchAccount(aid) => {
-                    self.switch_account(ctx, &aid);
-                }
+                Act::SwitchAccount(aid) => self.switch_account(ctx, &aid),
                 Act::OpenSettingsTab(tab) => {
                     self.prefs.tab = tab;
                     if tab == 4 {
@@ -224,121 +158,9 @@ impl App {
                     }
                     self.go(ctx, Route::Settings);
                 }
-                Act::ScreenshotVideo => {
-                    self.take_video_screenshot(ctx);
-                }
-                Act::SaveSubtitles => {
-                    if self.import_job.is_some() {
-                        self.toast("A file dialog is already open");
-                    } else if let Some(w) = &self.playing.watch {
-                        let title = if w.video.title.is_empty() {
-                            "subtitles"
-                        } else {
-                            &w.video.title
-                        };
-                        let clean_title = downloads::clean_name(title);
-                        let pref_lang =
-                            crate::subtitles::clean_lang(&self.store.data.settings.caption_lang);
-                        if let Some(res) = w.sub_active.clone() {
-                            let lang = crate::subtitles::clean_lang(&res.lang);
-                            let file_name = format!("{clean_title}.{lang}.srt");
-                            self.import_job = Some(Fetch::run(ctx, move || {
-                                let srt = crate::subtitles::read_as_srt(&res.path)?;
-                                crate::import::pick_save_text(
-                                    "Save subtitles",
-                                    &file_name,
-                                    "SubRip subtitles",
-                                    "srt",
-                                    srt,
-                                    "Subtitles saved",
-                                )
-                            }));
-                        } else if w.is_local {
-                            let sidecar = w
-                                .caption
-                                .and_then(|i| w.details.ready()?.captions.get(i).cloned())
-                                .or_else(|| w.details.ready()?.captions.first().cloned());
-                            match sidecar {
-                                Some(cap) => {
-                                    let lang = crate::subtitles::clean_lang(&cap.lang);
-                                    let file_name = format!("{clean_title}.{lang}.srt");
-                                    let path = PathBuf::from(cap.url);
-                                    self.import_job = Some(Fetch::run(ctx, move || {
-                                        let srt = crate::subtitles::read_as_srt(&path)?;
-                                        crate::import::pick_save_text(
-                                            "Save subtitles",
-                                            &file_name,
-                                            "SubRip subtitles",
-                                            "srt",
-                                            srt,
-                                            "Subtitles saved",
-                                        )
-                                    }));
-                                }
-                                None => self.toast("This video has no subtitles"),
-                            }
-                        } else {
-                            let id = w.video.id.clone();
-                            let lang = w
-                                .caption
-                                .and_then(|i| {
-                                    w.details.ready()?.captions.get(i).map(|c| c.lang.clone())
-                                })
-                                .map(|l| crate::subtitles::clean_lang(&l))
-                                .unwrap_or(pref_lang);
-                            let file_name = format!("{clean_title}.{lang}.srt");
-                            let api = self.api.clone();
-                            let dl = self.downloads.clone();
-                            let allow_ytdlp = self.downloads.allowed && self.may_ask_youtube();
-                            let cache = self.sub_cache_dir();
-                            let caps = w
-                                .details
-                                .ready()
-                                .map(|d| d.captions.clone())
-                                .unwrap_or_default();
-                            self.toast("Fetching subtitles…");
-                            self.import_job = Some(Fetch::run(ctx, move || {
-                                let res = crate::subtitles::fetch_subtitle(
-                                    &api,
-                                    &dl,
-                                    &cache,
-                                    &id,
-                                    &lang,
-                                    &caps,
-                                    allow_ytdlp,
-                                )?;
-                                let srt = crate::subtitles::read_as_srt(&res.path)?;
-                                crate::import::pick_save_text(
-                                    "Save subtitles",
-                                    &file_name,
-                                    "SubRip subtitles",
-                                    "srt",
-                                    srt,
-                                    "Subtitles saved",
-                                )
-                            }));
-                        }
-                    }
-                }
-                Act::Reload => {
-                    let route = self.route();
-                    let (tab, sort, filters) = (
-                        self.tabs.now.tab,
-                        self.tabs.now.sort,
-                        self.tabs.now.filters.clone(),
-                    );
-                    self.tabs.next_key += 1;
-                    let mut e = Entry {
-                        key: self.tabs.next_key,
-                        route: Some(route),
-                        tab,
-                        sort,
-                        filters,
-                        ..Default::default()
-                    };
-                    self.fill(&mut e);
-                    self.tabs.now = e;
-                }
+                Act::ScreenshotVideo => self.take_video_screenshot(ctx),
+                Act::SaveSubtitles => self.save_subtitles(ctx),
+                Act::Reload => self.reload(),
                 Act::Seek(t) => self.seek_to(t),
                 Act::Download(videos, title) => self.ask_download(ctx, videos, title),
                 Act::Reveal(path) => {
@@ -354,5 +176,185 @@ impl App {
                 }
             }
         }
+    }
+
+    fn play(
+        &mut self,
+        ctx: &egui::Context,
+        mut video: Video,
+        queue: Vec<Video>,
+        title: String,
+        start: Option<f64>,
+    ) {
+        // Without the server, a downloaded copy is as good as the original.
+        if matches!(self.server.conn, Conn::Down(_)) {
+            if let Some(i) = self.downloads.library.find(&video.id) {
+                if downloads::local_path(&video.id).is_none() {
+                    video = i.video;
+                }
+            }
+        }
+        let id = video.id.clone();
+        let open = self.playing.watch.as_ref().map(|w| &w.video.id);
+        if open == Some(&id) && queue.is_empty() {
+            if let Some(t) = start {
+                self.seek_to(t);
+            }
+        } else {
+            self.open_video(ctx, video, queue, title, start);
+        }
+        self.go(ctx, Route::Watch(id));
+    }
+
+    /// Opens a video in the player the person set up for that.
+    fn open_elsewhere(&mut self, url: &str, title: &str, pos: f64) {
+        let st = &self.store.data.settings;
+        let player = st.ext_player.clone();
+        let open = self.playing.watch.as_ref().map(|w| &w.video.id);
+        let is_local = std::path::Path::new(url).is_absolute()
+            || open.is_some_and(|id| downloads::local_path(id).is_some());
+        let root = self.download_root();
+        // Opening it there is a choice of its own, like a download.
+        let rule = Rule::agreed(st);
+        let done = crate::mpv::launch_external(
+            &player,
+            &st.ext_player_args,
+            url,
+            title,
+            pos,
+            is_local.then_some(root.as_path()),
+            &rule,
+        );
+        match done {
+            Ok(()) => {
+                if let Some(e) = &self.playing.engine {
+                    e.set_paused(true);
+                }
+                self.toast(&format!("Opened in {player}"));
+            }
+            Err(e) => self.toast(&e),
+        }
+    }
+
+    /// Saves the subtitles of the open video into a file the person chooses: those on screen,
+    /// else the chosen ones, else some that are there.
+    fn save_subtitles(&mut self, ctx: &egui::Context) {
+        if self.import_job.is_some() {
+            self.toast("A file dialog is already open");
+            return;
+        }
+        let Some(w) = &self.playing.watch else {
+            return;
+        };
+        let title = match w.video.title.as_str() {
+            "" => "subtitles",
+            title => title,
+        };
+        let name = downloads::clean_name(title);
+        if let Some(shown) = &w.sub_active {
+            let (path, lang) = (shown.path.clone(), clean_lang(&shown.lang));
+            self.write_subtitles(ctx, &name, &lang, move || Ok(path));
+            return;
+        }
+        let there = w.details.ready().map_or(&[][..], |d| &d.captions);
+        let chosen = w.caption.and_then(|i| there.get(i));
+        if w.is_local {
+            let Some(c) = chosen.or(there.first()) else {
+                self.toast("This video has no subtitles");
+                return;
+            };
+            let (path, lang) = (PathBuf::from(&c.url), clean_lang(&c.lang));
+            self.write_subtitles(ctx, &name, &lang, move || Ok(path));
+            return;
+        }
+        let lang = clean_lang(match chosen {
+            Some(c) => &c.lang,
+            None => &self.store.data.settings.caption_lang,
+        });
+        let (id, there) = (w.video.id.clone(), there.to_vec());
+        let (api, dl) = (self.api.clone(), self.downloads.clone());
+        let allow_ytdlp = self.downloads.allowed && self.may_ask_youtube();
+        let cache = self.sub_cache_dir();
+        self.toast("Fetching subtitles…");
+        let wanted = lang.clone();
+        self.write_subtitles(ctx, &name, &lang, move || {
+            fetch_subtitle(&api, &dl, &cache, &id, &wanted, &there, allow_ytdlp).map(|r| r.path)
+        });
+    }
+
+    /// Asks where to, once `find` has come up with the subtitles.
+    fn write_subtitles(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        lang: &str,
+        find: impl FnOnce() -> Result<PathBuf, String> + Send + 'static,
+    ) {
+        let file = format!("{name}.{lang}.srt");
+        self.import_job = Some(Fetch::run(ctx, move || {
+            let srt = crate::subtitles::read_as_srt(&find()?)?;
+            crate::import::pick_save_text(
+                "Save subtitles",
+                &file,
+                "SubRip subtitles",
+                "srt",
+                srt,
+                "Subtitles saved",
+            )
+        }));
+    }
+
+    /// Asks for the page again; what was chosen on it stays.
+    fn reload(&mut self) {
+        self.tabs.next_key += 1;
+        let mut e = Entry {
+            key: self.tabs.next_key,
+            route: Some(self.route()),
+            tab: self.tabs.now.tab,
+            sort: self.tabs.now.sort,
+            filters: self.tabs.now.filters.clone(),
+            ..Default::default()
+        };
+        self.fill(&mut e);
+        self.tabs.now = e;
+    }
+}
+
+/// What to say after somebody else's playlist was saved. `merged` is when it was here already.
+fn playlist_saved(name: &str, new: usize, merged: bool) -> String {
+    match (merged, new) {
+        (true, 0) => format!("\"{name}\" is already up to date"),
+        (true, n) => format!("Added {n} new videos to \"{name}\""),
+        (false, n) => format!("Saved \"{name}\" ({n} videos)"),
+    }
+}
+
+/// What a queue is called as a playlist: its own name if it has one.
+fn queue_name(name: String, videos: usize) -> String {
+    if name.trim().is_empty() || name == "Queue" {
+        format!("Queue ({videos})")
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_a_playlist_again_says_what_is_new() {
+        assert_eq!(playlist_saved("A", 3, false), "Saved \"A\" (3 videos)");
+        assert_eq!(playlist_saved("A", 2, true), "Added 2 new videos to \"A\"");
+        assert_eq!(playlist_saved("A", 0, true), "\"A\" is already up to date");
+        // An empty playlist that is new is still new.
+        assert_eq!(playlist_saved("A", 0, false), "Saved \"A\" (0 videos)");
+    }
+
+    #[test]
+    fn a_queue_without_a_name_says_how_long_it_is() {
+        assert_eq!(queue_name("Queue".into(), 4), "Queue (4)");
+        assert_eq!(queue_name("  ".into(), 1), "Queue (1)");
+        assert_eq!(queue_name("Rainy days".into(), 4), "Rainy days");
     }
 }
