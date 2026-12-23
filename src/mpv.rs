@@ -620,8 +620,7 @@ impl Player {
         let mut may = [Some(url), audio]
             .into_iter()
             .flatten()
-            .try_for_each(|u| rule.allows(u))
-            .and_then(|_| crate::net::read_proxy(&rule.proxy).map(|_| ()));
+            .try_for_each(|u| rule.reaches(u));
         if by_engine {
             may = may.and_then(|_| self.shared.pass.as_ref().map_err(String::clone)?.works());
         }
@@ -1096,6 +1095,7 @@ pub fn launch_external(
 
     let program = &start.program;
     let mut c = std::process::Command::new(program);
+    crate::net::without_exceptions(&mut c);
     if let Some(way) = &start.way {
         // Newer parts of VLC only look here.
         for name in ["http_proxy", "https_proxy", "all_proxy"] {

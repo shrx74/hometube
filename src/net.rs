@@ -3,6 +3,9 @@
 //! message, never sent another way.
 
 use crate::store::Settings;
+use std::ffi::OsString;
+use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 use ureq::http::Response;
 use ureq::{Agent, Body};
@@ -60,6 +63,16 @@ impl Rule {
             youtube: !s.strict_server_only,
             ..Self::of(s)
         }
+    }
+
+    /// Whether this address may be asked, and there is a way to it. This computer's own ones need
+    /// no proxy, so one that can't be read doesn't stand in their way.
+    pub fn reaches(&self, url: &str) -> Result<(), String> {
+        self.allows(url)?;
+        if !host_of(url).is_some_and(|h| is_this_computer(&h)) {
+            read_proxy(&self.proxy)?;
+        }
+        Ok(())
     }
 
     /// Whether this address may be asked at all.
@@ -122,7 +135,7 @@ pub fn read_proxy(raw: &str) -> Result<Option<Proxy>, String> {
         "https" => (Kind::Https, 443),
         "socks4a" => (Kind::Socks4, 1080),
         "socks5h" => (Kind::Socks5, 1080),
-        _ => return Err(bad("it starts with http://, https:// or socks5h://")),
+        _ => return Err(bad("it has to start with http://, https:// or socks5h://")),
     };
     let place = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let (login, place) = match place.rsplit_once('@') {
@@ -356,6 +369,34 @@ fn joined(from: &str, to: &str) -> Option<String> {
     Some(format!("{kind}://{place}{folder}/{to}"))
 }
 
+/// These name places that a proxy isn't used for. They are meant for the computer's own proxy, but
+/// the video engine, ffmpeg and other players would leave out HomeTube's for them too.
+const EXCEPTIONS: [&str; 2] = ["no_proxy", "NO_PROXY"];
+
+static FOR_OTHERS: OnceLock<Vec<(&'static str, OsString)>> = OnceLock::new();
+
+/// Call first of all, before anything else runs that could be reading them.
+pub fn drop_exceptions() {
+    let had = EXCEPTIONS.map(|name| (name, std::env::var_os(name)));
+    for name in EXCEPTIONS {
+        std::env::remove_var(name);
+    }
+    let had = had.into_iter().filter_map(|(n, v)| Some((n, v?)));
+    let _ = FOR_OTHERS.set(had.collect());
+}
+
+/// For a program that has nothing to do with videos: it finds everything as the person set it.
+pub fn with_exceptions(c: &mut Command) {
+    c.envs(FOR_OTHERS.get().into_iter().flatten().cloned());
+}
+
+/// For a program that fetches videos.
+pub fn without_exceptions(c: &mut Command) {
+    for name in EXCEPTIONS {
+        c.env_remove(name);
+    }
+}
+
 /// The proxy for ffmpeg, which goes around every kind but plain HTTP ones: a bridge on this
 /// computer that passes everything on to the real one. `Ok(None)` without a proxy.
 pub fn for_ffmpeg(proxy: &str) -> Result<Option<String>, String> {
@@ -413,6 +454,33 @@ mod tests {
         format!(
             "HTTP/1.1 302 F\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )
+    }
+
+    #[test]
+    fn programs_that_fetch_videos_hear_of_no_exceptions() {
+        let mut c = Command::new("x");
+        c.env("NO_PROXY", "*").env("no_proxy", "*").env("A", "b");
+        without_exceptions(&mut c);
+        let left: Vec<_> = c.get_envs().filter(|(_, v)| v.is_some()).collect();
+        assert_eq!(left.len(), 1);
+    }
+
+    #[test]
+    fn a_proxy_that_cannot_be_read_only_stops_what_needs_it() {
+        let rule = Rule {
+            proxy: "sock5://127.0.0.1:9050".into(),
+            youtube: true,
+        };
+        assert!(rule.reaches("http://127.0.0.1:28473/videoplayback").is_ok());
+        for away in ["https://server.example/a", "https://r1.googlevideo.com/a"] {
+            let why = rule.reaches(away).unwrap_err();
+            assert!(why.contains("proxy"), "{why}");
+        }
+        let strict = Rule {
+            proxy: String::new(),
+            youtube: false,
+        };
+        assert!(strict.reaches("https://r1.googlevideo.com/a").is_err());
     }
 
     #[test]
