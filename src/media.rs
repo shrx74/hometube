@@ -6,7 +6,6 @@
 use crate::util::MayFail;
 use eframe::egui;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 type Controls = souvlaki::MediaControls;
@@ -96,9 +95,13 @@ impl Media {
     }
 }
 
-/// A place in a video or its length, as the desktop is told it.
-fn span(seconds: f64) -> Duration {
-    Duration::from_secs_f64(seconds.max(0.0))
+/// A place in a video or its length, as the desktop is told it. The part that talks to the desktop
+/// can't count further than some thousand years, and a server can say anything.
+#[cfg(any(target_os = "linux", test))]
+fn span(seconds: f64) -> std::time::Duration {
+    const LONGEST: f64 = 1e9;
+    let known = if seconds > 0.0 { seconds } else { 0.0 };
+    std::time::Duration::from_secs_f64(known.min(LONGEST))
 }
 
 #[cfg(target_os = "linux")]
@@ -187,6 +190,16 @@ mod tests {
         m.show(playing(false), 70.0, 160.0);
         assert!(!m.jumped(70.0, 900.0));
         assert!(m.jumped(80.0, 900.0));
+    }
+
+    #[test]
+    fn a_length_or_place_that_makes_no_sense_can_be_told() {
+        // A server says how long a video is, and can say anything.
+        for s in [f64::NAN, -5.0, 0.0, 61.5, i64::MAX as f64, f64::INFINITY] {
+            // The desktop counts in millionths of a second.
+            assert!(i64::try_from(span(s).as_micros()).is_ok(), "{s}");
+        }
+        assert_eq!(span(61.5).as_micros(), 61_500_000);
     }
 
     /// `cargo test real_media_keys -- --ignored`
