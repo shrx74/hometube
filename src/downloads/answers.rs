@@ -1,7 +1,7 @@
 //! Reading what yt-dlp says.
 
 use super::tools::{find_program, quiet};
-use crate::api::{Details, Quality, Video};
+use crate::api::{is_http_url, select_audio_track, AudioTrack, Details, Quality, Video};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::process::Stdio;
@@ -265,352 +265,282 @@ pub(super) fn last_error(all: &str) -> &str {
         .unwrap_or("")
 }
 
-fn make_quality(label: String, height: i64, fps: i64, url: String, has_audio: bool) -> Quality {
-    let mut q = Quality::file(&url, height);
-    q.label = label;
-    q.fps = fps;
-    q.has_audio = has_audio;
-    q
+/// The first of these fields that says something.
+pub(super) fn first_text(v: &Value, keys: &[&str]) -> String {
+    let mut said = keys.iter().filter_map(|k| v[*k].as_str());
+    said.find(|s| !s.is_empty()).unwrap_or("").to_string()
 }
 
-fn quality_label(height: i64, fps: i64) -> String {
-    if fps > 30 {
-        format!("{height}p{fps}")
-    } else {
-        format!("{height}p")
+/// A whole number, which yt-dlp sometimes writes as "19.0".
+pub(super) fn whole(v: &Value, key: &str) -> Option<i64> {
+    let v = &v[key];
+    v.as_i64().or_else(|| v.as_f64().map(|n| n as i64))
+}
+
+pub(super) fn chapters_of(v: &Value) -> Vec<(f64, String)> {
+    let all = v["chapters"].as_array().into_iter().flatten();
+    all.map(|c| {
+        (
+            c["start_time"].as_f64().unwrap_or(0.0),
+            c["title"].as_str().unwrap_or("").to_string(),
+        )
+    })
+    .collect()
+}
+
+/// How a stream is fetched. The player gets no other kinds.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// One plain file.
+    File,
+    /// A list of pieces.
+    Pieces,
+}
+
+impl Way {
+    fn of(protocol: &Value) -> Option<Self> {
+        match protocol.as_str()? {
+            "https" | "http" => Some(Way::File),
+            "m3u8" | "m3u8_native" => Some(Way::Pieces),
+            _ => None,
+        }
     }
 }
 
-/// Pure parser converting a `yt-dlp -J` JSON payload into `crate::api::Details`.
-/// Strictly filters all stream URLs through `crate::api::is_http_url`.
-pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, String> {
-    let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    let num = |k: &str| v[k].as_i64().or_else(|| v[k].as_f64().map(|n| n as i64));
-    let id = {
-        let raw = text("id");
-        if raw.is_empty() {
-            fallback_id.to_string()
-        } else {
-            raw
+/// One of the streams yt-dlp lists, if the player can have it.
+struct Offer<'a> {
+    raw: &'a Value,
+    url: &'a str,
+    way: Way,
+    height: i64,
+    fps: i64,
+    /// Bits in a second.
+    rate: i64,
+    picture: bool,
+    sound: bool,
+}
+
+impl<'a> Offer<'a> {
+    fn read(raw: &'a Value) -> Option<Self> {
+        let codec = |k: &str| {
+            raw[k]
+                .as_str()
+                .is_some_and(|c| !c.is_empty() && c != "none")
+        };
+        let rate = ["tbr", "vbr", "abr"].iter().find_map(|k| raw[*k].as_f64());
+        Some(Self {
+            raw,
+            // Never a file on this computer, or whatever else the player could be sent to.
+            url: raw["url"].as_str().filter(|u| is_http_url(u))?,
+            way: Way::of(&raw["protocol"])?,
+            height: raw["height"].as_i64().unwrap_or(0),
+            fps: raw["fps"].as_f64().unwrap_or(30.0).round() as i64,
+            rate: (rate.unwrap_or(0.0) * 1000.0) as i64,
+            picture: codec("vcodec"),
+            sound: codec("acodec"),
+        })
+    }
+
+    fn film(&self, way: Way) -> bool {
+        self.way == way && self.picture && self.height > 0
+    }
+
+    /// Where nothing at all is said about the sound, there is some.
+    fn seems_to_have_sound(&self) -> bool {
+        self.sound || self.raw["acodec"].is_null()
+    }
+
+    fn quality(&self, has_audio: bool) -> Quality {
+        let (height, fps) = (self.height, self.fps);
+        let mut q = Quality::file(self.url, height);
+        if fps > 30 {
+            q.label = format!("{height}p{fps}");
         }
-    };
+        q.fps = fps;
+        q.has_audio = has_audio;
+        q
+    }
+
+    fn track(&self) -> AudioTrack {
+        let text = |k: &str| self.raw[k].as_str().unwrap_or("");
+        let (lang, note) = (text("language"), text("format_note"));
+        let low = note.to_lowercase();
+        let is_original = low.contains("original")
+            || self.raw["language_preference"].as_i64().unwrap_or(0) >= 10
+            || lang.is_empty();
+        let rate = ["abr", "tbr"].iter().find_map(|k| self.raw[*k].as_f64());
+        AudioTrack {
+            url: self.url.to_string(),
+            label: if !note.is_empty() {
+                note.to_string()
+            } else if !lang.is_empty() {
+                lang.to_uppercase()
+            } else {
+                "Original".into()
+            },
+            lang: lang.to_string(),
+            codec: text("acodec").to_string(),
+            bitrate: (rate.unwrap_or(0.0) * 1000.0) as i64,
+            is_original,
+            is_drc: low.contains("drc") || self.url.contains("drc=1"),
+        }
+    }
+}
+
+/// The best stream of each size, tallest first. The second half of each says whether it has
+/// sound; `both` keeps one with and one without.
+fn best_of_each(mut all: Vec<(&Offer, bool)>, both: bool) -> Vec<Quality> {
+    all.sort_by_key(|(o, sound)| std::cmp::Reverse((o.height, o.fps, *sound, o.rate)));
+    let mut seen = HashSet::new();
+    all.retain(|(o, sound)| seen.insert((o.height, o.fps > 30, both && *sound)));
+    all.into_iter().map(|(o, sound)| o.quality(sound)).collect()
+}
+
+/// The best track of each language, the original first.
+fn audio_tracks(offers: &[Offer]) -> Vec<AudioTrack> {
+    let mut tracks: Vec<AudioTrack> = Vec::new();
+    let only_sound = |o: &&Offer| o.way == Way::File && o.sound && !o.picture;
+    for track in offers.iter().filter(only_sound).map(Offer::track) {
+        // Evened out sound is a thing of its own, not a better copy.
+        let same = |t: &&mut AudioTrack| t.lang == track.lang && t.is_drc == track.is_drc;
+        match tracks.iter_mut().find(same) {
+            Some(known) if track.bitrate > known.bitrate => *known = track,
+            Some(_) => {}
+            None => tracks.push(track),
+        }
+    }
+    tracks.sort_by(|a, b| {
+        b.is_original
+            .cmp(&a.is_original)
+            .then(a.is_drc.cmp(&b.is_drc))
+            .then(b.bitrate.cmp(&a.bitrate))
+    });
+    tracks
+}
+
+/// What there is to play.
+#[derive(Default)]
+struct Streams {
+    qualities: Vec<Quality>,
+    audio: Option<String>,
+    audio_tracks: Vec<AudioTrack>,
+    hls: Option<String>,
+}
+
+fn list_of_all(v: &Value) -> Option<String> {
+    let url = v["manifest_url"].as_str();
+    url.filter(|u| is_http_url(u)).map(String::from)
+}
+
+/// YouTube offers each live quality twice: with sound (91-96…) and video-only (229-232, 269,
+/// 270…). A silent one is used only with a separate sound stream.
+fn live_streams(v: &Value, offers: &[Offer]) -> Streams {
+    let hls = list_of_all(v).or_else(|| {
+        let url = v["url"].as_str().filter(|u| is_http_url(u))?;
+        let pieces = url.contains(".m3u8") || Way::of(&v["protocol"]) == Some(Way::Pieces);
+        pieces.then(|| url.to_string())
+    });
+    let sound = offers
+        .iter()
+        .filter(|o| o.way == Way::Pieces && !o.picture && o.height <= 0)
+        .max_by_key(|o| o.rate)
+        .map(|o| o.url.to_string());
+    let films = offers
+        .iter()
+        .filter(|o| o.film(Way::Pieces))
+        .map(|o| (o, o.seems_to_have_sound()))
+        .filter(|(_, has)| *has || sound.is_some())
+        .collect();
+    let qualities = best_of_each(films, false);
+    Streams {
+        audio: sound.filter(|_| qualities.iter().any(|q| !q.has_audio)),
+        qualities,
+        hls,
+        ..Default::default()
+    }
+}
+
+fn film_streams(v: &Value, offers: &[Offer]) -> Streams {
+    let audio_tracks = audio_tracks(offers);
+    let audio = select_audio_track(&audio_tracks, "")
+        .and_then(|i| audio_tracks.get(i))
+        .map(|t| t.url.clone());
+    let mut films: Vec<_> = offers
+        .iter()
+        .filter(|o| o.film(Way::File) && (o.sound || audio.is_some()))
+        .map(|o| (o, o.sound))
+        .collect();
+    if films.is_empty() {
+        // Silent copies would play without sound here: only take ones with audio.
+        films = offers
+            .iter()
+            .filter(|o| o.film(Way::Pieces) && o.seems_to_have_sound())
+            .map(|o| (o, true))
+            .collect();
+    }
+    Streams {
+        hls: films.is_empty().then(|| list_of_all(v)).flatten(),
+        qualities: best_of_each(films, true),
+        audio,
+        audio_tracks,
+    }
+}
+
+/// Turns what `yt-dlp -J` says into what the watch page needs. Only http addresses get through.
+pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, String> {
+    let mut id = first_text(v, &["id"]);
+    if id.is_empty() {
+        id = fallback_id.to_string();
+    }
     if !crate::util::is_id(&id) {
         return Err("That doesn't look like a valid video ID.".into());
     }
-    let title = text("title");
-    let author = {
-        let ch = text("channel");
-        if ch.is_empty() {
-            text("uploader")
-        } else {
-            ch
-        }
-    };
-    let author_id = {
-        let cid = text("channel_id");
-        if cid.is_empty() {
-            text("uploader_id")
-        } else {
-            cid
-        }
-    };
-    let verified = v["channel_is_verified"].as_bool().unwrap_or(false);
+    let num = |k: &str| whole(v, k);
     let length = num("duration").unwrap_or(0);
-    let live_status = v["live_status"].as_str().unwrap_or("");
-    let live = v["is_live"].as_bool().unwrap_or(false) || live_status == "is_live";
-    let upcoming = live_status == "is_upcoming";
-    let views = if live {
-        num("concurrent_view_count").or_else(|| num("view_count"))
-    } else {
-        num("view_count")
-    };
-    let published = num("timestamp")
-        .or_else(|| num("release_timestamp"))
-        .unwrap_or(0);
-    let desc = text("description");
-    let likes = num("like_count").unwrap_or(0);
-    let sub_text = num("channel_follower_count")
-        .filter(|n| *n > 0)
-        .map(|n| format!("{} subscribers", crate::util::short(n)))
-        .unwrap_or_default();
-    let chapters = v["chapters"]
-        .as_array()
-        .filter(|arr| !arr.is_empty())
-        .map(|arr| {
-            arr.iter()
-                .map(|c| {
-                    (
-                        c["start_time"].as_f64().unwrap_or(0.0),
-                        c["title"].as_str().unwrap_or("").to_string(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| crate::api::chapters(&desc, length));
-
-    let video = Video {
-        id,
-        title,
-        author,
-        author_id,
-        avatar: String::new(),
-        verified,
-        length,
-        views,
-        views_text: String::new(),
-        published,
-        published_text: String::new(),
-        live,
-        upcoming,
-        is_short: false,
-        desc: desc.clone(),
-    };
-
-    let none = Vec::new();
-    let formats = v["formats"].as_array().unwrap_or(&none);
-    let has_codec =
-        |f: &Value, k: &str| f[k].as_str().is_some_and(|c| !c.is_empty() && c != "none");
-    fn proto(f: &Value) -> &str {
-        f["protocol"].as_str().unwrap_or("")
+    let status = v["live_status"].as_str().unwrap_or("");
+    let live = v["is_live"].as_bool().unwrap_or(false) || status == "is_live";
+    let desc = first_text(v, &["description"]);
+    let mut chapters = chapters_of(v);
+    if chapters.is_empty() {
+        chapters = crate::api::chapters(&desc, length);
     }
-    let rate = |f: &Value| {
-        f["tbr"]
-            .as_f64()
-            .or_else(|| f["vbr"].as_f64())
-            .or_else(|| f["abr"].as_f64())
-            .unwrap_or(0.0)
-    };
-    let is_m3u8 = |p: &str| matches!(p, "m3u8" | "m3u8_native");
-    let is_plain_http = |p: &str| matches!(p, "https" | "http");
-
-    let mut qualities: Vec<Quality> = Vec::new();
-    let mut audio_tracks: Vec<crate::api::AudioTrack> = Vec::new();
-    let mut audio: Option<String> = None;
-    let mut hls: Option<String> = None;
-
-    if live {
-        if let Some(m) = v["manifest_url"]
-            .as_str()
-            .filter(|u| crate::api::is_http_url(u))
-        {
-            hls = Some(m.to_string());
-        } else if let Some(u) = v["url"].as_str().filter(|u| {
-            crate::api::is_http_url(u)
-                && (u.contains(".m3u8") || is_m3u8(v["protocol"].as_str().unwrap_or("")))
-        }) {
-            hls = Some(u.to_string());
-        }
-        // YouTube offers each live quality twice: with sound (91-96…) and video-only
-        // (229-232, 269, 270…). A silent one is used only with a separate sound stream.
-        let live_audio = formats
-            .iter()
-            .filter(|f| {
-                is_m3u8(proto(f))
-                    && !has_codec(f, "vcodec")
-                    && f["height"].as_i64().unwrap_or(0) <= 0
-                    && f["url"].as_str().is_some_and(crate::api::is_http_url)
-            })
-            .max_by_key(|f| (rate(f) * 1000.0) as i64)
-            .and_then(|f| f["url"].as_str().map(String::from));
-        let mut live_q: Vec<(i64, i64, bool, i64, Quality)> = Vec::new();
-        for f in formats {
-            let p = proto(f);
-            let url = f["url"].as_str().unwrap_or("");
-            let height = f["height"].as_i64().unwrap_or(0);
-            if !is_m3u8(p)
-                || !has_codec(f, "vcodec")
-                || height <= 0
-                || !crate::api::is_http_url(url)
-            {
-                continue;
-            }
-            // Unknown audio (no codec listed at all) is taken as "has sound", like before.
-            let has_a = has_codec(f, "acodec") || f["acodec"].is_null();
-            let fps = f["fps"].as_f64().unwrap_or(30.0).round() as i64;
-            let bps = (rate(f) * 1000.0) as i64;
-            live_q.push((
-                height,
-                fps,
-                has_a,
-                bps,
-                make_quality(
-                    quality_label(height, fps),
-                    height,
-                    fps,
-                    url.to_string(),
-                    has_a,
-                ),
-            ));
-        }
-        live_q.sort_by_key(|q| std::cmp::Reverse((q.0, q.1, q.2, q.3)));
-        let mut seen: HashSet<(i64, bool)> = HashSet::new();
-        for (h, fps, has_a, _, q) in live_q {
-            if !has_a && live_audio.is_none() {
-                continue;
-            }
-            if seen.insert((h, fps > 30)) {
-                qualities.push(q);
-            }
-        }
-        if qualities.iter().any(|q| !q.has_audio) {
-            audio = live_audio;
-        }
+    let watching = num("concurrent_view_count").filter(|_| live);
+    let formats = v["formats"].as_array().into_iter().flatten();
+    let offers: Vec<Offer> = formats.filter_map(Offer::read).collect();
+    let streams = if live {
+        live_streams(v, &offers)
     } else {
-        for f in formats {
-            let p = proto(f);
-            let url = f["url"].as_str().unwrap_or("");
-            if !is_plain_http(p) || !crate::api::is_http_url(url) {
-                continue;
-            }
-            if has_codec(f, "acodec") && !has_codec(f, "vcodec") {
-                let lang = f["language"].as_str().unwrap_or("").to_string();
-                let codec = f["acodec"].as_str().unwrap_or("").to_string();
-                let bitrate = (f["abr"]
-                    .as_f64()
-                    .or_else(|| f["tbr"].as_f64())
-                    .unwrap_or(0.0)
-                    * 1000.0) as i64;
-                let note = f["format_note"].as_str().unwrap_or("");
-                let note_low = note.to_lowercase();
-                let is_original = note_low.contains("original")
-                    || f["language_preference"].as_i64().unwrap_or(0) >= 10
-                    || lang.is_empty();
-                let is_drc = note_low.contains("drc") || url.contains("drc=1");
-                let label = if !note.is_empty() {
-                    note.to_string()
-                } else if !lang.is_empty() {
-                    lang.to_uppercase()
-                } else if is_original {
-                    "Original".into()
-                } else {
-                    "Audio".into()
-                };
-                let track = crate::api::AudioTrack {
-                    url: url.to_string(),
-                    label,
-                    lang,
-                    codec,
-                    bitrate,
-                    is_original,
-                    is_drc,
-                };
-                match audio_tracks
-                    .iter_mut()
-                    .find(|t| t.lang == track.lang && t.is_drc == track.is_drc)
-                {
-                    Some(existing) if track.bitrate > existing.bitrate => *existing = track,
-                    Some(_) => {}
-                    None => audio_tracks.push(track),
-                }
-            }
-        }
-        audio_tracks.sort_by(|a, b| {
-            b.is_original
-                .cmp(&a.is_original)
-                .then(a.is_drc.cmp(&b.is_drc))
-                .then(b.bitrate.cmp(&a.bitrate))
-        });
-        audio =
-            crate::api::select_audio_track(&audio_tracks, "").map(|i| audio_tracks[i].url.clone());
-
-        let mut vod_q: Vec<(i64, i64, bool, i64, Quality)> = Vec::new();
-        for f in formats {
-            let p = proto(f);
-            let url = f["url"].as_str().unwrap_or("");
-            let height = f["height"].as_i64().unwrap_or(0);
-            if !is_plain_http(p) || height <= 0 || !crate::api::is_http_url(url) {
-                continue;
-            }
-            let has_v = has_codec(f, "vcodec");
-            let has_a = has_codec(f, "acodec");
-            if !has_v {
-                continue;
-            }
-            if !has_a && audio.is_none() {
-                continue;
-            }
-            let fps = f["fps"].as_f64().unwrap_or(30.0).round() as i64;
-            let bps = (rate(f) * 1000.0) as i64;
-            vod_q.push((
-                height,
-                fps,
-                has_a,
-                bps,
-                make_quality(
-                    quality_label(height, fps),
-                    height,
-                    fps,
-                    url.to_string(),
-                    has_a,
-                ),
-            ));
-        }
-        if vod_q.is_empty() {
-            for f in formats {
-                let p = proto(f);
-                let url = f["url"].as_str().unwrap_or("");
-                let height = f["height"].as_i64().unwrap_or(0);
-                if !is_m3u8(p)
-                    || !has_codec(f, "vcodec")
-                    || height <= 0
-                    || !crate::api::is_http_url(url)
-                {
-                    continue;
-                }
-                // Silent copies would play without sound here: only take ones with audio.
-                if !(has_codec(f, "acodec") || f["acodec"].is_null()) {
-                    continue;
-                }
-                let fps = f["fps"].as_f64().unwrap_or(30.0).round() as i64;
-                let bps = (rate(f) * 1000.0) as i64;
-                vod_q.push((
-                    height,
-                    fps,
-                    true,
-                    bps,
-                    make_quality(
-                        quality_label(height, fps),
-                        height,
-                        fps,
-                        url.to_string(),
-                        true,
-                    ),
-                ));
-            }
-            if vod_q.is_empty() {
-                if let Some(m) = v["manifest_url"]
-                    .as_str()
-                    .filter(|u| crate::api::is_http_url(u))
-                {
-                    hls = Some(m.to_string());
-                }
-            }
-        }
-        vod_q.sort_by_key(|q| std::cmp::Reverse((q.0, q.1, q.2, q.3)));
-        let mut seen: HashSet<(i64, bool, bool)> = HashSet::new();
-        for (h, fps, has_a, _, q) in vod_q {
-            if seen.insert((h, fps > 30, has_a)) {
-                qualities.push(q);
-            }
-        }
-    }
-
+        film_streams(v, &offers)
+    };
     Ok(Details {
-        video,
+        video: Video {
+            id,
+            title: first_text(v, &["title"]),
+            author: first_text(v, &["channel", "uploader"]),
+            author_id: first_text(v, &["channel_id", "uploader_id"]),
+            verified: v["channel_is_verified"].as_bool().unwrap_or(false),
+            length,
+            views: watching.or_else(|| num("view_count")),
+            published: num("timestamp")
+                .or_else(|| num("release_timestamp"))
+                .unwrap_or(0),
+            live,
+            upcoming: status == "is_upcoming",
+            desc: desc.clone(),
+            ..Default::default()
+        },
         desc,
-        likes,
-        sub_text,
-        qualities,
-        audio,
-        audio_tracks,
-        hls,
-        dash: None,
-        captions: Vec::new(),
-        related: Vec::new(),
-        storyboard: None,
+        likes: num("like_count").unwrap_or(0),
+        sub_text: num("channel_follower_count")
+            .filter(|n| *n > 0)
+            .map(|n| format!("{} subscribers", crate::util::short(n)))
+            .unwrap_or_default(),
+        qualities: streams.qualities,
+        audio: streams.audio,
+        audio_tracks: streams.audio_tracks,
+        hls: streams.hls,
         chapters,
-        problem: None,
-        ask: false,
+        ..Default::default()
     })
 }
 
