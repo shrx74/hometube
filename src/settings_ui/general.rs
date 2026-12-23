@@ -1,51 +1,52 @@
 //! Settings › General, with Discord.
 
+use super::{button_row, word_row};
 use crate::app::App;
+use crate::discord::State;
 use crate::rows::*;
 use crate::store::Settings;
 use crate::widgets::*;
 use eframe::egui::Ui;
 use egui_material_icons::icons::*;
 
+/// What Discord shows at this moment. `on` when it is wanted and set up, `title` when it may say
+/// which video it is.
+fn discord_words(on: bool, state: &State, title: bool) -> String {
+    match state {
+        _ if !on => "Your profile says \u{201c}Watching\u{201d} and the title of the video".into(),
+        State::On(name) if !title => {
+            format!("Connected as {name}. It says that you watch, not what.")
+        }
+        State::Waiting => "Shows once a video plays".into(),
+        State::NoDiscord => "Discord isn't running. HomeTube keeps looking.".into(),
+        State::On(name) => format!("Connected as {name}"),
+        State::Refused(why) => format!("Discord said: {why}"),
+    }
+}
+
 impl App {
     pub(super) fn tab_general(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
         panel_card(ui, &pal, "General", "tab-general", |ui| {
-            let speed_labels = ["Slow", "Normal", "Fast", "Fastest"];
-            let mut scroll_val = s.scroll_speed.min(3) as f32;
+            let pace = s.scroll_speed.min(3);
+            let mut picked = pace as f32;
             if slider_row(
                 ui,
                 "scroll-speed",
                 "Scrolling speed",
                 "",
-                &mut scroll_val,
+                &mut picked,
                 0.0,
                 3.0,
                 1.0,
-                speed_labels[s.scroll_speed.min(3)],
+                ["Slow", "Normal", "Fast", "Fastest"][pace],
                 &pal,
             ) {
-                s.scroll_speed = (scroll_val.round() as usize).min(3);
+                s.scroll_speed = (picked.round() as usize).min(3);
             }
 
-            let landing_labels: Vec<&str> =
-                crate::store::LANDINGS.iter().map(|(_, l)| *l).collect();
-            let landing_on = crate::store::LANDINGS
-                .iter()
-                .position(|(k, _)| *k == s.landing)
-                .unwrap_or(0);
-            if let Some(i) = dropdown_row(
-                ui,
-                "landing",
-                "Start page",
-                "",
-                &landing_labels,
-                landing_on,
-                &pal,
-            ) {
-                s.landing = crate::store::LANDINGS[i].0.into();
-            }
-
+            let pages = &crate::store::LANDINGS;
+            word_row(ui, "landing", "Start page", "", pages, &mut s.landing, &pal);
             ui.add_space(6.0);
             toggle_grid(
                 ui,
@@ -66,14 +67,13 @@ impl App {
             ui.add_space(16.0);
             let mut get = false;
             panel_card(ui, &pal, "New version", "tab-new-version", |ui| {
-                get = action_row(
+                get = button_row(
                     ui,
                     &format!("HomeTube {v} is out"),
                     &format!("You have {}", env!("CARGO_PKG_VERSION")),
-                    &[(Some(ICON_OPEN_IN_NEW), "Get it", Tone::Strong)],
+                    (Some(ICON_OPEN_IN_NEW), "Get it", Tone::Strong),
                     &pal,
-                )[0]
-                .clicked();
+                );
             });
             if get {
                 self.acts
@@ -83,23 +83,12 @@ impl App {
     }
 
     pub(super) fn discord_card(&mut self, ui: &mut Ui, s: &mut Settings) {
-        use crate::discord::{app_id, is_app_id, State, PORTAL};
+        use crate::discord::{app_id, is_app_id, PORTAL};
         let pal = self.pal;
         panel_card(ui, &pal, "Discord", "tab-discord", |ui| {
             let ready = is_app_id(app_id(&s.discord_app));
             let state = self.discord.state();
-            let about = match &state {
-                _ if !s.discord || !ready => {
-                    "Your profile says \u{201c}Watching\u{201d} and the title of the video".into()
-                }
-                State::On(name) if !s.discord_title => {
-                    format!("Connected as {name}. It says that you watch, not what.")
-                }
-                State::Waiting => "Shows once a video plays".into(),
-                State::NoDiscord => "Discord isn't running. HomeTube keeps looking.".into(),
-                State::On(name) => format!("Connected as {name}"),
-                State::Refused(why) => format!("Discord said: {why}"),
-            };
+            let about = discord_words(s.discord && ready, &state, s.discord_title);
             toggle_row(
                 ui,
                 "Show what I watch on Discord",
@@ -137,15 +126,13 @@ impl App {
                 return;
             }
             // Discord shows nothing from an app it doesn't know, so that is needed once.
-            if action_row(
+            if button_row(
                 ui,
                 "One step is left, once",
                 "Press New Application there, call it HomeTube, and copy the Application ID it shows",
-                &[(Some(ICON_OPEN_IN_NEW), "Open Discord's page", Tone::Soft)],
+                (Some(ICON_OPEN_IN_NEW), "Open Discord's page", Tone::Soft),
                 &pal,
-            )[0]
-                .clicked()
-            {
+            ) {
                 self.acts.push(Act::Browser(PORTAL.to_string()));
             }
             let mut typed = std::mem::take(&mut self.prefs.discord_app);
@@ -167,5 +154,21 @@ impl App {
             }
             self.prefs.discord_app = typed;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discord_never_claims_to_show_a_title_it_hides() {
+        let on = State::On("sam".into());
+        assert_eq!(discord_words(true, &on, true), "Connected as sam");
+        assert!(discord_words(true, &on, false).ends_with("not what."));
+        // Switched off, or not set up: what it would do, whatever Discord says.
+        assert!(discord_words(false, &on, true).starts_with("Your profile says"));
+        let refused = State::Refused("no".into());
+        assert_eq!(discord_words(true, &refused, false), "Discord said: no");
     }
 }

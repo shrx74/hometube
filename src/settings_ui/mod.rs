@@ -14,6 +14,7 @@ mod sponsor;
 
 use crate::app::App;
 use crate::motion;
+use crate::rows::*;
 use crate::store::Settings;
 use crate::theme::*;
 use crate::widgets::*;
@@ -81,17 +82,86 @@ const TABS: [TabDef; 10] = [
     },
 ];
 
+/// Two parts of Settings became one, and links to the older one still open it.
+fn moved(tab: usize) -> usize {
+    match tab {
+        7 => 3,
+        tab => tab,
+    }
+}
+
+/// The parts of Settings stand beside the page when there is room. Right after a size click the
+/// layout stays as it was (if it still fits), so the buttons don't jump away from the pointer
+/// between clicks; `hold` says which one and until when.
+fn beside(width: f32, hold: Option<(bool, f64)>, now: f64) -> bool {
+    match hold {
+        Some((held, until)) if now < until && (!held || width >= 560.0) => held,
+        _ => width >= 760.0,
+    }
+}
+
+/// A row for a choice that is kept as a short word: `options` are (word, what people see).
+/// Something unknown shows as the first of them.
+fn word_row(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    about: &str,
+    options: &[(&str, &str)],
+    value: &mut String,
+    pal: &Pal,
+) {
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let on = options.iter().position(|(word, _)| word == value);
+    if let Some(i) = dropdown_row(ui, id, label, about, &labels, on.unwrap_or(0), pal) {
+        *value = options[i].0.into();
+    }
+}
+
+/// A row with one button. True when it was pressed.
+pub fn button_row(ui: &mut Ui, label: &str, about: &str, button: Doing, pal: &Pal) -> bool {
+    action_row(ui, label, about, &[button], pal)[0].clicked()
+}
+
+/// An amount chosen from steps that aren't evenly far apart.
+struct Amount<'a> {
+    id: &'a str,
+    label: &'a str,
+    about: &'a str,
+    steps: &'a [u32],
+    /// What the slider says beside it.
+    shown: String,
+}
+
+/// The step the slider stands on: the last one that isn't more than the value.
+fn step_of(steps: &[u32], value: u32) -> usize {
+    steps.iter().rposition(|n| *n <= value).unwrap_or(0)
+}
+
+fn amount_row(ui: &mut Ui, a: &Amount, value: &mut u32, pal: &Pal) {
+    let last = a.steps.len() - 1;
+    let mut x = step_of(a.steps, *value) as f32;
+    if slider_row(
+        ui,
+        a.id,
+        a.label,
+        a.about,
+        &mut x,
+        0.0,
+        last as f32,
+        1.0,
+        &a.shown,
+        pal,
+    ) {
+        *value = a.steps[(x.round() as usize).min(last)];
+    }
+}
+
 impl App {
     pub fn settings_view(&mut self, ui: &mut Ui) {
         let view = ui.max_rect();
         let pal = self.pal;
-        // Right after a size click the layout stays as it was (if it still fits),
-        // so the buttons don't jump away from the pointer between clicks.
-        let now = ui.input(|i| i.time);
-        let wide = match self.prefs.hold {
-            Some((held, until)) if now < until && (!held || view.width() >= 560.0) => held,
-            _ => view.width() >= 760.0,
-        };
+        let wide = beside(view.width(), self.prefs.hold, ui.input(|i| i.time));
         self.prefs.wide = wide;
 
         let body = if wide {
@@ -174,10 +244,10 @@ impl App {
         s: &mut Settings,
         speed: &mut Option<f32>,
     ) {
-        match tab {
+        match moved(tab) {
             1 => self.tab_appearance(ui, s),
             2 => self.tab_playback(ui, s, speed),
-            3 | 7 => self.tab_advanced(ui, s),
+            3 => self.tab_advanced(ui, s),
             4 => self.tab_profiles(ui),
             5 => self.tab_focus(ui, s),
             6 => self.tab_privacy(ui, s),
@@ -185,6 +255,14 @@ impl App {
             9 => self.tab_downloads(ui, s),
             10 => self.tab_shortcuts(ui, s),
             _ => self.tab_general(ui, s),
+        }
+    }
+
+    fn open_settings_tab(&mut self, tab: usize) {
+        self.prefs.find.text.clear();
+        self.prefs.tab = tab;
+        if tab == 4 {
+            self.refresh_account_counts();
         }
     }
 
@@ -211,10 +289,8 @@ impl App {
                     ui,
                     Rect::from_min_size(sr.min + vec2(12.0, 6.0), vec2(rail.width() - 24.0, 36.0)),
                 );
-                let at = TABS
-                    .iter()
-                    .position(|t| t.id == self.prefs.tab || (self.prefs.tab == 7 && t.id == 3))
-                    .unwrap_or(0);
+                let open = moved(self.prefs.tab);
+                let at = TABS.iter().position(|t| t.id == open).unwrap_or(0);
                 let y = motion::glide(ui.ctx(), ui.scope_id().with("rail"), at as f32);
                 let top = ui.cursor().min;
                 let step = 42.0 + ui.spacing().item_spacing.y;
@@ -227,7 +303,7 @@ impl App {
                     pal.fill,
                 );
                 for tab in &TABS {
-                    let on = self.prefs.tab == tab.id || (self.prefs.tab == 7 && tab.id == 3);
+                    let on = tab.id == moved(self.prefs.tab);
                     let (r, _) = ui.allocate_exact_size(vec2(rail.width(), 42.0), Sense::hover());
                     let hit_r = Rect::from_min_size(
                         r.min + vec2(10.0, 1.0),
@@ -262,11 +338,7 @@ impl App {
                         ),
                     );
                     if resp.clicked() {
-                        self.prefs.find.text.clear();
-                        self.prefs.tab = tab.id;
-                        if tab.id == 4 {
-                            self.refresh_account_counts();
-                        }
+                        self.open_settings_tab(tab.id);
                     }
                 }
                 ui.add_space(24.0);
@@ -295,7 +367,7 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(total, 56.0), Sense::hover());
                 let mut x = r.left() + 16.0;
                 for tab in &TABS {
-                    let on = self.prefs.tab == tab.id || (self.prefs.tab == 7 && tab.id == 3);
+                    let on = tab.id == moved(self.prefs.tab);
                     let w = pill_width(ui, true, tab.label);
                     // Bring the chosen one into view, once per change.
                     let seen = ui.scope_id().with("tab-seen");
@@ -315,15 +387,45 @@ impl App {
                     )
                     .clicked()
                     {
-                        self.prefs.find.text.clear();
-                        self.prefs.tab = tab.id;
-                        if tab.id == 4 {
-                            self.refresh_account_counts();
-                        }
+                        self.open_settings_tab(tab.id);
                     }
                     x += w + 8.0;
                 }
             });
         self.moves.no_swipe_rects.push(out.inner_rect);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_part_of_settings_can_be_reached() {
+        for (i, t) in TABS.iter().enumerate() {
+            assert!(TABS[..i].iter().all(|o| o.id != t.id && o.label != t.label));
+            assert_eq!(moved(t.id), t.id, "{} opens another part", t.label);
+        }
+        assert!(TABS.iter().any(|t| t.id == moved(7)));
+    }
+
+    #[test]
+    fn the_layout_waits_while_the_size_is_being_changed() {
+        assert!(beside(760.0, None, 5.0) && !beside(759.0, None, 5.0));
+        // Just changed: it stays, whichever it was.
+        assert!(beside(600.0, Some((true, 9.0)), 5.0));
+        assert!(!beside(1200.0, Some((false, 9.0)), 5.0));
+        // Unless it doesn't fit any more, or the moment has passed.
+        assert!(!beside(500.0, Some((true, 9.0)), 5.0));
+        assert!(!beside(600.0, Some((true, 9.0)), 9.0));
+    }
+
+    #[test]
+    fn sliders_stand_on_the_nearest_lower_step() {
+        let steps = [5, 10, 30];
+        assert_eq!(step_of(&steps, 10), 1);
+        assert_eq!(step_of(&steps, 29), 1, "set by an older version");
+        assert_eq!(step_of(&steps, 9000), 2);
+        assert_eq!(step_of(&steps, 0), 0);
     }
 }

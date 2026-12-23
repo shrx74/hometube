@@ -72,6 +72,40 @@ fn fits(row: &Found, tab: &str, words: &[String]) -> Option<u8> {
     Some(worst)
 }
 
+fn label_of(tab: usize) -> &'static str {
+    TABS.iter().find(|t| t.id == tab).map_or("", |t| t.label)
+}
+
+/// The rows that have all the words typed, those that fit best first.
+fn found(rows: &[Found], typed: &str) -> Vec<Found> {
+    let typed = typed.to_lowercase();
+    let words: Vec<String> = typed.split_whitespace().map(str::to_string).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(u8, &Found)> = rows
+        .iter()
+        .filter_map(|f| fits(f, label_of(f.tab), &words).map(|n| (n, f)))
+        .collect();
+    hits.sort_by_key(|(n, _)| *n);
+    let mut out: Vec<Found> = Vec::new();
+    for (_, f) in hits {
+        if !out.iter().any(|x| x.tab == f.tab && x.label == f.label) {
+            out.push(f.clone());
+        }
+    }
+    out.truncate(30);
+    out
+}
+
+/// Where a row is, for the line under it.
+fn place(f: &Found) -> String {
+    match label_of(f.tab) {
+        t if t == f.card => t.to_string(),
+        t => format!("{t} › {}", f.card),
+    }
+}
+
 impl App {
     /// Draws every page once, unseen and untouchable, to learn what is on it.
     fn learn_settings(&mut self, ui: &mut Ui) {
@@ -137,44 +171,11 @@ impl App {
     }
 
     fn settings_found(&self) -> Vec<Found> {
-        let words: Vec<String> = self
-            .prefs
-            .find
-            .text
-            .to_lowercase()
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
-        if words.is_empty() {
-            return Vec::new();
-        }
-        let mut out: Vec<(u8, &Found)> = self
-            .prefs
-            .find
-            .rows
-            .iter()
-            .filter_map(|f| {
-                let tab = TABS.iter().find(|t| t.id == f.tab).map_or("", |t| t.label);
-                fits(f, tab, &words).map(|n| (n, f))
-            })
-            .collect();
-        out.sort_by_key(|(n, _)| *n);
-        let mut found: Vec<Found> = Vec::new();
-        for (_, f) in out {
-            if !found.iter().any(|x| x.tab == f.tab && x.label == f.label) {
-                found.push(f.clone());
-            }
-        }
-        found.truncate(30);
-        found
+        found(&self.prefs.find.rows, &self.prefs.find.text)
     }
 
     fn open_setting(&mut self, ui: &Ui, f: &Found) {
-        self.prefs.find.text.clear();
-        self.prefs.tab = f.tab;
-        if f.tab == 4 {
-            self.refresh_account_counts();
-        }
+        self.open_settings_tab(f.tab);
         show_row(&f.label);
         ui.ctx().request_repaint();
     }
@@ -206,8 +207,7 @@ impl App {
                     round(10.0),
                     mix(pal.card, pal.fill_hover, 0.6 * t),
                 );
-                let tab = TABS.iter().find(|x| x.id == f.tab);
-                if let Some(tab) = tab {
+                if let Some(tab) = TABS.iter().find(|x| x.id == f.tab) {
                     icon(
                         ui.painter(),
                         pos2(r.left() + 12.0, r.center().y),
@@ -223,14 +223,10 @@ impl App {
                     &f.label,
                     spec(medium(14.5), pal.text, w, 1, 20.0),
                 );
-                let place = match tab.map_or("", |t| t.label) {
-                    t if t == f.card => t.to_string(),
-                    t => format!("{t} › {}", f.card),
-                };
                 text(
                     ui.painter(),
                     pos2(r.left() + 38.0, r.top() + 29.0),
-                    &place,
+                    &place(f),
                     spec(regular(12.5), pal.sub, w, 1, 17.0),
                 );
                 icon(
@@ -270,5 +266,62 @@ mod tests {
         assert_eq!(fits(&lock, "Privacy", &words("encrypt")), Some(3));
         assert_eq!(fits(&lock, "Privacy", &words("password privacy")), Some(3));
         assert_eq!(fits(&lock, "Privacy", &words("password volume")), None);
+    }
+
+    fn row(tab: usize, card: &str, label: &str) -> Found {
+        Found {
+            tab,
+            card: card.into(),
+            label: label.into(),
+            about: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_best_fitting_settings_come_first() {
+        let rows = [
+            row(1, "Theme", "Mode"),
+            row(0, "General", "Block Shorts"),
+            row(5, "Time limits & breaks", "Shorts per day"),
+            row(5, "Time limits & breaks", "Shorts per day"),
+            row(2, "Subtitles", "Language"),
+        ];
+        let names = |typed: &str| -> Vec<String> {
+            found(&rows, typed).into_iter().map(|f| f.label).collect()
+        };
+        assert_eq!(names("SHORTS"), ["Shorts per day", "Block Shorts"]);
+        assert_eq!(names("  shorts   day "), ["Shorts per day"]);
+        assert_eq!(names("dark"), ["Mode"], "by another word for it");
+        assert!(names("   ").is_empty());
+        let many: Vec<Found> = (0..99)
+            .map(|i| row(0, "General", &format!("Row {i}")))
+            .collect();
+        assert_eq!(found(&many, "row").len(), 30);
+    }
+
+    #[test]
+    fn results_say_where_they_are() {
+        assert_eq!(
+            place(&row(2, "Subtitles", "Language")),
+            "Playback › Subtitles"
+        );
+        assert_eq!(place(&row(0, "General", "Block Shorts")), "General");
+    }
+
+    #[test]
+    fn other_words_belong_to_settings_that_exist() {
+        let code = [
+            include_str!("general.rs"),
+            include_str!("appearance.rs"),
+            include_str!("playback.rs"),
+            include_str!("focus.rs"),
+            include_str!("shortcuts.rs"),
+            include_str!("advanced.rs"),
+            include_str!("../lock.rs"),
+        ]
+        .concat();
+        for (label, _) in ALSO {
+            assert!(code.contains(&format!("\"{label}\"")), "{label}");
+        }
     }
 }

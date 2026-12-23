@@ -1,50 +1,74 @@
 //! Settings › Shortcuts.
 
+use super::{amount_row, button_row, Amount};
 use crate::app::{note, App};
+use crate::keys::{self, Def, Do};
 use crate::rows::*;
 use crate::store::Settings;
 use crate::widgets::*;
 use eframe::egui::Ui;
 use egui_material_icons::icons::*;
 
+/// What a key does, with how far the jumps go.
+fn label_of(d: &Def, s: &Settings, password: bool) -> String {
+    match d.does {
+        Do::BackSmall => format!("Back {} s", s.seek_small),
+        Do::ForwardSmall => format!("Forward {} s", s.seek_small),
+        Do::BackBig => format!("Back {} s", s.seek_big),
+        Do::ForwardBig => format!("Forward {} s", s.seek_big),
+        Do::Lock if !password => "Lock HomeTube (needs a password)".into(),
+        _ => d.label.to_string(),
+    }
+}
+
+/// Gives a thing its usual keys back, also those another thing was given meanwhile.
+fn usual_again(own: &mut keys::Own, d: &Def) {
+    own.insert(d.id.into(), Vec::new());
+    for k in d.usual {
+        keys::assign(own, d.id, None, k);
+    }
+}
+
 impl App {
     pub(super) fn tab_shortcuts(&mut self, ui: &mut Ui, s: &mut Settings) {
-        use crate::keys::{self, Do};
         let pal = self.pal;
         panel_card(ui, &pal, "Steps", "sc-steps", |ui| {
-            let mut pick =
-                |label: &str, about: &str, unit: &str, steps: &[u32], value: &mut u32| {
-                    let at = steps.iter().rposition(|n| n <= value).unwrap_or(0);
-                    let mut x = at as f32;
-                    let last = (steps.len() - 1) as f32;
-                    let shown = format!("{value}{unit}");
-                    if slider_row(
-                        ui, label, label, about, &mut x, 0.0, last, 1.0, &shown, &pal,
-                    ) {
-                        *value = steps[(x.round() as usize).min(steps.len() - 1)];
-                    }
-                };
             const JUMPS: [u32; 14] = [1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 45, 60, 90, 120];
-            pick(
-                "Small jump",
-                "How far the arrow keys go",
-                " s",
-                &JUMPS,
+            amount_row(
+                ui,
+                &Amount {
+                    id: "Small jump",
+                    label: "Small jump",
+                    about: "How far the arrow keys go",
+                    steps: &JUMPS,
+                    shown: format!("{} s", s.seek_small),
+                },
                 &mut s.seek_small,
+                &pal,
             );
-            pick(
-                "Big jump",
-                "How far J, L and media keys go",
-                " s",
-                &JUMPS,
+            amount_row(
+                ui,
+                &Amount {
+                    id: "Big jump",
+                    label: "Big jump",
+                    about: "How far J, L and media keys go",
+                    steps: &JUMPS,
+                    shown: format!("{} s", s.seek_big),
+                },
                 &mut s.seek_big,
+                &pal,
             );
-            pick(
-                "Volume steps",
-                "",
-                "%",
-                &[1, 2, 5, 10, 15, 20, 25],
+            amount_row(
+                ui,
+                &Amount {
+                    id: "Volume steps",
+                    label: "Volume steps",
+                    about: "",
+                    steps: &[1, 2, 5, 10, 15, 20, 25],
+                    shown: format!("{}%", s.volume_step),
+                },
                 &mut s.volume_step,
+                &pal,
             );
         });
         ui.add_space(16.0);
@@ -60,16 +84,7 @@ impl App {
                     ui.add_space(6.0);
                 }
                 for d in keys::ALL.iter().filter(|d| d.group == group) {
-                    let label = match d.does {
-                        Do::BackSmall => format!("Back {} s", s.seek_small),
-                        Do::ForwardSmall => format!("Forward {} s", s.seek_small),
-                        Do::BackBig => format!("Back {} s", s.seek_big),
-                        Do::ForwardBig => format!("Forward {} s", s.seek_big),
-                        Do::Lock if !self.store.has_password() => {
-                            "Lock HomeTube (needs a password)".into()
-                        }
-                        _ => d.label.to_string(),
-                    };
+                    let label = label_of(d, s, self.store.has_password());
                     // Both jumps may be the same length; the rows still need names of their own.
                     let press = ui
                         .push_id(d.id, |ui| {
@@ -89,13 +104,7 @@ impl App {
                         }
                         Some(KeyPress::Add) => self.prefs.recording = Some((d.id, None)),
                         Some(KeyPress::Remove(k)) => keys::take_away(&mut s.keys, d.id, &k),
-                        Some(KeyPress::Reset) => {
-                            // Another thing may have been given these keys meanwhile.
-                            s.keys.insert(d.id.into(), Vec::new());
-                            for k in d.usual {
-                                keys::assign(&mut s.keys, d.id, None, k);
-                            }
-                        }
+                        Some(KeyPress::Reset) => usual_again(&mut s.keys, d),
                         None => continue,
                     }
                     touched = true;
@@ -118,17 +127,51 @@ impl App {
                 &pal,
             );
             if !s.keys.is_empty()
-                && action_row(
+                && button_row(
                     ui,
                     "Usual shortcuts",
                     "Brings back every key you changed",
-                    &[(Some(ICON_RESTART_ALT), "Reset all", Tone::Soft)],
+                    (Some(ICON_RESTART_ALT), "Reset all", Tone::Soft),
                     &pal,
-                )[0]
-                .clicked()
+                )
             {
                 s.keys.clear();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def(does: Do) -> &'static Def {
+        keys::ALL.iter().find(|d| d.does == does).unwrap()
+    }
+
+    #[test]
+    fn keys_say_how_far_they_jump() {
+        let s = Settings {
+            seek_small: 7,
+            seek_big: 45,
+            ..Default::default()
+        };
+        assert_eq!(label_of(def(Do::BackSmall), &s, true), "Back 7 s");
+        assert_eq!(label_of(def(Do::ForwardBig), &s, true), "Forward 45 s");
+        let lock = def(Do::Lock);
+        assert!(label_of(lock, &s, false).ends_with("(needs a password)"));
+        assert_eq!(label_of(lock, &s, true), lock.label);
+    }
+
+    #[test]
+    fn a_reset_takes_the_usual_keys_back() {
+        let (a, b) = (def(Do::ForwardSmall), def(Do::BackSmall));
+        let mut own = keys::Own::default();
+        // The one was given the key of the other.
+        keys::assign(&mut own, b.id, None, a.usual[0]);
+        assert!(!keys::of(&own, a).contains(&a.usual[0].to_string()));
+        usual_again(&mut own, a);
+        assert_eq!(keys::of(&own, a), a.usual);
+        assert_eq!(keys::of(&own, b), b.usual, "and nobody has it twice");
     }
 }

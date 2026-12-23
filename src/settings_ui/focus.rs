@@ -1,11 +1,40 @@
 //! Settings › Focus.
 
+use super::{amount_row, button_row, Amount};
 use crate::app::{App, Dialog};
 use crate::rows::*;
 use crate::store::Settings;
 use crate::widgets::*;
 use eframe::egui::{Key, Ui};
 use egui_material_icons::icons::*;
+
+/// A limit of some minutes; none is "Off".
+fn limit<'a>(
+    id: &'a str,
+    label: &'a str,
+    about: &'a str,
+    steps: &'a [u32],
+    now: u32,
+) -> Amount<'a> {
+    let shown = match now {
+        0 => "Off".to_string(),
+        m => crate::stats::span(m as f64 * 60.0),
+    };
+    Amount {
+        id,
+        label,
+        about,
+        steps,
+        shown,
+    }
+}
+
+fn counted(rows: &[crate::stats::Row]) -> String {
+    match rows.chunk_by(|a, b| a.day == b.day).count() {
+        0 => "Nothing counted yet".into(),
+        days => format!("{} counted", crate::util::count(days, "day")),
+    }
+}
 
 impl App {
     pub(super) fn tab_focus(&mut self, ui: &mut Ui, s: &mut Settings) {
@@ -29,6 +58,12 @@ impl App {
         self.limits_cards(ui, s);
 
         ui.add_space(16.0);
+        self.filters_card(ui);
+    }
+
+    /// Words and channels that are hidden everywhere.
+    fn filters_card(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
         panel_card(ui, &pal, "Filters", "tab-filters", |ui| {
             let mut words = std::mem::take(&mut self.prefs.keyword);
             let r = field_row(
@@ -62,9 +97,7 @@ impl App {
                 ui.add_space(8.0);
                 sub_heading(ui, "Hidden channels", &pal);
                 for ch in &blocked_chs {
-                    if action_row(ui, &ch.name, "", &[(None, "Unhide", Tone::Soft)], &pal)[0]
-                        .clicked()
-                    {
+                    if button_row(ui, &ch.name, "", (None, "Unhide", Tone::Soft), &pal) {
                         self.store.unblock_channel(&ch.id);
                     }
                 }
@@ -79,39 +112,30 @@ impl App {
             const DAY: [u32; 11] = [0, 15, 30, 45, 60, 90, 120, 180, 240, 300, 360];
             const SHORTS: [u32; 9] = [0, 5, 10, 15, 20, 30, 45, 60, 90];
             const BREAK: [u32; 9] = [5, 10, 15, 20, 30, 45, 60, 90, 120];
-            let pick = |ui: &mut Ui,
-                        id: &str,
-                        label: &str,
-                        about: &str,
-                        steps: &[u32],
-                        value: &mut u32| {
-                let at = steps.iter().rposition(|m| m <= value).unwrap_or(0);
-                let mut x = at as f32;
-                let shown = match *value {
-                    0 => "Off".to_string(),
-                    m => crate::stats::span(m as f64 * 60.0),
-                };
-                let last = (steps.len() - 1) as f32;
-                if slider_row(ui, id, label, about, &mut x, 0.0, last, 1.0, &shown, &pal) {
-                    *value = steps[(x.round() as usize).min(steps.len() - 1)];
-                }
-            };
-            pick(
+            amount_row(
                 ui,
-                "limit-day",
-                "Watching per day",
-                "The video pauses and you're asked",
-                &DAY,
+                &limit(
+                    "limit-day",
+                    "Watching per day",
+                    "The video pauses and you're asked",
+                    &DAY,
+                    s.limit_day,
+                ),
                 &mut s.limit_day,
+                &pal,
             );
             if !s.no_shorts {
-                pick(
+                amount_row(
                     ui,
-                    "limit-shorts",
-                    "Shorts per day",
-                    "",
-                    &SHORTS,
+                    &limit(
+                        "limit-shorts",
+                        "Shorts per day",
+                        "",
+                        &SHORTS,
+                        s.limit_shorts,
+                    ),
                     &mut s.limit_shorts,
+                    &pal,
                 );
             }
             toggle_row(
@@ -122,13 +146,11 @@ impl App {
                 &pal,
             );
             if s.break_on {
-                pick(
+                amount_row(
                     ui,
-                    "break-every",
-                    "Remind me every",
-                    "",
-                    &BREAK,
+                    &limit("break-every", "Remind me every", "", &BREAK, s.break_every),
                     &mut s.break_every,
+                    &pal,
                 );
                 toggle_row(
                     ui,
@@ -151,17 +173,7 @@ impl App {
             let b = action_row(
                 ui,
                 "Your stats",
-                &if self.store.data.stats.is_empty() {
-                    "Nothing counted yet".to_string()
-                } else {
-                    let days = self
-                        .store
-                        .data
-                        .stats
-                        .chunk_by(|a, b| a.day == b.day)
-                        .count();
-                    format!("{} counted", crate::util::count(days, "day"))
-                },
+                &counted(&self.store.data.stats),
                 &[
                     (Some(ICON_BAR_CHART), "Open", Tone::Soft),
                     (Some(ICON_DELETE.outlined()), "Delete", Tone::Danger),
@@ -175,5 +187,29 @@ impl App {
                 self.ask.dialog = Some(Dialog::ClearStats);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_limit_is_off_and_not_zero_minutes() {
+        let shown = |now| limit("", "", "", &[0, 90], now).shown;
+        assert_eq!(shown(0), "Off");
+        assert_eq!(shown(45), "45 min");
+        assert_eq!(shown(90), "1 h 30 min");
+    }
+
+    #[test]
+    fn stats_are_counted_in_days() {
+        let row = |day| crate::stats::Row {
+            day,
+            ..Default::default()
+        };
+        assert_eq!(counted(&[]), "Nothing counted yet");
+        assert_eq!(counted(&[row(5), row(5)]), "1 day counted");
+        assert_eq!(counted(&[row(5), row(5), row(9)]), "2 days counted");
     }
 }
