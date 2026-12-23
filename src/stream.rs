@@ -1092,6 +1092,8 @@ mod tests {
             assert!(read(&mut out) > 0);
         }
         order.follow(&by(&new, true));
+        // What was being sent at that very moment may still get there.
+        std::thread::sleep(Duration::from_millis(300));
         let asked = before.lock().unwrap().len();
         while read(&mut out) > 0 {}
         assert!(out == data);

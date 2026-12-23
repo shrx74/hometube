@@ -392,6 +392,9 @@ fn arguments(o: &DlOptions, r: &Rules, ffmpeg: bool) -> Result<Vec<String>, Stri
         "4",
         // Otherwise a piece that can't be had is left out without a word.
         "--abort-on-unavailable-fragments",
+        // yt-dlp keeps ffmpeg silent, but `left_out` has to hear of the pieces it can't have.
+        "--downloader-args",
+        "ffmpeg:-loglevel warning",
     ]);
     Ok(a)
 }
@@ -824,8 +827,7 @@ fn friendly(err: &str) -> String {
     }
     // yt-dlp stops in one of several ways when a piece is missing.
     if has(&["unable to continue", "giving up after", ".part-frag"]) {
-        return "A piece of this video couldn't be had, so it wasn't saved. Try again later."
-            .into();
+        return PIECE_MISSING.into();
     }
     let line = err.trim().trim_start_matches("ERROR:").trim();
     let line = match line.strip_prefix("[youtube]") {
@@ -1687,6 +1689,11 @@ impl Downloads {
         let (info, err) = info;
         let status = status?;
         let info = info.ok_or_else(|| friendly(last_error(&err)))?;
+        if left_out(&err, ffmpeg_tries_again) {
+            // Or trying again would find a file that looks finished.
+            clear_work(job);
+            return Err(PIECE_MISSING.into());
+        }
         // It also goes on, and ends badly, when only the cover couldn't be added. That is fine,
         // but no file, or another kind than the song that was asked for, isn't.
         let file = work.join(info["filepath"].as_str().unwrap_or(""));
@@ -1780,6 +1787,32 @@ impl Downloads {
         }
         (info, heard.join().unwrap_or_default())
     }
+}
+
+const PIECE_MISSING: &str =
+    "A piece of this video couldn't be had, so it wasn't saved. Try again later.";
+
+/// Whether ffmpeg left out a piece. It fetches parts of videos and some livestreams, and goes on
+/// without what it can't have as if all were well, except for a line among many.
+fn left_out(said: &str, tries_again: impl FnOnce() -> bool) -> bool {
+    said.contains("failed too many times, skipping")
+        || said.contains("Failed to open fragment of playlist")
+        // Newer ones say this at every try, older ones only try once.
+        || said
+            .lines()
+            .any(|l| l.contains("Failed to open segment ") && l.contains(" of playlist "))
+            && !tries_again()
+}
+
+fn ffmpeg_tries_again() -> bool {
+    let Some(ffmpeg) = find_program("ffmpeg") else {
+        return false;
+    };
+    let help = quiet(ffmpeg)
+        .args(["-hide_banner", "-h", "demuxer=hls"])
+        .stdin(Stdio::null())
+        .output();
+    help.is_ok_and(|h| String::from_utf8_lossy(&h.stdout).contains("seg_max_retry"))
 }
 
 /// Whether a song has the format that was chosen. Videos may end up in another container, as not
@@ -4131,7 +4164,52 @@ says() {{ printf '\001M{{"title":"Talk","filepath":"%s"}}\n' "$1"; }}
         ] {
             let a = arguments(&o, &Rules::default(), true).unwrap();
             assert!(a.contains(&"--abort-on-unavailable-fragments".to_string()));
+            assert!(a.contains(&"ffmpeg:-loglevel warning".to_string()));
         }
+    }
+
+    #[test]
+    fn a_piece_that_ffmpeg_leaves_out_is_noticed() {
+        let tried = "[hls @ 0x1] Failed to open segment 5 of playlist 0\n";
+        let gone = "[hls @ 0x1] Segment 5 of playlist 0 failed too many times, skipping\n";
+        assert!(left_out(&format!("{tried}{tried}{gone}"), || true));
+        assert!(left_out(
+            "[dash @ 0x1] Failed to open fragment of playlist\n",
+            || true
+        ));
+        // It was there at the second try, but older ones have none.
+        assert!(!left_out(tried, || true));
+        assert!(left_out(tried, || false));
+        for fine in [
+            "",
+            "[http @ 0x1] HTTP error 404 Not Found",
+            "Opening 'g1.ts'",
+        ] {
+            assert!(!left_out(fine, || false), "{fine}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_part_with_a_hole_is_not_a_finished_download() {
+        let base = empty("hole");
+        let root = base.join("downloads");
+        let part = DlOptions {
+            from: "0:05".into(),
+            to: "0:50".into(),
+            ..Default::default()
+        };
+        let script = r#"echo '[hls @ 0x1] Segment 5 of playlist 0 failed too many times, skipping' >&2
+echo x > "$dir/Talk.mp4"; says "$dir/Talk.mp4""#;
+        let d = download_with(&base, &root, part, script);
+        let jobs = d.jobs();
+        assert_eq!(jobs[0].error, PIECE_MISSING);
+        assert!(
+            !work_dir(&jobs[0]).exists(),
+            "or it would count as finished"
+        );
+        assert!(scan(&root, &HashMap::new()).0.is_empty());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]

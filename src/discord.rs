@@ -501,6 +501,7 @@ mod tests {
     fn shows_and_clears_through_vesktops_socket() {
         let dir = folder("show");
         let l = UnixListener::bind(dir.join("app/dev.vencord.Vesktop/discord-ipc-0")).unwrap();
+        let (first, arrived) = channel();
         let server = std::thread::spawn(move || {
             let (mut c, _) = l.accept().unwrap();
             let (op, hello) = receive(&mut c).unwrap();
@@ -516,22 +517,18 @@ mod tests {
                     &json!({"cmd": "SET_ACTIVITY", "nonce": v["nonce"]}),
                 );
                 got.push(v["args"]["activity"].clone());
+                let _ = first.send(());
             }
             got
         });
         let (tx, rx) = channel();
         let state = Arc::new(Mutex::new(State::Waiting));
         let (s, places) = (state.clone(), places_in(std::slice::from_ref(&dir)));
-        let worker = std::thread::spawn(move || run(&rx, ID, &s, &places));
+        // Both are there before anybody looks, so only the second counts.
         tx.send(Some(activity("First"))).unwrap();
         tx.send(Some(activity("Second"))).unwrap();
-        for _ in 0..100 {
-            if matches!(*state.lock().unwrap(), State::On(_)) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        let worker = std::thread::spawn(move || run(&rx, ID, &s, &places));
+        arrived.recv_timeout(Duration::from_secs(20)).unwrap();
         drop(tx);
         worker.join().unwrap();
         let got = server.join().unwrap();

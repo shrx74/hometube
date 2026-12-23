@@ -2648,6 +2648,9 @@ mod tests {
             }
             let mut new = Data::default();
             new.searches.push("from the backup".into());
+            // Today's copy is made meanwhile, and isn't what this is about.
+            assert!(s.all_saved());
+            let _ = std::fs::remove_dir_all(dir.join("backups"));
             // Nowhere to put the copy: then nothing is replaced.
             std::fs::write(dir.join("backups"), "").unwrap();
             assert!(s.replace_all(new.clone()).is_err());
