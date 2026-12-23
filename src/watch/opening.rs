@@ -457,7 +457,7 @@ impl App {
                     w.sub_wanted = true;
                 }
                 if let Some(c) = w.caption.and_then(|i| d.captions.get(i)) {
-                    self.caption_due = Some(PendingCaption::File(
+                    self.caption_due = Some(PendingCaption(
                         std::path::PathBuf::from(&c.url),
                         c.label.clone(),
                     ));

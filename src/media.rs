@@ -45,7 +45,10 @@ pub struct Media {
 impl Media {
     /// `enabled` is false for check runs, which must not appear on the desktop.
     pub fn new(ctx: &egui::Context, enabled: bool) -> Self {
-        #[allow(unused_variables)]
+        #[cfg_attr(
+            not(target_os = "linux"),
+            allow(unused_variables, reason = "only Linux has these controls so far")
+        )]
         let (tx, rx) = channel();
         #[cfg(target_os = "linux")]
         let controls = enabled.then(|| start(ctx.clone(), tx)).flatten();
@@ -66,7 +69,10 @@ impl Media {
     }
 
     /// Tells the desktop what plays, only when something changed (or the position jumped).
-    #[allow(unused_variables)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(unused_variables, reason = "only Linux has these controls so far")
+    )]
     pub fn show(&mut self, now: NowPlaying, pos: f64, clock: f64) {
         let expected = if self.shown.playing == Some(true) {
             self.shown_pos + (clock - self.shown_at)

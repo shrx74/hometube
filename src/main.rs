@@ -206,7 +206,10 @@ fn main() -> eframe::Result {
         }
     }
     let run = |renderer| {
-        #[allow(unused_mut)]
+        #[cfg_attr(
+            not(target_os = "macos"),
+            expect(unused_mut, reason = "only macOS changes it")
+        )]
         let mut native = eframe::NativeOptions {
             viewport: viewport.clone(),
             renderer,

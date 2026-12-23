@@ -57,12 +57,9 @@ pub struct Replies {
     failed: bool,
 }
 
+/// Subtitles that wait until the video has loaded: the file, and what to call them.
 #[derive(Clone, Debug)]
-pub enum PendingCaption {
-    #[allow(dead_code)]
-    Url(String, String),
-    File(std::path::PathBuf, String),
-}
+pub struct PendingCaption(pub std::path::PathBuf, pub String);
 
 #[derive(Default)]
 pub struct Watch {

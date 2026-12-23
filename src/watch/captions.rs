@@ -312,7 +312,7 @@ impl App {
                             show_subtitles(e, &self.store.data.settings, short, &path, &cap.label);
                         }
                     } else {
-                        self.caption_due = Some(PendingCaption::File(path, cap.label));
+                        self.caption_due = Some(PendingCaption(path, cap.label));
                     }
                 }
             } else {
@@ -334,7 +334,6 @@ impl App {
                         path: path.clone(),
                         lang: norm.clone(),
                         label: label.clone(),
-                        source: crate::subtitles::SubSource::Cache,
                     });
                     w.sub_wanted = true;
                     w.caption = match_idx;
@@ -343,7 +342,7 @@ impl App {
                             show_subtitles(e, &self.store.data.settings, short, &path, &label);
                         }
                     } else {
-                        self.caption_due = Some(PendingCaption::File(path, label));
+                        self.caption_due = Some(PendingCaption(path, label));
                     }
                 } else if allow_ytdlp
                     && w.sub_attempted.contains(&norm)
@@ -416,7 +415,7 @@ impl App {
                                     );
                                 }
                             } else {
-                                self.caption_due = Some(PendingCaption::File(path, c.label));
+                                self.caption_due = Some(PendingCaption(path, c.label));
                             }
                         }
                         return;

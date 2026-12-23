@@ -1,6 +1,4 @@
-//! Talks to the person's Invidious server(s) via a pluggable `Backend` abstraction,
-//! with automatic failover, optional HTTP/SOCKS5/Tor proxy support, cancellable fetches,
-//! and multi-track adaptive audio parsing.
+//! Talks to the person's Invidious server, and to the next one when it doesn't answer.
 
 use crate::net::{validate_proxy, Client, Patience, Rule};
 use eframe::egui::Context;
@@ -462,33 +460,7 @@ impl Feed {
     }
 }
 
-// ---------------------------------------------------------------- pluggable backend trait
-
-/// Abstraction over a video data provider (Invidious by default, extensible to others).
-#[allow(dead_code)]
-pub trait Backend: Send + Sync {
-    fn base_url(&self) -> String;
-    fn check(&self) -> Result<String, String>;
-    fn suggestions(&self, q: &str) -> Result<Vec<String>, String>;
-    fn search(&self, q: &str, extra: &str, page: u32) -> Result<FeedPage, String>;
-    fn hashtag(&self, tag: &str, page: u32) -> Result<FeedPage, String>;
-    fn details(&self, id: &str, through_server: bool) -> Result<Details, String>;
-    fn comments(&self, id: &str, newest: bool, token: Option<&str>) -> Result<CommentPage, String>;
-    fn channel(&self, id: &str) -> Result<Channel, String>;
-    fn channel_tab(
-        &self,
-        id: &str,
-        tab: &str,
-        sort: &str,
-        cursor: Cursor,
-    ) -> Result<FeedPage, String>;
-    fn channel_search(&self, id: &str, q: &str, page: u32) -> Result<FeedPage, String>;
-    fn playlist(&self, id: &str) -> Result<Playlist, String>;
-    fn resolve_channel(&self, url: &str) -> Result<String, String>;
-    fn previews(&self, url: &str) -> Result<Vec<Preview>, String>;
-}
-
-// ---------------------------------------------------------------- the Invidious backend
+// ---------------------------------------------------------------- the server
 
 /// Why a server gave nothing, which decides whether the next one is asked.
 #[derive(Clone, Copy, PartialEq)]
@@ -1072,54 +1044,6 @@ impl Api {
             }
         }
         (out, error)
-    }
-}
-
-impl Backend for Api {
-    fn base_url(&self) -> String {
-        self.base()
-    }
-    fn check(&self) -> Result<String, String> {
-        Api::check(self)
-    }
-    fn suggestions(&self, q: &str) -> Result<Vec<String>, String> {
-        Api::suggestions(self, q)
-    }
-    fn search(&self, q: &str, extra: &str, page: u32) -> Result<FeedPage, String> {
-        Api::search(self, q, extra, page)
-    }
-    fn hashtag(&self, tag: &str, page: u32) -> Result<FeedPage, String> {
-        Api::hashtag(self, tag, page)
-    }
-    fn details(&self, id: &str, through_server: bool) -> Result<Details, String> {
-        Api::details(self, id, through_server)
-    }
-    fn comments(&self, id: &str, newest: bool, token: Option<&str>) -> Result<CommentPage, String> {
-        Api::comments(self, id, newest, token)
-    }
-    fn channel(&self, id: &str) -> Result<Channel, String> {
-        Api::channel(self, id)
-    }
-    fn channel_tab(
-        &self,
-        id: &str,
-        tab: &str,
-        sort: &str,
-        cursor: Cursor,
-    ) -> Result<FeedPage, String> {
-        Api::channel_tab(self, id, tab, sort, cursor)
-    }
-    fn channel_search(&self, id: &str, q: &str, page: u32) -> Result<FeedPage, String> {
-        Api::channel_search(self, id, q, page)
-    }
-    fn playlist(&self, id: &str) -> Result<Playlist, String> {
-        Api::playlist(self, id)
-    }
-    fn resolve_channel(&self, url: &str) -> Result<String, String> {
-        Api::resolve_channel(self, url)
-    }
-    fn previews(&self, url: &str) -> Result<Vec<Preview>, String> {
-        Api::previews(self, url)
     }
 }
 

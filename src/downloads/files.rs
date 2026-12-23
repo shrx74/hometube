@@ -54,11 +54,14 @@ pub(super) fn in_pieces(j: &Job) -> bool {
     false
 }
 
-#[allow(unused_variables)]
+#[cfg(windows)]
 pub(super) fn hide(dir: &Path) {
-    #[cfg(windows)]
     let _ = quiet("attrib").arg("+h").arg(dir).status();
 }
+
+/// Elsewhere the dot at the start of the name is enough.
+#[cfg(not(windows))]
+pub(super) fn hide(_dir: &Path) {}
 
 /// A name that is safe as one folder or file on any system.
 pub fn clean_name(s: &str) -> String {

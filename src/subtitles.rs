@@ -11,20 +11,11 @@ const MAX_CACHED_SUBS: usize = 200;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SubSource {
-    Cache,
-    Server,
-    YtDlp,
-}
-
 #[derive(Clone, Debug)]
 pub struct SubFetchResult {
     pub path: PathBuf,
     pub lang: String,
     pub label: String,
-    #[allow(dead_code)]
-    pub source: SubSource,
 }
 
 /// Resolves the on-disk subtitle cache directory (mirroring `images::cache_dir`).
@@ -363,11 +354,6 @@ fn lang_match_rank(candidate: &str, target: &str) -> Option<u8> {
     None
 }
 
-#[allow(dead_code)]
-fn lang_matches(candidate: &str, target: &str) -> bool {
-    lang_match_rank(candidate, target).is_some()
-}
-
 fn write_atomic(dest: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
@@ -429,7 +415,6 @@ pub fn fetch_subtitle(
             path,
             lang: norm_lang.clone(),
             label: norm_lang.to_uppercase(),
-            source: SubSource::Cache,
         });
     }
 
@@ -458,7 +443,6 @@ pub fn fetch_subtitle(
                     path: dest,
                     lang: norm_lang,
                     label: c.label.clone(),
-                    source: SubSource::Server,
                 });
             }
         }
@@ -482,7 +466,6 @@ pub fn fetch_subtitle(
             path: dest,
             lang: norm_lang.clone(),
             label: format!("{} (yt-dlp)", norm_lang.to_uppercase()),
-            source: SubSource::YtDlp,
         });
     }
 

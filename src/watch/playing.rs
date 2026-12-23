@@ -460,20 +460,17 @@ impl App {
                     show_subtitles(e, &self.store.data.settings, short, &path, &label);
                 }
             } else {
-                self.caption_due = Some(PendingCaption::File(path, label));
+                self.caption_due = Some(PendingCaption(path, label));
             }
         }
         if let Some(e) = sub_err {
             self.toast(&e);
         }
         if s.loaded {
-            if let (Some(pending), Some(e)) = (self.caption_due.take(), &self.engine) {
-                match pending {
-                    PendingCaption::Url(url, label) => e.set_caption(Some((&url, &label))),
-                    PendingCaption::File(path, label) => {
-                        show_subtitles(e, &self.store.data.settings, short, &path, &label)
-                    }
-                }
+            if let (Some(PendingCaption(path, label)), Some(e)) =
+                (self.caption_due.take(), &self.engine)
+            {
+                show_subtitles(e, &self.store.data.settings, short, &path, &label);
             }
         }
         let mut retry = false;
