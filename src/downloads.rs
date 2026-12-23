@@ -390,6 +390,8 @@ fn arguments(o: &DlOptions, r: &Rules, ffmpeg: bool) -> Result<Vec<String>, Stri
         "--windows-filenames",
         "--concurrent-fragments",
         "4",
+        // Otherwise a piece that can't be had is left out without a word.
+        "--abort-on-unavailable-fragments",
     ]);
     Ok(a)
 }
@@ -819,6 +821,11 @@ fn friendly(err: &str) -> String {
     }
     if has(&["http error 403", "http error 429"]) {
         return "YouTube refused the download for now. Wait a little, then try again.".into();
+    }
+    // yt-dlp stops in one of several ways when a piece is missing.
+    if has(&["unable to continue", "giving up after", ".part-frag"]) {
+        return "A piece of this video couldn't be had, so it wasn't saved. Try again later."
+            .into();
     }
     let line = err.trim().trim_start_matches("ERROR:").trim();
     let line = match line.strip_prefix("[youtube]") {
@@ -1589,6 +1596,9 @@ impl Downloads {
                         if self.closing.load(Ordering::SeqCst) {
                             q.jobs[i].state = State::Paused;
                         } else {
+                            if in_pieces(&job) {
+                                clear_work(&job);
+                            }
                             q.jobs[i].state = State::Failed;
                             q.jobs[i].error = e;
                             let title = q.jobs[i].video.title.clone();
@@ -1675,8 +1685,20 @@ impl Downloads {
         let status = child.wait().map_err(|e| e.to_string());
         self.q.lock().unwrap().pids.remove(&id);
         let (info, err) = info;
-        status?;
+        let status = status?;
         let info = info.ok_or_else(|| friendly(last_error(&err)))?;
+        // It also goes on, and ends badly, when only the cover couldn't be added. That is fine,
+        // but no file, or another kind than the song that was asked for, isn't.
+        let file = work.join(info["filepath"].as_str().unwrap_or(""));
+        if !status.success() && !file.is_file() {
+            return Err(friendly(last_error(&err)));
+        }
+        if !status.success() && !as_asked(&job.opts, &file) {
+            return Err(format!(
+                "The sound couldn't be saved as {}. Perhaps the disk is full.",
+                job.opts.audio_format.to_uppercase()
+            ));
+        }
         self.change(id, |j| j.stage = "Moving into your folder…".into());
         finish(job, &info, &work)
     }
@@ -1760,6 +1782,15 @@ impl Downloads {
     }
 }
 
+/// Whether a song has the format that was chosen. Videos may end up in another container, as not
+/// every one takes everything.
+fn as_asked(o: &DlOptions, file: &Path) -> bool {
+    !o.audio_only
+        || !o.exact.is_empty()
+        || o.audio_format == "original"
+        || is_kind(file, &[&o.audio_format])
+}
+
 fn stage_name(post: &str) -> &'static str {
     match post {
         "Merger" => "Joining picture and sound…",
@@ -1808,6 +1839,26 @@ fn work_dir(j: &Job) -> PathBuf {
 
 fn clear_work(j: &Job) {
     let _ = fs::remove_dir_all(work_dir(j));
+}
+
+/// Whether what is left of a download is a video that comes in pieces. When yt-dlp gives one up
+/// halfway, its notes and the pieces don't fit any more: going on from there gives a video with
+/// holes. After a pause they do fit.
+fn in_pieces(j: &Job) -> bool {
+    let mut dirs = vec![work_dir(j)];
+    while let Some(dir) = dirs.pop() {
+        for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if f.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(f.path());
+            } else {
+                let name = f.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".ytdl") || name.contains(".part-Frag") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[allow(unused_variables)]
@@ -4070,6 +4121,70 @@ says() {{ printf '\001M{{"title":"Talk","filepath":"%s"}}\n' "$1"; }}
     }
 
     #[test]
+    fn a_missing_piece_stops_the_download() {
+        for o in [
+            DlOptions::default(),
+            DlOptions {
+                audio_only: true,
+                ..Default::default()
+            },
+        ] {
+            let a = arguments(&o, &Rules::default(), true).unwrap();
+            assert!(a.contains(&"--abort-on-unavailable-fragments".to_string()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_conversion_is_not_a_finished_download() {
+        let base = empty("conversion");
+        let music = DlOptions {
+            audio_only: true,
+            ..Default::default()
+        };
+        let run = |name: &str, opts: &DlOptions, script: &str| {
+            let base = base.join(name);
+            let root = base.join("downloads");
+            let d = download_with(&base, &root, opts.clone(), script);
+            let saved = scan(&root, &HashMap::new()).0.len();
+            (d.jobs().first().map(|j| j.error.clone()), saved)
+        };
+        // Asked for an MP3. The real one says this too, then goes on with the file it has.
+        let failed = "echo 'ERROR: Postprocessing: Conversion failed!' >&2; exit 1";
+        let video = format!(r#"echo x > "$dir/Talk.mp4"; says "$dir/Talk.mp4"; {failed}"#);
+        let (error, saved) = run("video", &music, &video);
+        assert!(error.is_some_and(|e| e.contains("saved as MP3")));
+        assert_eq!(saved, 0);
+        // The song is there, only something small like its cover went wrong.
+        let song = format!(r#"echo x > "$dir/Talk.mp3"; says "$dir/Talk.mp3"; {failed}"#);
+        assert_eq!(run("song", &music, &song), (None, 1));
+        assert_eq!(run("film", &DlOptions::default(), &video), (None, 1));
+        // Nothing was made: the reason is worth more than "went missing".
+        let none = r#"says "$dir/Talk.mp4"; echo 'ERROR: No space left on device' >&2; exit 1"#;
+        let (error, _) = run("none", &DlOptions::default(), none);
+        assert!(error.is_some_and(|e| e.contains("disk is full")));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trying_again_starts_a_video_in_pieces_from_the_beginning() {
+        let base = empty("pieces");
+        for (name, more, kept) in [("whole", "", true), ("pieces", "Talk.mp4.ytdl", false)] {
+            let root = base.join(name).join("downloads");
+            let script = format!(
+                r#"for f in Talk.mp4.part {more}; do echo x > "$dir/$f"; done
+echo 'ERROR: fragment 6 not found, unable to continue' >&2; exit 1"#
+            );
+            let o = DlOptions::default();
+            let d = download_with(&base.join(name), &root, o, &script);
+            let part = work_dir(&d.jobs()[0]).join("Talk.mp4.part");
+            assert_eq!(part.exists(), kept, "{name}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn a_file_in_another_place_is_not_a_finished_download() {
         let base = empty("elsewhere");
         let j = job(&base.join("downloads"), 1, "Talk");
@@ -4277,6 +4392,13 @@ says() {{ printf '\001M{{"title":"Talk","filepath":"%s"}}\n' "$1"; }}
         assert_eq!(p.streams.len(), 2);
         assert_eq!(p.streams[0].pick, "134+ba/134");
         assert!(friendly("ERROR: [youtube] x: Sign in to confirm your age").contains("Settings"));
+        for e in [
+            "ERROR: fragment 6 not found, unable to continue",
+            "ERROR: \r[download] Got error: HTTP Error 404: Not Found. Giving up after 10 retries",
+            "ERROR: Unable to download video: [Errno 2] No such file or directory: 'A.mp4.part-Frag1'",
+        ] {
+            assert!(friendly(e).contains("A piece of"), "{e}");
+        }
         assert_eq!(
             friendly("ERROR: [youtube] abc: Video unavailable"),
             "Video unavailable"
