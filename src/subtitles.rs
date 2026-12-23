@@ -68,20 +68,25 @@ pub fn cache_file(cache: &Path, id: &str, lang: &str) -> Option<PathBuf> {
     Some(cache.join(format!("{hex}.srt")))
 }
 
-/// Removes cached `.srt` and leftover `.tmp` files from `cache`.
+/// Removes cached `.srt` files from `cache`, and the `.tmp` files and `tmp-` folders that stay
+/// behind when the app is closed while it fetches some.
 pub fn clear_cache(cache: &Path) {
     let Ok(entries) = fs::read_dir(cache) else {
         return;
     };
     for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+        let Ok(kind) = entry.file_type() else {
             continue;
-        }
+        };
         let path = entry.path();
-        if matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("srt" | "tmp")
-        ) {
+        if kind.is_dir() && entry.file_name().to_string_lossy().starts_with("tmp-") {
+            let _ = fs::remove_dir_all(path);
+        } else if kind.is_file()
+            && matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("srt" | "tmp")
+            )
+        {
             let _ = fs::remove_file(path);
         }
     }
@@ -991,7 +996,7 @@ Hello world &amp; &lt;friends&gt; &quot;ok&quot; &#39;hi&#39;&nbsp;!\n\n\
     }
 
     #[test]
-    fn clear_cache_removes_srt_and_tmp_files() {
+    fn clear_cache_removes_subtitles_and_what_is_left_of_fetching_them() {
         let dir = std::env::temp_dir().join(format!(
             "hometube-sub-clear-{}-{}",
             std::process::id(),
@@ -1004,10 +1009,15 @@ Hello world &amp; &lt;friends&gt; &quot;ok&quot; &#39;hi&#39;&nbsp;!\n\n\
         fs::write(&srt, b"sub").unwrap();
         fs::write(&tmp, b"tmp").unwrap();
         fs::write(&keep, b"keep").unwrap();
+        // The app was closed while yt-dlp fetched some. The name says for which video.
+        let left = dir.join("tmp-dQw4w9WgXcQ-1-2");
+        fs::create_dir(&left).unwrap();
+        fs::write(left.join("dQw4w9WgXcQ.en.vtt"), b"sub").unwrap();
 
         clear_cache(&dir);
         assert!(!srt.exists());
         assert!(!tmp.exists());
+        assert!(!left.exists());
         assert!(keep.exists());
 
         // Missing directory is ignored safely.
