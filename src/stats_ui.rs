@@ -1,9 +1,11 @@
 //! Counting what is watched, the Stats page, and the limits and breaks people set themselves.
 
+use crate::api::Video;
 use crate::app::{cx, App, Dialog};
 use crate::lock::Since;
 use crate::motion;
 use crate::rows::*;
+use crate::settings_ui::button_row;
 use crate::stats::{self, Tally};
 use crate::theme::*;
 
@@ -16,6 +18,7 @@ use std::time::{Duration, Instant};
 const REST: Duration = Duration::from_secs(5 * 60);
 /// What one press of "15 more minutes" gives.
 const MORE: f64 = 15.0 * 60.0;
+const TILE_GAP: f32 = 12.0;
 
 pub struct Usage {
     tally: Tally,
@@ -87,6 +90,92 @@ fn grid(most: f64) -> f64 {
         .into_iter()
         .find(|s| most / s <= 4.0)
         .unwrap_or_else(|| (most / 4.0 / 604800.0).ceil() * 604800.0)
+}
+
+/// The first day of what the page shows: today, 7 days, 30 days, or since counting began.
+fn first_day(range: usize, began: i64, today: i64) -> i64 {
+    match range {
+        0 => today,
+        1 => today - 6,
+        2 => today - 29,
+        _ => began.min(today),
+    }
+}
+
+/// How many days one bar covers, so that the bars for `days` fit into this width; and what the
+/// chart is called then.
+fn bar_days(days: i64, width: f32) -> (i64, &'static str) {
+    let fit = ((width - 100.0) / 11.0).clamp(7.0, 60.0) as i64;
+    let sizes = [
+        (1, "Per day"),
+        (7, "Per week"),
+        (30, "Per month"),
+        (90, "Over time"),
+    ];
+    let small = sizes.into_iter().find(|(each, _)| days / each <= fit);
+    small.unwrap_or((365, "Over time"))
+}
+
+/// A bar of the chart of days; `few` when there is one per day for a week at most.
+fn day_column(b: &stats::Bar, today: i64, few: bool) -> Column {
+    let now = b.to == today;
+    let when = match (b.from == b.to, now) {
+        (true, true) => "Today".to_string(),
+        (true, _) => format!("{}, {}", weekday(b.to), short_date(b.to)),
+        _ => format!("{} to {}", short_date(b.from), short_date(b.to)),
+    };
+    let mut tip = format!("{when}\nVideos {}", stats::span(b.long));
+    if b.short > 0.0 {
+        tip += &format!("\nShorts {}", stats::span(b.short));
+    }
+    Column {
+        label: match (few, now) {
+            (true, true) => "Today".into(),
+            (true, _) => weekday(b.to).into(),
+            _ => short_date(b.to),
+        },
+        tip,
+        long: b.long,
+        short: b.short,
+    }
+}
+
+fn hour_column(hour: usize, seconds: f64) -> Column {
+    Column {
+        label: format!("{hour}:00"),
+        tip: format!("{hour}:00 to {}:00\n{}", hour + 1, stats::span(seconds)),
+        long: seconds,
+        short: 0.0,
+    }
+}
+
+/// How many of `n` tiles stand beside each other, with no lonely one in the last line.
+fn tiles_beside(width: f32, n: usize) -> usize {
+    let per = (((width + TILE_GAP) / (168.0 + TILE_GAP)) as usize).clamp(1, n);
+    if n % per == 1 && per > 2 {
+        per - 1
+    } else {
+        per
+    }
+}
+
+/// What watching this counts as.
+fn kind_of(v: &Video, shorts_page: bool) -> &'static str {
+    if shorts_page || crate::api::is_short(v) {
+        stats::SHORT
+    } else if v.live {
+        stats::LIVE
+    } else if crate::downloads::real_id(&v.id).is_none() {
+        stats::FILE
+    } else {
+        stats::VIDEO
+    }
+}
+
+/// Whether a limit of so many minutes is used up; 0 is no limit. `more` seconds were allowed on
+/// top of it.
+fn used_up(limit: u32, more: f64, used: f64) -> bool {
+    limit > 0 && used >= limit as f64 * 60.0 + more
 }
 
 struct Column {
@@ -225,14 +314,8 @@ fn legend(ui: &mut Ui, pal: &Pal) {
 /// Numbers with what they are, as many beside each other as fit.
 fn tiles(ui: &mut Ui, items: &[(&str, String, String)], pal: &Pal) {
     let w = ui.available_width();
-    let gap = 12.0;
-    let per = (((w + gap) / (168.0 + gap)) as usize).clamp(1, items.len());
-    // No lonely tile in the last line.
-    let per = if items.len() % per == 1 && per > 2 {
-        per - 1
-    } else {
-        per
-    };
+    let gap = TILE_GAP;
+    let per = tiles_beside(w, items.len());
     let lines = items.len().div_ceil(per);
     let th = 100.0;
     let (r, _) = ui.allocate_exact_size(
@@ -265,6 +348,64 @@ fn tiles(ui: &mut Ui, items: &[(&str, String, String)], pal: &Pal) {
         line(32.0, value, bold(24.0), pal.text, 32.0);
         line(68.0, about, regular(12.0), pal.sub, 17.0);
     }
+}
+
+/// The numbers at the top, for the days `from` to `to`: `watched` seconds in all, and what to say
+/// about that.
+fn number_tiles(
+    ui: &mut Ui,
+    rows: &[stats::Row],
+    (from, to): (i64, i64),
+    (watched, about): (f64, String),
+    pal: &Pal,
+) {
+    let sum = |kind: &str| stats::sum(rows, &[kind], from, to);
+    let n = |kind: &str| (sum(kind).round() as usize).to_string();
+    let time = |kind: &str| stats::span(sum(kind));
+    let shorts = sum(stats::SHORT);
+    let share = if watched > 0.0 {
+        shorts / watched * 100.0
+    } else {
+        0.0
+    };
+    let streak = stats::streak(rows, to);
+    let going = if streak > 1 {
+        "with something watched"
+    } else {
+        "and counting"
+    };
+    let shorts = format!("{} ({share:.0}%)", stats::span(shorts));
+    let far = stats::distance(sum(stats::SCROLL));
+    tiles(
+        ui,
+        &[
+            ("Watched", stats::span(watched), about),
+            ("Videos", n(stats::VIDEOS), "started".into()),
+            ("Shorts", n(stats::SHORTS), shorts),
+            ("Scrolled", far, "through pages".into()),
+            (
+                "Sponsors skipped",
+                time(stats::SKIPPED),
+                "you didn't watch".into(),
+            ),
+            ("HomeTube open", time(stats::OPEN), "in front of you".into()),
+            ("Days in a row", streak.to_string(), going.into()),
+        ],
+        pal,
+    );
+}
+
+fn days_chart(ui: &mut Ui, rows: &[stats::Row], (from, to): (i64, i64), salt: &str, pal: &Pal) {
+    let days = to - from + 1;
+    let (each, title) = bar_days(days, ui.available_width());
+    let cols: Vec<Column> = stats::bars(rows, from, to, each)
+        .iter()
+        .map(|b| day_column(b, to, days <= 7))
+        .collect();
+    panel_card(ui, pal, title, "stats-days", |ui| {
+        legend(ui, pal);
+        columns(ui, &cols, pal, salt);
+    });
 }
 
 impl App {
@@ -306,15 +447,7 @@ impl App {
             u.rest();
             u.stretch += dt;
             u.played_at = Some(Since::now());
-            kind = if shorts_page || crate::api::is_short(v) {
-                stats::SHORT
-            } else if v.live {
-                stats::LIVE
-            } else if crate::downloads::real_id(&v.id).is_none() {
-                stats::FILE
-            } else {
-                stats::VIDEO
-            };
+            kind = kind_of(v, shorts_page);
             if on || limits {
                 let (id, name) = if named {
                     (&*v.author_id, &*v.author)
@@ -401,11 +534,9 @@ impl App {
         let st = &self.store.data.settings;
         let (all, shorts, every) = (st.limit_day, st.limit_shorts, st.break_every.max(1));
         let (break_on, pause) = (st.break_on, st.break_pause);
-        let over =
-            |limit: u32, more: f64, used: f64| limit > 0 && used >= limit as f64 * 60.0 + more;
-        let (dialog, summary) = if over(all, more[0], self.watched_today(false)) {
+        let (dialog, summary) = if used_up(all, more[0], self.watched_today(false)) {
             (Dialog::Limit(false), "That's your limit for today")
-        } else if short && over(shorts, more[1], self.watched_today(true)) {
+        } else if short && used_up(shorts, more[1], self.watched_today(true)) {
             (Dialog::Limit(true), "That's your limit for Shorts today")
         } else if break_on && self.usage.stretch >= every as f64 * 60.0 {
             let watched = self.usage.stretch;
@@ -483,15 +614,13 @@ impl App {
             let on = app.store.data.settings.stats;
             if !on {
                 panel_card(ui, &pal, "Counting is off", "stats-off", |ui| {
-                    if action_row(
+                    if button_row(
                         ui,
                         "Nothing new is counted",
                         "Turn it on to see where your time goes. It stays on this computer.",
-                        &[(None, "Turn on", Tone::Strong)],
+                        (None, "Turn on", Tone::Strong),
                         &pal,
-                    )[0]
-                    .clicked()
-                    {
+                    ) {
                         app.store.data.settings.stats = true;
                         app.store.touch();
                     }
@@ -508,70 +637,17 @@ impl App {
         let pal = self.pal;
         let range = self.usage.range;
         let to = stats::today();
-        let first = rows.first().map_or(to, |r| r.day);
-        let from = match range {
-            0 => to,
-            1 => to - 6,
-            2 => to - 29,
-            _ => first.min(to),
-        };
-        let sum = |kinds: &[&str]| stats::sum(rows, kinds, from, to);
-        let watched = sum(&stats::WATCHING);
-        let shorts = sum(&[stats::SHORT]);
-        let n = |kind: &str| sum(&[kind]).round() as usize;
-        // Days before counting began don't pull the average down.
-        let days = (to - from.max(first) + 1).max(1) as f64;
-        let share = if watched > 0.0 {
-            shorts / watched * 100.0
+        let began = rows.first().map_or(to, |r| r.day);
+        let from = first_day(range, began, to);
+        let watched = stats::sum(rows, &stats::WATCHING, from, to);
+        let about = if range == 0 {
+            "so far today".into()
         } else {
-            0.0
+            // Days before counting began don't pull the average down.
+            let days = (to - from.max(began) + 1).max(1) as f64;
+            format!("{} a day", stats::span(watched / days))
         };
-        let streak = stats::streak(rows, to);
-        tiles(
-            ui,
-            &[
-                (
-                    "Watched",
-                    stats::span(watched),
-                    if range == 0 {
-                        "so far today".into()
-                    } else {
-                        format!("{} a day", stats::span(watched / days))
-                    },
-                ),
-                ("Videos", n(stats::VIDEOS).to_string(), "started".into()),
-                (
-                    "Shorts",
-                    n(stats::SHORTS).to_string(),
-                    format!("{} ({share:.0}%)", stats::span(shorts)),
-                ),
-                (
-                    "Scrolled",
-                    stats::distance(sum(&[stats::SCROLL])),
-                    "through pages".into(),
-                ),
-                (
-                    "Sponsors skipped",
-                    stats::span(sum(&[stats::SKIPPED])),
-                    "you didn't watch".into(),
-                ),
-                (
-                    "HomeTube open",
-                    stats::span(sum(&[stats::OPEN])),
-                    "in front of you".into(),
-                ),
-                (
-                    "Days in a row",
-                    streak.to_string(),
-                    if streak > 1 {
-                        "with something watched".into()
-                    } else {
-                        "and counting".into()
-                    },
-                ),
-            ],
-            &pal,
-        );
+        number_tiles(ui, rows, (from, to), (watched, about), &pal);
         ui.add_space(16.0);
         if watched <= 0.0 {
             crate::app::note(
@@ -580,85 +656,41 @@ impl App {
                 &pal,
             );
         } else {
-            let hours: Vec<Column> = stats::hours(rows, from, to)
-                .iter()
-                .enumerate()
-                .map(|(h, s)| Column {
-                    label: format!("{h}:00"),
-                    tip: format!("{h}:00 to {}:00\n{}", h + 1, stats::span(*s)),
-                    long: *s,
-                    short: 0.0,
-                })
-                .collect();
             if range > 0 {
-                let fit = ((ui.available_width() - 100.0) / 11.0).clamp(7.0, 60.0) as i64;
-                let len = to - from + 1;
-                let each = [1, 7, 30, 90, 365]
-                    .into_iter()
-                    .find(|e| len / e <= fit)
-                    .unwrap_or(365);
-                let title = match each {
-                    1 => "Per day",
-                    7 => "Per week",
-                    30 => "Per month",
-                    _ => "Over time",
-                };
-                let cols: Vec<Column> = stats::bars(rows, from, to, each)
-                    .into_iter()
-                    .map(|b| {
-                        let when = match (b.from == b.to, b.to == to) {
-                            (true, true) => "Today".to_string(),
-                            (true, _) => format!("{}, {}", weekday(b.to), short_date(b.to)),
-                            _ => format!("{} to {}", short_date(b.from), short_date(b.to)),
-                        };
-                        let mut tip = format!("{when}\nVideos {}", stats::span(b.long));
-                        if b.short > 0.0 {
-                            tip += &format!("\nShorts {}", stats::span(b.short));
-                        }
-                        Column {
-                            label: match (len <= 7, b.to == to) {
-                                (true, true) => "Today".into(),
-                                (true, _) => weekday(b.to).into(),
-                                _ => short_date(b.to),
-                            },
-                            tip,
-                            long: b.long,
-                            short: b.short,
-                        }
-                    })
-                    .collect();
-                panel_card(ui, &pal, title, "stats-days", |ui| {
-                    legend(ui, &pal);
-                    columns(ui, &cols, &pal, &format!("days{range}"));
-                });
+                days_chart(ui, rows, (from, to), &format!("days{range}"), &pal);
                 ui.add_space(16.0);
             }
             panel_card(ui, &pal, "Time of day", "stats-hours", |ui| {
-                columns(ui, &hours, &pal, &format!("hours{range}"));
+                let hours = stats::hours(rows, from, to).into_iter().enumerate();
+                let cols: Vec<Column> = hours.map(|(h, s)| hour_column(h, s)).collect();
+                columns(ui, &cols, &pal, &format!("hours{range}"));
             });
             ui.add_space(16.0);
             self.top_channels(ui, &stats::channels(rows, from, to), range);
         }
         ui.add_space(16.0);
+        self.manage_card(ui);
+    }
+
+    fn manage_card(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
         panel_card(ui, &pal, "Manage", "stats-manage", |ui| {
-            let b = action_row(
+            if button_row(
                 ui,
                 "Limits and breaks",
                 "Decide how much is enough",
-                &[(Some(ICON_TIMER.outlined()), "Set up", Tone::Soft)],
+                (Some(ICON_TIMER.outlined()), "Set up", Tone::Soft),
                 &pal,
-            );
-            if b[0].clicked() {
+            ) {
                 self.acts.push(Act::OpenSettingsTab(5));
             }
-            let b = action_row(
+            if button_row(
                 ui,
                 "Delete stats",
                 "Everything counted so far. Your history and playlists stay.",
-                &[(Some(ICON_DELETE.outlined()), "Delete", Tone::Danger)],
+                (Some(ICON_DELETE.outlined()), "Delete", Tone::Danger),
                 &pal,
-            );
-            if b[0].clicked() {
+            ) {
                 self.ask.dialog = Some(Dialog::ClearStats);
             }
         });
@@ -783,5 +815,84 @@ mod tests {
         assert_eq!(weekday(0), "Thu");
         assert_eq!(weekday(4), "Mon");
         assert_eq!(short_date(0), "Jan 1");
+    }
+
+    #[test]
+    fn a_range_ends_today_and_counts_it() {
+        assert_eq!(first_day(0, 5, 100), 100);
+        assert_eq!(first_day(1, 5, 100), 94);
+        assert_eq!(first_day(2, 5, 100), 71);
+        assert_eq!(first_day(3, 5, 100), 5);
+        assert_eq!(first_day(3, 200, 100), 100, "a clock that was ahead");
+    }
+
+    #[test]
+    fn bars_always_fit_the_chart() {
+        assert_eq!(bar_days(7, 300.0), (1, "Per day"));
+        assert_eq!(bar_days(30, 900.0), (1, "Per day"));
+        assert_eq!(bar_days(30, 200.0), (7, "Per week"));
+        assert_eq!(bar_days(200, 200.0), (30, "Per month"));
+        assert_eq!(bar_days(400, 200.0), (90, "Over time"));
+        assert_eq!(bar_days(20_000, 200.0), (365, "Over time"));
+    }
+
+    #[test]
+    fn a_bar_says_which_days_it_is_for() {
+        let bar = |from, to, short| stats::Bar {
+            from,
+            to,
+            long: 60.0,
+            short,
+        };
+        // Day 4 of 1970 was a Monday, 5 January.
+        let c = day_column(&bar(4, 4, 0.0), 5, true);
+        assert_eq!((&*c.label, &*c.tip), ("Mon", "Mon, Jan 5\nVideos 1 min"));
+        let c = day_column(&bar(5, 5, 30.0), 5, true);
+        assert_eq!(
+            (&*c.label, &*c.tip),
+            ("Today", "Today\nVideos 1 min\nShorts 30 s")
+        );
+        let c = day_column(&bar(0, 5, 0.0), 5, false);
+        assert_eq!(
+            (&*c.label, &*c.tip),
+            ("Jan 6", "Jan 1 to Jan 6\nVideos 1 min")
+        );
+        assert!(hour_column(23, 0.0).tip.starts_with("23:00 to 24:00"));
+    }
+
+    #[test]
+    fn no_tile_stands_alone_in_the_last_line() {
+        assert_eq!(tiles_beside(2000.0, 7), 7);
+        assert_eq!(tiles_beside(1068.0, 7), 5, "6 would leave one over");
+        assert_eq!(tiles_beside(528.0, 7), 2, "3 would leave one over");
+        assert_eq!(tiles_beside(360.0, 7), 2, "with two it can't be helped");
+        assert_eq!(tiles_beside(0.0, 7), 1);
+    }
+
+    #[test]
+    fn time_counts_as_what_was_watched() {
+        let mut v = Video {
+            id: "aaaaaaaaaaa".into(),
+            length: 600,
+            ..Default::default()
+        };
+        assert_eq!(kind_of(&v, false), stats::VIDEO);
+        assert_eq!(kind_of(&v, true), stats::SHORT, "on the page for Shorts");
+        v.length = 30;
+        assert_eq!(kind_of(&v, false), stats::SHORT);
+        (v.length, v.live) = (0, true);
+        assert_eq!(kind_of(&v, false), stats::LIVE);
+        (v.length, v.live) = (600, false);
+        v.id = "file:/tmp/film.mp4".into();
+        assert_eq!(kind_of(&v, false), stats::FILE);
+    }
+
+    #[test]
+    fn a_limit_is_used_up_to_the_minute() {
+        assert!(!used_up(0, 0.0, 1e9), "no limit");
+        assert!(!used_up(30, 0.0, 1799.0));
+        assert!(used_up(30, 0.0, 1800.0));
+        assert!(!used_up(30, MORE, 1800.0));
+        assert!(used_up(30, MORE, 2700.0));
     }
 }

@@ -149,12 +149,11 @@ pub fn bars(rows: &[Row], from: i64, to: i64, each: i64) -> Vec<Bar> {
     }
     out.reverse();
     for r in rows.iter().filter(|r| (from..=to).contains(&r.day)) {
-        let short = r.kind == SHORT;
-        if !short && !WATCHING.contains(&r.kind.as_str()) {
+        if !WATCHING.contains(&r.kind.as_str()) {
             continue;
         }
         if let Some(b) = out.iter_mut().find(|b| r.day <= b.to) {
-            if short {
+            if r.kind == SHORT {
                 b.short += r.amount;
             } else {
                 b.long += r.amount;
@@ -280,6 +279,23 @@ mod tests {
         assert!(b.windows(2).all(|w| w[0].to + 1 == w[1].from));
         assert_eq!(b.last().unwrap().long, 7.0);
         assert_eq!(bars(&rows, 3, 3, 1).len(), 1);
+    }
+
+    #[test]
+    fn bars_and_hours_leave_out_what_isnt_watching() {
+        let rows = [
+            row(1, VIDEO, "a", 10.0),
+            row(1, SHORT, "a", 5.0),
+            row(1, OPEN, "", 99.0),
+            row(1, HOUR, "23", 15.0),
+            row(1, HOUR, "24", 7.0),
+            row(1, HOUR, "noon", 7.0),
+            row(2, HOUR, "23", 1.0),
+        ];
+        let b = bars(&rows, 1, 1, 1);
+        assert_eq!((b[0].long, b[0].short), (10.0, 5.0));
+        let h = hours(&rows, 1, 1);
+        assert_eq!((h[23], h.iter().sum::<f64>()), (15.0, 15.0));
     }
 
     #[test]
