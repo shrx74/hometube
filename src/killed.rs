@@ -98,7 +98,7 @@ fn change(s: &mut Store, n: usize) {
     s.saw(&v, n as f64);
     s.data.settings.quality = n as i64;
     s.touch();
-    if n % 4 == 0 {
+    if n.is_multiple_of(4) {
         // Everything deleted and written again, as when a backup is restored.
         let all = s.data.clone();
         s.replace_all(all).unwrap();
