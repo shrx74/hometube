@@ -183,21 +183,21 @@ impl DiskCache {
             crate::util::now_ms(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        if crate::util::write_private_file(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &dest);
-            if self.read_only.load(Ordering::SeqCst) {
-                // Set while this was being written.
-                std::fs::remove_file(&dest).may_fail(STAYS);
-                return;
-            }
-            let added = self
-                .written_since_evict
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed)
-                + bytes.len() as u64;
-            if added >= EVICT_AFTER_BYTES {
-                self.written_since_evict.store(0, Ordering::Relaxed);
-                self.evict_if_needed();
-            }
+        let kept = crate::util::write_private_file(&tmp, bytes);
+        if kept.and_then(|_| std::fs::rename(&tmp, &dest)).is_err() {
+            std::fs::remove_file(&tmp).may_fail("it may not have been made at all");
+            return;
+        }
+        if self.read_only.load(Ordering::SeqCst) {
+            // Set while this was being written.
+            std::fs::remove_file(&dest).may_fail(STAYS);
+            return;
+        }
+        let new = bytes.len() as u64;
+        let added = self.written_since_evict.fetch_add(new, Ordering::Relaxed) + new;
+        if added >= EVICT_AFTER_BYTES {
+            self.written_since_evict.store(0, Ordering::Relaxed);
+            self.evict_if_needed();
         }
     }
 
@@ -560,6 +560,19 @@ mod tests {
         let mut real = gif.to_vec();
         real[8] = 10;
         assert!(decode(&real, 100).is_some());
+    }
+
+    #[test]
+    fn what_could_not_be_kept_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("hometube-img-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone(), false, 1000);
+        // Something is in the way, so the picture can't get its name.
+        std::fs::create_dir_all(cache.path_for("a")).unwrap();
+        cache.put("a", b"picture");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
