@@ -391,7 +391,9 @@ impl Db {
             if !matches!(op, DbOp::Read(_) | DbOp::Flush(_) | DbOp::Shutdown) {
                 self.saving.asked.fetch_add(1, Ordering::AcqRel);
             }
-            let _ = tx.send(op);
+            tx.send(op).may_fail(
+                "then the thread has crashed, and `asked` says that something isn't saved",
+            );
         }
     }
 
