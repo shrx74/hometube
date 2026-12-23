@@ -656,6 +656,8 @@ mod tests {
             for first in ["CONNECT outside.invalid:443", "GET http://outside.invalid/"] {
                 let got = ask(&p, first, Some(&p.key), "");
                 assert!(got.contains(" 403 ") || got.contains(" 502 "), "{got}");
+                // Nor was it tried without the proxy, which begins with looking up the name.
+                assert!(!got.contains("lookup"), "{got}");
                 assert!(p.refusal().is_some() && p.refusal().is_none());
             }
         }
