@@ -2,6 +2,7 @@
 //! them.
 
 use super::*;
+use crate::util::MayFail;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -62,23 +63,46 @@ impl Store {
         self.save_accounts_registry();
 
         if !self.read_only {
-            let dir = account_dir(&self.root_dir, &id);
-            let mut init = Data::default();
-            // Inherit server, proxy, theme, and DPI zoom so the new profile works immediately.
-            init.settings.server = self.data.settings.server.clone();
-            init.settings.fallback_servers = self.data.settings.fallback_servers.clone();
-            init.settings.proxy = self.data.settings.proxy.clone();
-            init.settings.dark = self.data.settings.dark;
-            init.settings.theme = self.data.settings.theme.clone();
-            init.settings.accent = self.data.settings.accent;
-            init.settings.zoom = self.data.settings.zoom;
-            init.settings.name = clean;
-            init.settings.tint = tint;
-            let (db, _) = Db::open(&dir, false, self.key.as_ref());
-            db.send(DbOp::ReplaceAll(Box::new(init)));
-            db.flush();
+            if let Err(why) = self.begin_library(&id, &clean, tint) {
+                // Opened later it would be an empty one, which knows no proxy either.
+                self.accounts.retain(|a| a.id != id);
+                self.save_accounts_registry();
+                self.to_say
+                    .push(format!("The profile \"{clean}\" couldn't be made: {why}."));
+            }
         }
         id
+    }
+
+    /// Makes the library of a new profile. If that doesn't work, nothing of it stays.
+    fn begin_library(&self, id: &str, name: &str, tint: usize) -> Result<(), String> {
+        let dir = account_dir(&self.root_dir, id);
+        let mut init = Data::default();
+        // Inherit server, proxy, theme, and DPI zoom so the new profile works immediately.
+        init.settings.server = self.data.settings.server.clone();
+        init.settings.fallback_servers = self.data.settings.fallback_servers.clone();
+        init.settings.proxy = self.data.settings.proxy.clone();
+        init.settings.dark = self.data.settings.dark;
+        init.settings.theme = self.data.settings.theme.clone();
+        init.settings.accent = self.data.settings.accent;
+        init.settings.zoom = self.data.settings.zoom;
+        init.settings.name = name.into();
+        init.settings.tint = tint;
+        let (db, _) = Db::open(&dir, false, self.key.as_ref());
+        db.send(DbOp::ReplaceAll(Box::new(init)));
+        let saved = db.flush();
+        let why = match db.closed() {
+            Some(Trouble::Blocked(e)) => Some(e.clone()),
+            Some(_) => Some("there is something else in its folder".into()),
+            None if saved => db.lost(),
+            None => Some(db.trouble().unwrap_or("it can't be saved".into())),
+        };
+        drop(db);
+        let Some(why) = why else {
+            return Ok(());
+        };
+        std::fs::remove_dir_all(&dir).may_fail("no list leads to what is left of it");
+        Err(why)
     }
 
     /// Updates a profile's display name, color tint, and bio.

@@ -1119,3 +1119,20 @@ fn a_deleted_profile_whose_files_stay_is_not_passed_over_in_silence() {
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_profile_that_cannot_be_written_never_loses_the_proxy() {
+    let dir = tmp_dir("new-without-room");
+    let mut s = Store::open(&dir, false, None);
+    s.data.settings.proxy = "socks5://127.0.0.1:9050".into();
+    let in_the_way = dir.join("profiles");
+    std::fs::write(&in_the_way, "x").unwrap();
+    let id = s.create_account("Other", 1, "");
+    std::fs::remove_file(&in_the_way).unwrap();
+    s.switch_account(&id);
+    assert_eq!(s.data.settings.proxy, "socks5://127.0.0.1:9050");
+    assert_eq!(s.accounts.len(), 1, "half a profile isn't one");
+    assert!(!s.to_say.is_empty(), "and it is said");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
