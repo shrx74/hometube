@@ -1378,10 +1378,12 @@ pub fn keys_row(
         );
         if b.clicked() {
             out = Some(KeyPress::Change(combo.clone()));
-        } else if b.secondary_clicked() {
+        } else if b.secondary_clicked()
+            || (b.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Delete)))
+        {
             out = Some(KeyPress::Remove(combo.clone()));
         }
-        b.on_hover_text("Click to change, right-click to remove");
+        b.on_hover_text("Click to change, right-click or Delete to remove");
         x += w + 10.0;
     }
     if is_waiting(None) {

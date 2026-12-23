@@ -186,9 +186,9 @@ fn column(ui: &mut Ui, name: &str, at: egui::Pos2, width: f32) -> Ui {
 
 /// Grey shapes where the related videos will be.
 fn related_loading(ui: &mut Ui, pal: &Pal, width: f32) {
-    let c = pal.skeleton;
     for _ in 0..8 {
         let (r, _) = ui.allocate_exact_size(vec2(width, 102.0), Sense::hover());
+        let c = waiting_tint(ui, pal, r.min);
         let p = ui.painter();
         p.rect_filled(Rect::from_min_size(r.min, vec2(168.0, 94.0)), round(8.0), c);
         for (y, part) in [(0.0, 0.9), (28.0, 0.6)] {

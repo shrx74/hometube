@@ -584,6 +584,23 @@ mod tests {
     }
 
     #[test]
+    fn a_shortcut_is_taken_away_with_the_keyboard() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Settings);
+        r.press("Shortcuts");
+        for _ in 0..200 {
+            if r.focused().is_some_and(|t| t.name == "Play / pause: K") {
+                break;
+            }
+            r.key(Key::Tab, Modifiers::NONE);
+        }
+        r.key(Key::Delete, Modifiers::NONE);
+        let play = crate::keys::ALL.iter().find(|d| d.label == "Play / pause");
+        let left = crate::keys::of(&r.app.store.data.settings.keys, play.unwrap());
+        assert_eq!(left, ["Space"]);
+    }
+
+    #[test]
     fn a_playlist_can_be_put_in_order_with_the_keyboard() {
         let mut r = Robot::with(Mood::Fine, |app| {
             library(app);

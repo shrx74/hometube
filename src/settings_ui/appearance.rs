@@ -96,7 +96,7 @@ impl App {
             let own = theme::THEMES
                 .iter()
                 .find(|t| t.id == cur_id)
-                .map_or(pal.red, |t| t.pal.red);
+                .map_or(pal.link, |t| t.pal.link);
             let on = s.accent.min(accents.len() - 1);
             if let Some(i) = swatch_row(ui, "accent-pick", "Accent color", &accents, own, on, &pal)
             {

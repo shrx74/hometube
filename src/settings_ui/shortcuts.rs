@@ -78,7 +78,7 @@ impl App {
                 if g == 0 {
                     note(
                         ui,
-                        "Click a key to change it. Right-click takes it away.",
+                        "Click a key to change it. Right-click or Delete takes it away.",
                         &pal,
                     );
                     ui.add_space(6.0);
