@@ -219,6 +219,18 @@ fn sub_pattern(langs: &str) -> String {
         .join(",")
 }
 
+/// How yt-dlp is told to reach the internet, wherever it is started. It leaves parts of videos,
+/// livestreams and some that come in pieces to ffmpeg, which goes around every proxy but a plain
+/// HTTP one. So it gets the app's own, which leads to the real one. That also keeps the real
+/// one's password out of the list of programs, which others on the computer can read. A proxy
+/// that can't be used is an error: yt-dlp must not start then.
+fn way_out(proxy: &str) -> Result<Vec<String>, String> {
+    Ok(match crate::net::for_ffmpeg(proxy)? {
+        Some(p) => vec!["--proxy".into(), p],
+        None => Vec::new(),
+    })
+}
+
 /// The yt-dlp options for a download. `ffmpeg` says whether joining and converting is possible.
 /// Files go to the folder yt-dlp is started in. Naming that folder here wouldn't do: yt-dlp cleans
 /// the names of folders it is told, so "My: videos" would become another one.
@@ -353,9 +365,8 @@ fn arguments(o: &DlOptions, r: &Rules, ffmpeg: bool) -> Result<Vec<String>, Stri
     if r.limit > 0 {
         add(&["--limit-rate", &format!("{}K", r.limit)]);
     }
-    let proxy = crate::net::normalize_proxy_url(&r.proxy);
-    if !proxy.is_empty() {
-        add(&["--proxy", &proxy]);
+    for x in way_out(&r.proxy)? {
+        add(&[&x]);
     }
     if !r.browser.is_empty() {
         add(&["--cookies-from-browser", &r.browser]);
@@ -1046,13 +1057,11 @@ impl Downloads {
             return Err("That doesn't look like a valid video ID.".into());
         }
         let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
-        let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
+        let way = way_out(&rules.proxy)?;
+        let tool = self.tools.ready(&rules.proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
+        c.args(way);
         c.args(["-J", "--no-playlist", "--no-warnings"]);
-        if !proxy.is_empty() {
-            c.args(["--proxy", &proxy]);
-        }
         if !rules.browser.is_empty() {
             c.args(["--cookies-from-browser", &rules.browser]);
         }
@@ -1072,9 +1081,10 @@ impl Downloads {
             return Err("That doesn't look like a valid video ID.".into());
         }
         let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
-        let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
+        let way = way_out(&rules.proxy)?;
+        let tool = self.tools.ready(&rules.proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
+        c.args(way);
         c.args([
             "-J",
             "--no-playlist",
@@ -1084,9 +1094,6 @@ impl Downloads {
             "--extractor-retries",
             "1",
         ]);
-        if !proxy.is_empty() {
-            c.args(["--proxy", &proxy]);
-        }
         let out = c
             .args(["--", &watch_url(id)])
             .output()
@@ -1120,6 +1127,8 @@ impl Downloads {
         {
             return Err("That subtitle language isn't valid.".into());
         }
+        let rules = self.q.lock().unwrap().rules.clone();
+        let way = way_out(&rules.proxy)?;
         let temp_dir = cache_dir.join(format!(
             "tmp-{id}-{}-{}",
             std::process::id(),
@@ -1127,9 +1136,7 @@ impl Downloads {
         ));
         fs::create_dir_all(&temp_dir)
             .map_err(|e| format!("Couldn't prepare a subtitle cache folder: {e}"))?;
-        let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
-        let tool = match self.tools.ready(&proxy, rules.auto_update_tools) {
+        let tool = match self.tools.ready(&rules.proxy, rules.auto_update_tools) {
             Ok(t) => t,
             Err(e) => {
                 let _ = fs::remove_dir_all(&temp_dir);
@@ -1137,30 +1144,28 @@ impl Downloads {
             }
         };
         let mut c = tool.command();
-        c.args([
-            "--no-playlist",
-            "--no-warnings",
-            "--skip-download",
-            "--retries",
-            "0",
-            "--extractor-retries",
-            "0",
-            "--fragment-retries",
-            "0",
-            "--write-subs",
-            "--write-auto-subs",
-            "--sub-langs",
-            lang,
-            "--sub-format",
-            "srt/vtt/best",
-            "-o",
-            "%(id)s.%(ext)s",
-        ])
-        // Not as a part of "-o", as yt-dlp would change some folder names.
-        .current_dir(&temp_dir);
-        if !proxy.is_empty() {
-            c.args(["--proxy", &proxy]);
-        }
+        c.args(way)
+            .args([
+                "--no-playlist",
+                "--no-warnings",
+                "--skip-download",
+                "--retries",
+                "0",
+                "--extractor-retries",
+                "0",
+                "--fragment-retries",
+                "0",
+                "--write-subs",
+                "--write-auto-subs",
+                "--sub-langs",
+                lang,
+                "--sub-format",
+                "srt/vtt/best",
+                "-o",
+                "%(id)s.%(ext)s",
+            ])
+            // Not as a part of "-o", as yt-dlp would change some folder names.
+            .current_dir(&temp_dir);
         let out = match c.args(["--", &watch_url(id)]).output() {
             Ok(o) => o,
             Err(e) => {
@@ -1604,13 +1609,14 @@ impl Downloads {
         }
         let id = job.id;
         let rules = self.q.lock().unwrap().rules.clone();
+        // Before anything is fetched or started: this also refuses a proxy that can't be used.
+        let args = arguments(&job.opts, &rules, has_ffmpeg())?;
         if self.tools.version().is_none() {
             self.change(id, |j| {
                 j.stage = "Getting the downloader (first time only)…".into()
             });
         }
-        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
-        let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
+        let tool = self.tools.ready(&rules.proxy, rules.auto_update_tools)?;
         let work = work_dir(job);
         fs::create_dir_all(&work).map_err(|e| {
             friendly(&format!(
@@ -1638,8 +1644,7 @@ impl Downloads {
             "--progress-template",
             &format!("postprocess:{MARK}F%(progress.postprocessor)s"),
         ]);
-        c.args(arguments(&job.opts, &rules, has_ffmpeg())?);
-        c.current_dir(&work);
+        c.args(args).current_dir(&work);
         c.args(["--", &watch_url(&job.video.id)]);
         c.stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
@@ -3254,17 +3259,6 @@ mod tests {
     }
 
     #[test]
-    fn arguments_upgrades_socks5_proxy_to_socks5h() {
-        let r = Rules {
-            proxy: "socks5://127.0.0.1:9050".into(),
-            ..Default::default()
-        };
-        let a = arguments(&DlOptions::default(), &r, true).unwrap();
-        let idx = a.iter().position(|x| x == "--proxy").unwrap();
-        assert_eq!(a[idx + 1], "socks5h://127.0.0.1:9050");
-    }
-
-    #[test]
     fn clips_are_checked() {
         let clip = |a: &str, b: &str| {
             DlOptions {
@@ -3901,14 +3895,16 @@ mod tests {
         let _ = fs::remove_dir_all(&data);
     }
 
-    /// Downloads with a stand-in for yt-dlp, a script that knows `says` and `$dir`, the folder it
-    /// was told to work in. Like the real one, it cleans the names of folders it is given.
+    /// The queue with a stand-in for yt-dlp, a script that knows `says` and `$dir`, the folder it
+    /// was told to work in. Like the real one, it cleans the names of folders it is given. What
+    /// it was asked is noted beside it.
     #[cfg(unix)]
-    fn download_with(base: &Path, root: &Path, opts: DlOptions, script: &str) -> Downloads {
+    fn with_stand_in(base: &Path, proxy: &str, script: &str) -> Downloads {
         let tools = base.join("tools");
         fs::create_dir_all(&tools).unwrap();
         let text = format!(
             r#"#!/bin/sh
+echo "$@" >> "$0.asked"
 dir=.
 while [ $# -gt 0 ]; do
   [ "$1" = --paths ] && dir=$(printf %s "$2" | sed -E 's/[:?"]/#/g; s/[. ](\/|$)/#\1/g; s#\$HOME#/home#')
@@ -3929,18 +3925,113 @@ says() {{ printf '\001M{{"title":"Talk","filepath":"%s"}}\n' "$1"; }}
         assert!(done.unwrap().success());
         let rules = Rules {
             auto_update_tools: false,
+            proxy: proxy.into(),
             ..Default::default()
         };
         let mut d = Downloads::new(&Context::default(), &base.join("data"), rules, false, true);
         d.tools.dir = tools;
-        let v = job(root, 1, "Talk").video;
-        d.add(v, opts, root.into(), "").unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    fn wait(d: &Downloads) {
         let since = Instant::now();
         while !d.q.lock().unwrap().live.is_empty() {
             assert!(since.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[cfg(unix)]
+    fn download_with(base: &Path, root: &Path, opts: DlOptions, script: &str) -> Downloads {
+        let d = with_stand_in(base, "", script);
+        let v = job(root, 1, "Talk").video;
+        d.add(v, opts, root.into(), "").unwrap();
+        wait(&d);
         d
+    }
+
+    #[test]
+    fn a_part_of_a_video_never_goes_around_the_proxy() {
+        let ask = |proxy: &str, from: &str| {
+            let r = Rules {
+                proxy: proxy.into(),
+                ..Default::default()
+            };
+            let o = DlOptions {
+                from: from.into(),
+                ..Default::default()
+            };
+            arguments(&o, &r, true)
+        };
+        for proxy in ["socks5://me:secret@127.0.0.1:9", "socks4://127.0.0.1:9"] {
+            // Whole videos too: some come in pieces that yt-dlp leaves to ffmpeg.
+            for from in ["0:10", ""] {
+                let a = ask(proxy, from).unwrap();
+                let at = a
+                    .iter()
+                    .position(|x| x == "--proxy")
+                    .expect("no proxy at all");
+                assert!(a[at + 1].starts_with("http://"), "{}", a[at + 1]);
+                assert!(!a.join(" ").contains("socks"));
+            }
+        }
+        assert!(!ask("", "0:10").unwrap().contains(&"--proxy".to_string()));
+        for proxy in ["sock5://127.0.0.1:9", "://", "a b", "https://127.0.0.1:9"] {
+            assert!(ask(proxy, "0:10").is_err(), "{proxy}");
+        }
+    }
+
+    /// Everything that starts yt-dlp, one after the other, and what came of it.
+    #[cfg(unix)]
+    fn ask_everything(base: &Path, proxy: &str) -> (Vec<String>, String) {
+        let d = with_stand_in(base, proxy, "exit 1");
+        let id = "jNQXAC9IVRw";
+        let mut errors = vec![
+            d.probe(id).unwrap_err(),
+            d.fetch_ytdlp_details(id).unwrap_err(),
+            d.fetch_subtitle_ytdlp(id, "en", &base.join("subs"))
+                .unwrap_err(),
+        ];
+        let root = base.join("downloads");
+        let v = job(&root, 1, "Talk").video;
+        d.add(v, DlOptions::default(), root, "").unwrap();
+        wait(&d);
+        errors.push(d.jobs()[0].error.clone());
+        let asked = fs::read_to_string(base.join("tools/yt-dlp.asked")).unwrap_or_default();
+        (errors, asked)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn yt_dlp_does_not_start_with_a_proxy_nobody_can_read() {
+        let base = empty("bad-proxy");
+        let (errors, asked) = ask_everything(&base, "sock5://127.0.0.1:9");
+        assert_eq!(asked, "", "it was started");
+        for e in errors {
+            assert!(e.contains("Invalid proxy address"), "{e}");
+        }
+        assert!(fs::read_dir(base.join("subs")).map_or(true, |mut d| d.next().is_none()));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_password_of_the_proxy_is_not_in_the_list_of_programs() {
+        for proxy in [
+            "http://me:secret@127.0.0.1:9",
+            "socks5://me:secret@127.0.0.1:9",
+        ] {
+            let base = empty("password");
+            let (_, asked) = ask_everything(&base, proxy);
+            assert_eq!(asked.lines().count(), 4);
+            assert!(
+                asked.lines().all(|l| l.contains("--proxy http://")),
+                "{asked}"
+            );
+            assert!(!asked.contains("secret"), "{asked}");
+            let _ = fs::remove_dir_all(&base);
+        }
     }
 
     #[cfg(unix)]
