@@ -7,7 +7,7 @@ use eframe::egui::{
     Painter, Pos2, Stroke,
 };
 use egui_material_icons::MaterialIcon;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Pal {
@@ -27,6 +27,8 @@ pub struct Pal {
     pub line: Color32,
     pub link: Color32,
     pub red: Color32,
+    /// Words about something that went wrong or will be gone: a red that can be read.
+    pub warn: Color32,
     pub field: Color32,
     pub field_line: Color32,
     pub field_button: Color32,
@@ -67,6 +69,7 @@ const fn make_pal(dark: bool, colors: [u32; 11]) -> Pal {
         line: rgb(line),
         link: rgb(link),
         red: rgb(red),
+        warn: rgb(if dark { 0xff7875 } else { 0xc41e20 }),
         field: rgb(field),
         field_line: rgb(line),
         field_button: rgb(fill),
@@ -293,15 +296,42 @@ impl Pal {
     }
 
     pub fn for_theme(theme_id: &str, accent_idx: usize) -> Self {
-        let mut pal = THEMES
-            .iter()
-            .find(|t| t.id == theme_id)
-            .unwrap_or(&THEMES[0])
-            .pal;
-        if let Some((_, Some(col))) = ACCENTS.get(accent_idx) {
-            pal.link = *col;
+        // Worked out once, as this is asked for with every picture.
+        static ALL: LazyLock<[[Pal; ACCENTS.len()]; THEMES.len()]> =
+            LazyLock::new(|| THEMES.map(|t| ACCENTS.map(|a| t.pal.with_accent(a.1).readable())));
+        let theme = THEMES.iter().position(|t| t.id == theme_id);
+        let all = &ALL[theme.unwrap_or(0)];
+        *all.get(accent_idx).unwrap_or(&all[0])
+    }
+
+    fn with_accent(self, accent: Option<Color32>) -> Self {
+        Self {
+            link: accent.unwrap_or(self.link),
+            ..self
         }
-        pal
+    }
+
+    /// The same colours, but those of small words and thin lines as much nearer to the text's as
+    /// it takes to see them well on everything they are drawn on.
+    fn readable(self) -> Self {
+        let pages = [self.bg, self.card, self.menu, self.field];
+        let on = |c: Color32, want: f32, backs: &dyn Fn(Color32) -> Vec<Color32>| {
+            let steps = (0..=25).map(|i| mix(c, self.text, i as f32 * 0.04));
+            let seen = |c: &Color32| backs(*c).iter().all(|b| contrast(*c, *b) >= want);
+            steps.into_iter().find(seen).unwrap_or(self.text)
+        };
+        // Also drawn on a hint of itself.
+        let tinted = |c: Color32, much: f32| {
+            let tints = pages.map(|p| mix(p, c, much));
+            [pages, tints].concat()
+        };
+        Self {
+            sub: on(self.sub, 4.5, &|_| [&pages[..], &[self.fill]].concat()),
+            link: on(self.link, 4.5, &|c| tinted(c, 0.16)),
+            warn: on(self.warn, 4.5, &|c| tinted(c, 0.16)),
+            field_line: on(self.field_line, 3.0, &|_| pages.to_vec()),
+            ..self
+        }
     }
 }
 
@@ -485,6 +515,17 @@ pub fn icon(p: &Painter, center: Pos2, icon: MaterialIcon, size: f32, color: Col
     );
 }
 
+/// How well one colour stands out on another: 1 not at all, 21 the most. Words need 4.5, and
+/// shapes 3.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let bright = |c: Color32| {
+        let [r, g, b, _] = egui::Rgba::from(c).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (a, b) = (bright(a), bright(b));
+    a.max(b) / a.min(b)
+}
+
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
 }
@@ -526,6 +567,33 @@ mod tests {
         }
         let custom = Pal::for_theme("catppuccin-mocha", 4);
         assert_eq!(custom.link, ACCENTS[4].1.unwrap());
+    }
+
+    #[test]
+    fn everything_can_be_read_in_every_theme_with_every_accent() {
+        for t in THEMES {
+            for (accent, _) in ACCENTS.iter().enumerate() {
+                let p = Pal::for_theme(t.id, accent);
+                let pages = [p.bg, p.card, p.menu, p.field];
+                let check = |what: &str, ink: Color32, back: Color32, want: f32| {
+                    let got = contrast(ink, back);
+                    assert!(got >= want, "{} {accent}: {what} has {got:.2}", t.id);
+                };
+                check("a strong button", p.on_strong, p.strong, 4.5);
+                check("a button", p.text, p.fill_hover, 4.5);
+                check("a quiet button", p.sub, p.fill, 4.5);
+                check("the knob of a switch", p.sub, p.fill_hover, 3.0);
+                for back in pages {
+                    check("text", p.text, back, 4.5);
+                    check("grey text", p.sub, back, 4.5);
+                    check("a link", p.link, back, 4.5);
+                    check("the time of a note", p.link, mix(back, p.link, 0.16), 4.5);
+                    check("a warning", p.warn, back, 4.5);
+                    check("Delete", p.warn, mix(back, p.warn, 0.16), 4.5);
+                    check("the edge of a field", p.field_line, back, 3.0);
+                }
+            }
+        }
     }
 
     #[test]

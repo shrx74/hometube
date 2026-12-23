@@ -579,7 +579,7 @@ fn status(ui: &mut Ui, mark: Mark, words: &str, pal: &Pal) {
     match mark {
         Mark::Busy => spinner(ui, c, 8.0, pal.text),
         Mark::Good => icon(ui.painter(), c, ICON_CHECK_CIRCLE, 20.0, GOOD),
-        Mark::Bad => icon(ui.painter(), c, ICON_ERROR.outlined(), 20.0, pal.red),
+        Mark::Bad => icon(ui.painter(), c, ICON_ERROR.outlined(), 20.0, pal.warn),
         _ => x = r.left(),
     }
     text(
@@ -609,7 +609,7 @@ fn step_row(ui: &mut Ui, mark: Mark, n: usize, label: &str, pal: &Pal) {
             icon(ui.painter(), c, ICON_CHECK, 16.0, Color32::WHITE);
         }
         Mark::Busy => spinner(ui, c, 10.0, pal.text),
-        Mark::Bad => icon(ui.painter(), c, ICON_ERROR.outlined(), 24.0, pal.red),
+        Mark::Bad => icon(ui.painter(), c, ICON_ERROR.outlined(), 24.0, pal.warn),
         _ => {
             let now = mark == Mark::Todo;
             let (back, ink) = if now {

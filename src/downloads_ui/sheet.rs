@@ -135,7 +135,7 @@ impl App {
                         ui.painter(),
                         r.min + vec2(0.0, 4.0),
                         &s.problem,
-                        spec(regular(14.0), pal.red, width, 1, 20.0),
+                        spec(regular(14.0), pal.warn, width, 1, 20.0),
                     );
                 }
                 ui.add_space(10.0);

@@ -203,9 +203,10 @@ fn mark(ctx: &Context, layer: egui::LayerId, around: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::contrast;
     use crate::theme::{self, Pal, THEMES};
     use crate::widgets::{hit, pill, Tone};
-    use eframe::egui::{pos2, vec2, Color32, PointerButton, RawInput, Sense, Shape};
+    use eframe::egui::{pos2, vec2, PointerButton, RawInput, Sense, Shape};
 
     const VIEW: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 400.0));
 
@@ -244,16 +245,6 @@ mod tests {
         theme::install_fonts(&ctx);
         theme::apply(&ctx, pal);
         ctx
-    }
-
-    /// How well one colour stands out on another: 1 not at all, 21 the most. 4.5 is easy to see.
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let bright = |c: Color32| {
-            let [r, g, b, _] = egui::Rgba::from(c).to_array();
-            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-        };
-        let (a, b) = (bright(a), bright(b));
-        a.max(b) / a.min(b)
     }
 
     #[test]

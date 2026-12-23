@@ -224,7 +224,7 @@ impl LiveChat {
                         let av = Rect::from_min_size(r.min + vec2(12.0, 6.0), Vec2::splat(24.0));
                         face(ui, cx, av, &m.avatar, &m.author);
                         let name_color = if m.owner {
-                            Color32::from_rgb(0xfb, 0xc0, 0x2d)
+                            owner_color(&pal)
                         } else if m.moderator {
                             pal.link
                         } else {
@@ -350,6 +350,15 @@ pub fn parse_chat(v: &Value, base: &str) -> ChatBatch {
     }
 }
 
+/// The name of whose channel it is, in a yellow that can be read.
+fn owner_color(pal: &Pal) -> Color32 {
+    if pal.dark {
+        Color32::from_rgb(0xfb, 0xc0, 0x2d)
+    } else {
+        Color32::from_rgb(0x84, 0x56, 0x00)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +472,16 @@ mod tests {
         assert_eq!(b.messages[0].text, "Hi");
         assert!(!b.messages[0].id.is_empty());
         assert_eq!(b.next, None);
+    }
+
+    #[test]
+    fn the_name_of_the_owner_can_be_read_in_every_theme() {
+        for t in crate::theme::THEMES {
+            let pal = Pal::for_theme(t.id, 0);
+            for back in [pal.bg, pal.card, pal.fill] {
+                let seen = crate::theme::contrast(owner_color(&pal), back);
+                assert!(seen >= 4.5, "{}: {seen}", t.id);
+            }
+        }
     }
 }

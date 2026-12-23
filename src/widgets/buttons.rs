@@ -71,14 +71,7 @@ pub fn pill_shaped(
         Tone::Soft => (mix(pal.fill, pal.fill_hover, t), pal.text),
         Tone::Strong => (mix(pal.strong, pal.on_strong, t * 0.15), pal.on_strong),
         Tone::Plain => (pal.fill_hover.gamma_multiply(t), pal.text),
-        Tone::Danger => {
-            let red = if pal.dark {
-                Color32::from_rgb(255, 120, 117)
-            } else {
-                Color32::from_rgb(196, 30, 32)
-            };
-            (red.gamma_multiply(0.13 + 0.10 * t), red)
-        }
+        Tone::Danger => (pal.warn.gamma_multiply(0.11 + 0.05 * t), pal.warn),
     };
     // Gives a little under the finger.
     let press = motion::hover(ui, r.id.with("press"), r.is_pointer_button_down_on());
@@ -182,8 +175,14 @@ pub fn subscribe_button(ui: &Ui, cx: &mut Cx, pos: Pos2, sub: Sub) -> f32 {
 pub fn paint_switch(ui: &Ui, rect: Rect, on: bool, id: Id, over: f32, pal: &Pal) {
     let t = motion::hover(ui, id.with("on"), on);
     let track = mix(mix(pal.fill_hover, pal.text, over * 0.08), pal.strong, t);
-    ui.painter()
-        .rect_filled(rect, round(rect.height() / 2.0), track);
+    // Switched off, its edge shows it; the grey alone is close to that of the page.
+    ui.painter().rect(
+        rect,
+        round(rect.height() / 2.0),
+        track,
+        Stroke::new(1.0, mix(pal.field_line, pal.strong, t)),
+        egui::StrokeKind::Inside,
+    );
     let rad = rect.height() / 2.0 - 3.0;
     let x = egui::lerp((rect.left() + rad + 3.0)..=(rect.right() - rad - 3.0), t);
     // The knob swells a little while pointed at.

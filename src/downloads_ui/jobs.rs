@@ -156,7 +156,7 @@ impl Card {
             title,
             spec(medium(15.0), pal.text, w, 1, 20.0),
         );
-        let ink = if failed { pal.red } else { pal.sub };
+        let ink = if failed { pal.warn } else { pal.sub };
         text(
             ui.painter(),
             pos2(x, self.all.top() + 38.0),
