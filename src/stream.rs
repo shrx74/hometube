@@ -1072,7 +1072,9 @@ mod tests {
 
     #[test]
     fn a_new_proxy_also_counts_for_what_is_playing() {
-        let data = sample();
+        let data: Vec<_> = (0..PIECE as usize * 6)
+            .map(|i| (i * 7 + i / 251) as u8)
+            .collect();
         let ((old, before), (new, after)) = (proxy(data.clone()), proxy(data.clone()));
         let by = |proxy: &str, youtube| Rule {
             proxy: proxy.into(),
@@ -1092,13 +1094,12 @@ mod tests {
             assert!(read(&mut out) > 0);
         }
         order.follow(&by(&new, true));
-        // What was being sent at that very moment may still get there.
-        std::thread::sleep(Duration::from_millis(300));
-        let asked = before.lock().unwrap().len();
         while read(&mut out) > 0 {}
         assert!(out == data);
-        assert_eq!(before.lock().unwrap().len(), asked);
-        assert!(!after.lock().unwrap().is_empty());
+        // Until the change the first three pieces were asked for, one of them perhaps twice. The
+        // other three can only be asked for after it.
+        assert!(before.lock().unwrap().len() <= 4);
+        assert!(after.lock().unwrap().len() >= 3);
         unsafe { f.close.unwrap()(f.cookie) };
     }
 
