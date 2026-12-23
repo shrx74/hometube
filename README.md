@@ -108,6 +108,8 @@ The Windows version is new and has had little testing on real computers. Please
 - **Proxy** (Settings › Advanced): covers HomeTube itself, **not the Invidious server on your own
   computer**. That one runs in Docker and asks YouTube for everything from your own address, also
   when a proxy is set.
+- **Privacy**: [PRIVACY.md](PRIVACY.md) lists who is contacted, when, what they learn, and how to turn
+  it off.
 - **Sharing** gives an Invidious or a YouTube link, also starting where you are. Invidious links go
   through `redirect.invidious.io`, where friends pick a public server, since yours is only at home.
 

@@ -117,6 +117,12 @@ impl DiskCache {
     fn new(dir: PathBuf, read_only: bool, cap_bytes: u64) -> Arc<Self> {
         if !read_only {
             let _ = std::fs::create_dir_all(&dir);
+            #[cfg(unix)]
+            {
+                // What was looked at is nobody else's business.
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
         }
         let cache = Arc::new(Self {
             dir,
@@ -167,7 +173,7 @@ impl DiskCache {
             crate::util::now_ms(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        if std::fs::write(&tmp, bytes).is_ok() {
+        if crate::util::write_private_file(&tmp, bytes).is_ok() {
             let _ = std::fs::rename(&tmp, &dest);
             if self.read_only.load(Ordering::SeqCst) {
                 // Set while this was being written.
@@ -307,10 +313,14 @@ impl Images {
                         Some(img)
                     })
                 } else {
+                    let face = key.contains("|@");
                     key.split('|').find_map(|url| {
                         // "@ID" stands for that channel's picture.
                         let url = match url.strip_prefix('@') {
                             Some(id) => api.channel_face(id).ok()?,
+                            // An imported file can name any address. Asking there would tell
+                            // someone else about the subscriptions; the server has them too.
+                            None if face => api.at_home(url)?,
                             None => url.into(),
                         };
                         let bytes = api.bytes(&url).ok()?;
@@ -478,17 +488,36 @@ impl Drop for Images {
     }
 }
 
+const MOST_PIXELS: u32 = 16_384;
+/// The least that every graphics chip in use can take.
+const MOST_HIGH: u64 = 4096;
+const MOST_TIMES_AS_HIGH: u32 = 5;
+
 fn decode(bytes: &[u8], max: u32) -> Option<ColorImage> {
     // A broken picture must not take its worker thread down with it.
-    let mut img = std::panic::catch_unwind(|| image::load_from_memory(bytes))
-        .ok()?
-        .ok()?;
-    if img.width() < 8 {
+    let mut img = std::panic::catch_unwind(|| {
+        let mut r = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        // A small file can hold a picture that fills all memory.
+        let mut most = image::Limits::default();
+        most.max_image_width = Some(MOST_PIXELS);
+        most.max_image_height = Some(MOST_PIXELS);
+        most.max_alloc = Some(256 << 20);
+        r.limits(most);
+        r.decode().ok()
+    })
+    .ok()??;
+    // No picture here is that narrow, and graphics chips refuse what is too long.
+    if img.width() < 8 || img.height() / img.width() >= MOST_TIMES_AS_HIGH {
         return None;
     }
-    if img.width() > max {
-        let h = (img.height() as u64 * max as u64 / img.width() as u64).max(1) as u32;
-        img = img.resize_exact(max, h, image::imageops::FilterType::Triangle);
+    let (w, h) = (img.width() as u64, img.height() as u64);
+    // The widest that fits, also when it is the height that would be too much.
+    let to = w.min(max as u64).min(MOST_HIGH * w / h).max(1);
+    if to < w {
+        let h = (h * to / w).max(1) as u32;
+        img = img.resize_exact(to as u32, h, image::imageops::FilterType::Triangle);
     }
     let rgba = img.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
@@ -510,6 +539,40 @@ mod tests {
         assert!(decode(b"not a picture", 100).is_none());
         // Starts like a PNG and then breaks off.
         assert!(decode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 100).is_none());
+    }
+
+    #[test]
+    fn pictures_no_graphics_chip_could_take_are_refused() {
+        let png = |w, h| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_luma8(w, h)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        assert!(decode(&png(200, 40_000), 640).is_none());
+        assert!(decode(&png(20_000, 200), 640).is_none());
+        for (w, h) in [(1280, 720), (720, 1280), (3000, 9000), (88, 88)] {
+            let p = decode(&png(w, h), 4000).unwrap();
+            let [pw, ph] = p.resolution();
+            assert!(pw <= 4000 && ph <= 4096, "{pw} {ph}");
+            assert!(
+                (pw * h as usize).abs_diff(ph * w as usize) <= h as usize,
+                "{pw} {ph}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_pictures_are_for_this_person_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hometube-imgmode-{}", std::process::id()));
+        let cache = DiskCache::new(dir.clone(), false, u64::MAX);
+        cache.put("a", &[1; 10]);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&cache.path_for("a"))), (0o700, 0o600));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -507,7 +507,8 @@ pub fn cues(srt: &str) -> Vec<(f64, String)> {
         let s: f64 = parts.next()?.parse().ok()?;
         let m: f64 = parts.next().unwrap_or("0").parse().ok()?;
         let h: f64 = parts.next().unwrap_or("0").parse().ok()?;
-        Some(h * 3600.0 + m * 60.0 + s)
+        // A broken file can say "NaN" or "inf", which nothing can jump to.
+        Some(h * 3600.0 + m * 60.0 + s).filter(|t| t.is_finite() && *t >= 0.0)
     }
     fn plain(line: &str) -> String {
         let mut out = String::new();
