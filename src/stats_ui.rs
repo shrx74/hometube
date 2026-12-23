@@ -6,7 +6,7 @@ use crate::motion;
 use crate::rows::*;
 use crate::stats::{self, Tally};
 use crate::theme::*;
-use crate::util::count;
+
 use crate::widgets::*;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
 use egui_material_icons::icons::*;
@@ -444,111 +444,6 @@ impl App {
             stats::span(self.watched_today(shorts)),
             if shorts { "Shorts" } else { "videos" }
         )
-    }
-
-    /// Settings › Focus: limits, breaks, and whether to count at all.
-    pub fn limits_cards(&mut self, ui: &mut Ui, s: &mut crate::store::Settings) {
-        let pal = self.pal;
-        panel_card(ui, &pal, "Time limits & breaks", "tab-limits", |ui| {
-            const DAY: [u32; 11] = [0, 15, 30, 45, 60, 90, 120, 180, 240, 300, 360];
-            const SHORTS: [u32; 9] = [0, 5, 10, 15, 20, 30, 45, 60, 90];
-            const BREAK: [u32; 9] = [5, 10, 15, 20, 30, 45, 60, 90, 120];
-            let pick = |ui: &mut Ui,
-                        id: &str,
-                        label: &str,
-                        about: &str,
-                        steps: &[u32],
-                        value: &mut u32| {
-                let at = steps.iter().rposition(|m| m <= value).unwrap_or(0);
-                let mut x = at as f32;
-                let shown = match *value {
-                    0 => "Off".to_string(),
-                    m => stats::span(m as f64 * 60.0),
-                };
-                let last = (steps.len() - 1) as f32;
-                if slider_row(ui, id, label, about, &mut x, 0.0, last, 1.0, &shown, &pal) {
-                    *value = steps[(x.round() as usize).min(steps.len() - 1)];
-                }
-            };
-            pick(
-                ui,
-                "limit-day",
-                "Watching per day",
-                "The video pauses and you're asked",
-                &DAY,
-                &mut s.limit_day,
-            );
-            if !s.no_shorts {
-                pick(
-                    ui,
-                    "limit-shorts",
-                    "Shorts per day",
-                    "",
-                    &SHORTS,
-                    &mut s.limit_shorts,
-                );
-            }
-            toggle_row(
-                ui,
-                "Break reminder",
-                "After watching for a while without a rest",
-                &mut s.break_on,
-                &pal,
-            );
-            if s.break_on {
-                pick(
-                    ui,
-                    "break-every",
-                    "Remind me every",
-                    "",
-                    &BREAK,
-                    &mut s.break_every,
-                );
-                toggle_row(
-                    ui,
-                    "Pause the video for a break",
-                    "",
-                    &mut s.break_pause,
-                    &pal,
-                );
-            }
-        });
-        ui.add_space(16.0);
-        panel_card(ui, &pal, "Stats", "tab-stats", |ui| {
-            toggle_row(
-                ui,
-                "Count what I watch",
-                "Time, channels, Shorts and scrolling. Kept only on this computer.",
-                &mut s.stats,
-                &pal,
-            );
-            let b = action_row(
-                ui,
-                "Your stats",
-                &if self.store.data.stats.is_empty() {
-                    "Nothing counted yet".to_string()
-                } else {
-                    let days = self
-                        .store
-                        .data
-                        .stats
-                        .chunk_by(|a, b| a.day == b.day)
-                        .count();
-                    format!("{} counted", count(days, "day"))
-                },
-                &[
-                    (Some(ICON_BAR_CHART), "Open", Tone::Soft),
-                    (Some(ICON_DELETE.outlined()), "Delete", Tone::Danger),
-                ],
-                &pal,
-            );
-            if b[0].clicked() {
-                self.acts.push(Act::Go(Route::Stats));
-            }
-            if b[1].clicked() {
-                self.ask.dialog = Some(Dialog::ClearStats);
-            }
-        });
     }
 
     /// Two numbers for the You page.
