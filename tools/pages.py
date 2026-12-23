@@ -5,9 +5,9 @@
     python3 tools/pages.py compare BEFORE AFTER
 
 For a change that must not alter how anything looks, take one set with the program from before the
-change and one with the new one, on the same day: pages say things like "2 days ago", so old
-pictures go out of date. `compare` ends with an error when a page differs, and leaves a picture
-with before, after and the difference in AFTER/differences.
+change and one with the new one, right after each other: pages say things like "2 days ago" and some
+go by the time of day, so old pictures go out of date. `compare` ends with an error when a page
+differs, and leaves a picture with before, after and the difference in AFTER/differences.
 """
 
 import argparse
