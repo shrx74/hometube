@@ -10,6 +10,9 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+/// How many messages stay in the panel.
+const KEPT: usize = 300;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatMessage {
     pub id: String,
@@ -68,35 +71,7 @@ impl LiveChat {
         if let Some(res) = self.busy.as_ref().and_then(|f| f.take()) {
             self.busy = None;
             self.last_poll = Some(Instant::now());
-            match res {
-                Ok(batch) => {
-                    self.supported = batch.supported;
-                    self.error = None;
-                    if batch.supported {
-                        self.confirmed = true;
-                        self.failures = 0;
-                        if let Some(tok) = batch.next {
-                            self.next = Some(tok);
-                        }
-                        for m in batch.messages {
-                            if self.seen.insert(m.id.clone()) {
-                                self.messages.push(m);
-                            }
-                        }
-                        if self.messages.len() > 300 {
-                            let drop_n = self.messages.len() - 300;
-                            self.messages.drain(..drop_n);
-                        }
-                    }
-                }
-                Err(e) => {
-                    self.failures = self.failures.saturating_add(1);
-                    if !self.confirmed && self.failures >= 2 {
-                        self.supported = false;
-                    }
-                    self.error = Some(e);
-                }
-            }
+            self.take(res);
         }
         if self.collapsed || !self.supported || self.busy.is_some() {
             return;
@@ -115,6 +90,38 @@ impl LiveChat {
             let left = Duration::from_secs(5).saturating_sub(t.elapsed());
             ctx.request_repaint_after(left);
         }
+    }
+
+    fn take(&mut self, answer: Result<ChatBatch, String>) {
+        let batch = match answer {
+            Ok(batch) => batch,
+            Err(e) => {
+                self.failures = self.failures.saturating_add(1);
+                // One that worked before may come back.
+                if !self.confirmed && self.failures >= 2 {
+                    self.supported = false;
+                }
+                self.error = Some(e);
+                return;
+            }
+        };
+        self.supported = batch.supported;
+        self.error = None;
+        if !batch.supported {
+            return;
+        }
+        self.confirmed = true;
+        self.failures = 0;
+        if batch.next.is_some() {
+            self.next = batch.next;
+        }
+        for m in batch.messages {
+            if self.seen.insert(m.id.clone()) {
+                self.messages.push(m);
+            }
+        }
+        let too_many = self.messages.len().saturating_sub(KEPT);
+        self.messages.drain(..too_many);
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, height: f32) {
@@ -374,5 +381,87 @@ mod tests {
         assert!(is_unsupported_error("Route not found"));
         assert!(is_unsupported_error("EOF while parsing: empty"));
         assert!(is_unsupported_error("expected value at line 1 column 1"));
+    }
+
+    fn batch(ids: std::ops::Range<usize>, next: Option<&str>) -> Result<ChatBatch, String> {
+        let messages = ids.map(|i| ChatMessage {
+            id: i.to_string(),
+            author: "A".into(),
+            avatar: String::new(),
+            text: "Hi".into(),
+            owner: false,
+            moderator: false,
+        });
+        Ok(ChatBatch {
+            messages: messages.collect(),
+            next: next.map(str::to_string),
+            supported: true,
+        })
+    }
+
+    #[test]
+    fn a_message_that_comes_twice_shows_once() {
+        let mut chat = LiveChat::new("a");
+        chat.take(batch(0..5, Some("2")));
+        chat.take(batch(3..8, None));
+        let ids: Vec<&str> = chat.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["0", "1", "2", "3", "4", "5", "6", "7"]);
+        // An answer without a place to go on from leaves the last one.
+        assert_eq!(chat.next.as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn a_long_chat_keeps_its_newest_messages() {
+        let mut chat = LiveChat::new("a");
+        chat.take(batch(0..290, None));
+        assert_eq!(chat.messages.len(), 290);
+        chat.take(batch(290..320, None));
+        assert_eq!(chat.messages.len(), KEPT);
+        assert_eq!(chat.messages[0].id, "20");
+        assert_eq!(chat.messages[KEPT - 1].id, "319");
+        // One that was dropped is still known.
+        chat.take(batch(0..1, None));
+        assert_eq!(chat.messages[0].id, "20");
+    }
+
+    #[test]
+    fn a_chat_that_never_worked_is_given_up_after_two_failures() {
+        let mut chat = LiveChat::new("a");
+        chat.take(Err("timed out".into()));
+        assert!(chat.supported);
+        chat.take(Err("timed out".into()));
+        assert!(!chat.supported);
+    }
+
+    #[test]
+    fn a_chat_that_worked_survives_failures() {
+        let mut chat = LiveChat::new("a");
+        chat.take(batch(0..1, None));
+        for _ in 0..300 {
+            chat.take(Err("timed out".into()));
+        }
+        assert!(chat.is_visible());
+        assert!(chat.error.is_some());
+        chat.take(batch(1..2, None));
+        assert!(chat.error.is_none());
+        assert_eq!(chat.messages.len(), 2);
+    }
+
+    #[test]
+    fn a_server_without_a_chat_hides_the_panel() {
+        let mut chat = LiveChat::new("a");
+        chat.take(Ok(ChatBatch::default()));
+        assert!(!chat.is_visible() && !chat.supported);
+    }
+
+    #[test]
+    fn messages_without_text_are_left_out_and_others_get_a_name() {
+        let v = serde_json::json!([{"author": "A", "content": "  "}, {"content": " Hi "}, 7]);
+        let b = parse_chat(&v, "http://127.0.0.1:3000");
+        assert_eq!(b.messages.len(), 1);
+        assert_eq!(b.messages[0].author, "Viewer");
+        assert_eq!(b.messages[0].text, "Hi");
+        assert!(!b.messages[0].id.is_empty());
+        assert_eq!(b.next, None);
     }
 }
