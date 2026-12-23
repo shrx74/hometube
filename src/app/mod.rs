@@ -33,7 +33,7 @@ use crate::watch::Mode;
 use crate::widgets::*;
 pub use dialogs::{note, text_field};
 use eframe::egui::{self, pos2, vec2, Id, Rect, Ui, UiBuilder};
-use settings::tint_color;
+pub use settings::tint_color;
 pub use side_menu::GUIDE;
 pub use state::*;
 use std::path::PathBuf;
@@ -542,7 +542,7 @@ impl App {
                 .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR)),
             ..Default::default()
         };
-        let root = first_download_root(&opts, &st);
+        let root = chosen_download_root(&opts, &st);
         let img = Images::new(ctx, &api, cache_dir, root, read_only || locked);
         let mut preview = HoverPreview::new(read_only);
         preview.set_rule(&Rule::of(&st));
@@ -643,7 +643,7 @@ fn first_look(opts: &Options, st: &Settings) -> (String, usize) {
 }
 
 /// Where downloads go: for this run only, else where the person wants them, else the usual place.
-fn first_download_root(opts: &Options, st: &Settings) -> PathBuf {
+pub fn chosen_download_root(opts: &Options, st: &Settings) -> PathBuf {
     match (&opts.download_dir, st.download_dir.trim()) {
         (Some(d), _) => d.clone(),
         (None, "") => downloads::default_folder(),
@@ -672,11 +672,17 @@ mod tests {
         let mut st = Settings::default();
         let mut opts = Options::default();
         st.download_dir = "  ".into();
-        assert_eq!(first_download_root(&opts, &st), downloads::default_folder());
+        assert_eq!(
+            chosen_download_root(&opts, &st),
+            downloads::default_folder()
+        );
         st.download_dir = " /films ".into();
-        assert_eq!(first_download_root(&opts, &st), PathBuf::from("/films"));
+        assert_eq!(chosen_download_root(&opts, &st), PathBuf::from("/films"));
         opts.download_dir = Some("/tmp/check".into());
-        assert_eq!(first_download_root(&opts, &st), PathBuf::from("/tmp/check"));
+        assert_eq!(
+            chosen_download_root(&opts, &st),
+            PathBuf::from("/tmp/check")
+        );
     }
 
     #[test]

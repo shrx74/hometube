@@ -335,6 +335,22 @@ pub fn local(t: i64) -> i64 {
     t
 }
 
+/// Bytes as text: two letters or digits for each.
+pub fn hex(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Mixes the order (Fisher-Yates with a small generator, which `seed` starts).
+pub fn shuffle<T>(list: &mut [T], seed: u64) {
+    let mut s = seed | 1;
+    for i in (1..list.len()).rev() {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        list.swap(i, (s % (i as u64 + 1)) as usize);
+    }
+}
+
 /// "1 video", "2 videos".
 pub fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
@@ -441,5 +457,20 @@ mod tests {
         );
         assert_eq!(parse_link("funny cats"), None);
         assert_eq!(parse_link("https://example.org/watch?v=aqz-KE-bpKQ"), None);
+    }
+
+    #[test]
+    fn shuffling_keeps_every_video_once() {
+        for seed in [0, 1, 7, u64::MAX] {
+            let mut l: Vec<u32> = (0..50).collect();
+            shuffle(&mut l, seed);
+            assert_ne!(l, (0..50).collect::<Vec<_>>(), "{seed}");
+            l.sort_unstable();
+            assert_eq!(l, (0..50).collect::<Vec<_>>(), "{seed}");
+        }
+        shuffle::<u32>(&mut [], 3);
+        let mut one = [1];
+        shuffle(&mut one, 3);
+        assert_eq!(one, [1]);
     }
 }

@@ -4,7 +4,7 @@
 //! (Argon2id, slow and memory-hungry on purpose, so guessing is expensive). The password is never
 //! stored, and there is no way around it: without it the files can't be read.
 
-use crate::util::MayFail;
+use crate::util::{hex, MayFail};
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
@@ -54,10 +54,6 @@ pub struct Look {
     pub theme: String,
     pub accent: usize,
     pub zoom: f32,
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -262,7 +258,7 @@ fn wrap(password: &str, key: &[u8; 32], look: &Look) -> Result<Lock, String> {
     let salt: [u8; 16] = Generate::generate();
     let mut l = Lock {
         version: 1,
-        salt: hex(&salt),
+        salt: hex(salt),
         memory: if cfg!(test) { 64 } else { 128 * 1024 },
         rounds: if cfg!(test) { 1 } else { 3 },
         lanes: 1,
@@ -272,7 +268,7 @@ fn wrap(password: &str, key: &[u8; 32], look: &Look) -> Result<Lock, String> {
         zoom: look.zoom,
     };
     let outer = from_password(password, &l).ok_or("There isn't enough free memory to do this.")?;
-    l.key = hex(&seal(&outer, FOR_KEY, key));
+    l.key = hex(seal(&outer, FOR_KEY, key));
     Ok(l)
 }
 

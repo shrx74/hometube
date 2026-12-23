@@ -247,7 +247,7 @@ impl App {
 }
 
 /// The colour of a profile or a group. The number comes from the library and can be any.
-pub(super) fn tint_color(tint: usize) -> Color32 {
+pub fn tint_color(tint: usize) -> Color32 {
     let [r, g, b] = crate::profile::TINTS[tint % crate::profile::TINTS.len()];
     Color32::from_rgb(r, g, b)
 }

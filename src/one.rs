@@ -174,7 +174,7 @@ impl Window {
     ) -> Option<Self> {
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
         let secret: [u8; 24] = Generate::generate();
-        let secret: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+        let secret = crate::util::hex(secret);
         let text = format!("{} {secret}", l.local_addr().ok()?.port());
         let file = dir.join(FILE);
         let turn = match claim {

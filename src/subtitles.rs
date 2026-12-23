@@ -62,11 +62,8 @@ pub fn cache_file(cache: &Path, id: &str, lang: &str) -> Option<PathBuf> {
     }
     let norm_lang = clean_lang(lang);
     let key = format!("{id}:{norm_lang}");
-    let hex: String = Sha256::digest(key.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Some(cache.join(format!("{hex}.srt")))
+    let name = crate::util::hex(Sha256::digest(key.as_bytes()));
+    Some(cache.join(format!("{name}.srt")))
 }
 
 /// Removes cached `.srt` files from `cache`, and the `.tmp` files and `tmp-` folders that stay

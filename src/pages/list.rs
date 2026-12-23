@@ -88,17 +88,6 @@ impl RowNotes {
     }
 }
 
-/// Mixes the order (Fisher-Yates with a small generator, which `seed` starts).
-fn shuffle<T>(list: &mut [T], seed: u64) {
-    let mut s = seed | 1;
-    for i in (1..list.len()).rev() {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        list.swap(i, (s % (i as u64 + 1)) as usize);
-    }
-}
-
 fn facts_of(p: &Playlist) -> String {
     let views = if p.views > 0 {
         format!("{} views", short(p.views))
@@ -674,21 +663,6 @@ mod tests {
         assert_eq!(sorted(3), "acb");
         assert_eq!(sorted(4), "bca", "capital letters make no difference");
         assert_eq!(sorted(99), "abc", "an order that doesn't exist");
-    }
-
-    #[test]
-    fn shuffling_keeps_every_video_once() {
-        for seed in [0, 1, 7, u64::MAX] {
-            let mut l: Vec<u32> = (0..50).collect();
-            shuffle(&mut l, seed);
-            assert_ne!(l, (0..50).collect::<Vec<_>>(), "{seed}");
-            l.sort_unstable();
-            assert_eq!(l, (0..50).collect::<Vec<_>>(), "{seed}");
-        }
-        shuffle::<u32>(&mut [], 3);
-        let mut one = [1];
-        shuffle(&mut one, 3);
-        assert_eq!(one, [1]);
     }
 
     #[test]

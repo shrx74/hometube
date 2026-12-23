@@ -135,10 +135,10 @@ impl App {
     fn paint_picture(&mut self, ui: &Ui, rect: Rect, corners: CornerRadius, s: &Status, now: f64) {
         let Some(w) = &self.playing.watch else { return };
         if self.store.data.settings.audio_only {
-            if let Some(t) = self
-                .img
-                .get(&thumb_url(&self.api.base(), &w.video.id), thumb_size(ui))
-            {
+            if let Some(t) = self.img.get(
+                &thumb_url(&self.api.base(), &w.video.id),
+                sharpness(ui, 720, 1280),
+            ) {
                 picture(ui, rect, &t, corners);
             }
             ui.painter()
@@ -149,10 +149,10 @@ impl App {
         } else if let Some(t) = &self.playing.screen.tex {
             picture(ui, rect, t, corners);
         } else if w.problem.is_none() {
-            if let Some(t) = self
-                .img
-                .get(&thumb_url(&self.api.base(), &w.video.id), thumb_size(ui))
-            {
+            if let Some(t) = self.img.get(
+                &thumb_url(&self.api.base(), &w.video.id),
+                sharpness(ui, 720, 1280),
+            ) {
                 picture(ui, rect, &t, corners);
                 ui.painter()
                     .rect_filled(rect, corners, Color32::from_black_alpha(90));
@@ -421,15 +421,6 @@ fn paint_fast_note(ui: &Ui, rect: Rect) {
     );
     let at = mid + vec2(12.0, 0.0);
     icon(ui.painter(), at, ICON_FAST_FORWARD, 17.0, WHITE);
-}
-
-/// How wide a thumbnail has to be to look sharp on this screen.
-fn thumb_size(ui: &Ui) -> u32 {
-    if ui.ctx().pixels_per_point() > 1.25 {
-        1280
-    } else {
-        720
-    }
 }
 
 /// Room under the subtitles. Like YouTube, they move up while the controls are showing, so the two

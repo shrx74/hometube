@@ -36,11 +36,7 @@ pub struct Record {
 }
 
 pub(super) fn record_name(file: &str) -> String {
-    let sum: String = Sha256::digest(file.as_bytes())
-        .iter()
-        .take(10)
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sum = crate::util::hex(&Sha256::digest(file.as_bytes())[..10]);
     format!("{sum}.json")
 }
 

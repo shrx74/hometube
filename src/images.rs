@@ -148,13 +148,8 @@ impl DiskCache {
     }
 
     fn path_for(&self, key: &str) -> PathBuf {
-        let hash = Sha256::digest(key.as_bytes());
-        let mut hex = String::with_capacity(68);
-        for b in hash {
-            hex.push_str(&format!("{b:02x}"));
-        }
-        hex.push_str(".img");
-        self.dir.join(hex)
+        let name = crate::util::hex(Sha256::digest(key.as_bytes()));
+        self.dir.join(format!("{name}.img"))
     }
 
     fn get(&self, key: &str) -> Option<Vec<u8>> {

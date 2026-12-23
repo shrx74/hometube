@@ -101,15 +101,13 @@ impl App {
                 (_, Some(_)) => "Check for an update",
                 _ => "Get it now",
             };
-            if action_row(
+            if button_row(
                 ui,
                 "yt-dlp",
                 &about,
-                &[(Some(ICON_REFRESH), label, Tone::Soft)],
+                (Some(ICON_REFRESH), label, Tone::Soft),
                 &pal,
-            )[0]
-            .clicked()
-                && self.saving.update.is_none()
+            ) && self.saving.update.is_none()
                 && self.downloads.allowed
             {
                 let d = self.downloads.clone();

@@ -58,7 +58,7 @@ pub(super) fn thumb_save_button(
 }
 
 /// How sharp a picture has to be: on a screen with small pixels it takes more of them.
-fn sharpness(ui: &Ui, usual: u32, fine: u32) -> u32 {
+pub fn sharpness(ui: &Ui, usual: u32, fine: u32) -> u32 {
     if ui.ctx().pixels_per_point() > 1.25 {
         fine
     } else {
@@ -309,10 +309,6 @@ pub fn verified(ui: &Ui, pos: Pos2, color: Color32) {
     icon(ui.painter(), pos, ICON_CHECK_CIRCLE, 14.0, color);
 }
 
-fn count_label(videos: i64) -> String {
-    format!("{videos} video{}", if videos == 1 { "" } else { "s" })
-}
-
 /// A playlist's picture: two sheets peeking out behind it and how many videos it has.
 pub fn playlist_thumb(ui: &Ui, cx: &mut Cx, rect: Rect, pic: &str, count: i64) {
     let sheet = |at: Rect, color| {
@@ -327,6 +323,10 @@ pub fn playlist_thumb(ui: &Ui, cx: &mut Cx, rect: Rect, pic: &str, count: i64) {
         picture(ui, rect, &t, round(12.0));
     }
     badge(ui, rect, &count_label(count), false);
+}
+
+fn count_label(videos: i64) -> String {
+    format!("{videos} video{}", if videos == 1 { "" } else { "s" })
 }
 
 #[cfg(test)]

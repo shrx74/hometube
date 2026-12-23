@@ -7,6 +7,7 @@ use crate::app::App;
 use crate::motion;
 use crate::subtitles::{clean_lang, SubFetchResult};
 use crate::theme::*;
+use crate::util::count;
 use crate::widgets::*;
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Ui, UiBuilder};
 use egui_material_icons::icons::*;
@@ -475,7 +476,7 @@ fn sleep_name(sleep: Option<Sleep>, now: f64) -> String {
 
 fn minutes_label(m: u32) -> String {
     if m >= 60 && m.is_multiple_of(60) {
-        format!("{} hour{}", m / 60, if m == 60 { "" } else { "s" })
+        count(m as usize / 60, "hour")
     } else if m > 60 {
         format!("{}h {:02} min", m / 60, m % 60)
     } else {

@@ -66,15 +66,7 @@ impl Watch {
     /// Mixes what comes after the video that is playing.
     fn shuffle_rest(&mut self, seed: u64) {
         let start = (self.queue_at + 1).min(self.queue.len());
-        // Zero would stay zero for ever.
-        let mut s = seed | 1;
-        for i in (start + 1..self.queue.len()).rev() {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            let j = start + (s as usize % (i - start + 1));
-            self.queue.swap(i, j);
-        }
+        shuffle(&mut self.queue[start..], seed);
     }
 
     /// Lets two videos in the queue trade places; what is playing stays what is playing.

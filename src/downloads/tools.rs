@@ -146,11 +146,7 @@ impl Tools {
             .ok_or("The downloader came without a checksum, so it wasn't used.")?;
         let from = file["browser_download_url"].as_str().unwrap_or("");
         let bytes = fetch_bytes(from, proxy)?;
-        let got: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if got != sum {
+        if crate::util::hex(Sha256::digest(&bytes)) != sum {
             return Err("The downloader arrived damaged. Try again.".into());
         }
         fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;

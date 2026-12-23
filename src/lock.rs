@@ -688,15 +688,13 @@ impl App {
         panel_card(ui, &pal, "Password", "tab-password", |ui| {
             let mut ask = None;
             if !self.store.has_password() {
-                if action_row(
+                if button_row(
                     ui,
                     "Ask for a password",
                     "Before HomeTube opens. Your library is then kept encrypted.",
-                    &[(Some(ICON_LOCK.outlined()), "Set password", Tone::Strong)],
+                    (Some(ICON_LOCK.outlined()), "Set password", Tone::Strong),
                     &pal,
-                )[0]
-                .clicked()
-                {
+                ) {
                     ask = Some(PassDo::Set);
                 }
             } else {
@@ -735,15 +733,13 @@ impl App {
                 ) {
                     s.lock_after = AFTER[i];
                 }
-                if action_row(
+                if button_row(
                     ui,
                     "Lock now",
                     "Closes everything until the password is entered",
-                    &[(Some(ICON_LOCK.outlined()), "Lock", Tone::Soft)],
+                    (Some(ICON_LOCK.outlined()), "Lock", Tone::Soft),
                     &pal,
-                )[0]
-                .clicked()
-                {
+                ) {
                     self.lock.now = true;
                 }
             }

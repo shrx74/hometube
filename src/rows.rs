@@ -1011,6 +1011,11 @@ pub fn theme_tiles(
 /// A button at the end of an `action_row`.
 pub type Doing<'a> = (Option<MaterialIcon>, &'a str, Tone);
 
+/// A row with one button. True when it was pressed.
+pub fn button_row(ui: &mut Ui, label: &str, about: &str, button: Doing, pal: &Pal) -> bool {
+    action_row(ui, label, about, &[button], pal)[0].clicked()
+}
+
 /// Says what can be done, with the buttons for it at the end. Returns one response per button.
 pub fn action_row(
     ui: &mut Ui,

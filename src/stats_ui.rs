@@ -5,7 +5,6 @@ use crate::app::{cx, App, Dialog};
 use crate::lock::Since;
 use crate::motion;
 use crate::rows::*;
-use crate::settings_ui::button_row;
 use crate::stats::{self, Tally};
 use crate::theme::*;
 

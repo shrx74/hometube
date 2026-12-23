@@ -39,15 +39,7 @@ fn queued_words(title: &str, s: BatchSummary) -> String {
 
 impl App {
     pub fn download_root(&self) -> PathBuf {
-        if let Some(d) = &self.opts.download_dir {
-            return d.clone();
-        }
-        let own = self.store.data.settings.download_dir.trim();
-        if own.is_empty() {
-            downloads::default_folder()
-        } else {
-            own.into()
-        }
+        crate::app::chosen_download_root(&self.opts, &self.store.data.settings)
     }
 
     /// Opens the download window, or starts at once if the person prefers that.

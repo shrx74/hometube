@@ -118,11 +118,6 @@ fn word_row(
     }
 }
 
-/// A row with one button. True when it was pressed.
-pub fn button_row(ui: &mut Ui, label: &str, about: &str, button: Doing, pal: &Pal) -> bool {
-    action_row(ui, label, about, &[button], pal)[0].clicked()
-}
-
 /// An amount chosen from steps that aren't evenly far apart.
 struct Amount<'a> {
     id: &'a str,

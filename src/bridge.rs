@@ -75,7 +75,7 @@ impl Pass {
     pub fn new(rule: &Rule) -> Result<Self, String> {
         let b = bridge()?;
         let key: [u8; 24] = Generate::generate();
-        let key: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        let key = crate::util::hex(key);
         let desk = Arc::new(Desk {
             rule: Mutex::new(rule.clone()),
             turn: AtomicU64::new(0),

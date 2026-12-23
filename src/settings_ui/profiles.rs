@@ -9,7 +9,7 @@ use crate::store::{AccountMeta, Profile};
 use crate::theme::*;
 use crate::util::count;
 use crate::widgets::*;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, pos2, vec2, Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use egui_material_icons::icons::*;
 
 /// The buttons under a profile.
@@ -246,8 +246,7 @@ impl App {
         {
             self.store.recolor_profile(&p.id, next_tint(p.color_idx));
         }
-        let [red, green, blue] = TINTS[p.color_idx % TINTS.len()];
-        let color = Color32::from_rgb(red, green, blue);
+        let color = crate::app::tint_color(p.color_idx);
         ui.painter().circle_filled(dot, 8.0, color);
         text(
             ui.painter(),
