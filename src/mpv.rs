@@ -11,6 +11,7 @@ use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -309,6 +310,8 @@ pub struct Player {
     fns: Fns,
     handle: Ptr,
     shared: Arc<Shared>,
+    /// To `ask_loop`; none once the player goes.
+    asks: Option<Sender<Ask>>,
     threads: Vec<JoinHandle<()>>,
     gl_state: Option<GlState>,
     seen: u64,
@@ -326,10 +329,53 @@ fn c(s: &str) -> CString {
 }
 
 /// `handle` has to be an engine that has started and hasn't ended.
-fn set_property(fns: Fns, handle: Handle, name: &str, value: &str) {
-    // SAFETY: only `Player` calls this, between starting its engine and `drop`. mpv copies both
-    // texts, which live until the end of this line.
-    unsafe { (fns.set_property_string)(handle, c(name).as_ptr(), c(value).as_ptr()) };
+fn set_property(fns: Fns, handle: Handle, name: &CStr, value: &CStr) {
+    // SAFETY: only `Player` and its threads call this, between starting its engine and ending it.
+    // mpv copies both texts.
+    unsafe { (fns.set_property_string)(handle, name.as_ptr(), value.as_ptr()) };
+}
+
+/// What a player wants from its engine.
+enum Ask {
+    Set(CString, CString),
+    /// A command, and whether to wait until it is done.
+    Run(Vec<CString>, bool),
+    /// The engine knows by now that this one is over.
+    Ended(Order),
+}
+
+/// Passes on what a player wants, one after the other, until the player goes. The engine answers
+/// some of it only once its last picture was drawn. If the thread that draws waited for that
+/// itself, both would stand still until the engine gives up after 0.2 seconds (see "Threading" in
+/// render.h).
+fn ask_loop(asks: Receiver<Ask>, quit: impl Fn() -> bool, mut pass_on: impl FnMut(Ask)) {
+    for ask in asks {
+        // Whoever waits for a server has to be let go also at the end.
+        if !quit() || matches!(ask, Ask::Ended(_)) {
+            pass_on(ask);
+        }
+    }
+}
+
+/// `handle` has to be an engine that has started and hasn't ended.
+fn pass_on(fns: Fns, handle: Handle, ask: Ask) {
+    match ask {
+        Ask::Set(name, value) => set_property(fns, handle, &name, &value),
+        Ask::Run(args, wait) => {
+            let mut list: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
+            list.push(std::ptr::null());
+            // SAFETY: the engine runs. The list ends with null, its texts live in `args` until
+            // after the call, and mpv copies them, also when it carries this out later.
+            unsafe {
+                if wait {
+                    (fns.command)(handle, list.as_ptr());
+                } else {
+                    (fns.command_async)(handle, 0, list.as_ptr());
+                }
+            }
+        }
+        Ask::Ended(order) => order.give_up(),
+    }
 }
 
 impl Player {
@@ -437,7 +483,7 @@ impl Player {
         let rule = Rule::default();
         let pass = Pass::new(&rule);
         if let Ok(p) = &pass {
-            set_property(fns, handle, "http-proxy", &p.address());
+            set_property(fns, handle, c"http-proxy", &c(&p.address()));
         }
         let shared = Arc::new(Shared {
             status: Mutex::new(Status::default()),
@@ -461,7 +507,7 @@ impl Player {
 
         if gl_state.is_none() {
             // Fall back cleanly to `"sw"` software rendering (e.g. wgpu or headless GL failure).
-            set_property(fns, handle, "hwdec", "auto-copy-safe");
+            set_property(fns, handle, c"hwdec", c"auto-copy-safe");
             let api = c("sw");
             let mut params = [
                 RenderParam {
@@ -513,11 +559,20 @@ impl Player {
                 event_loop(fns, h.get(), &shared_c, &ctx_c)
             }));
         }
+        let (asks, asked) = channel();
+        {
+            let (shared_c, h) = (shared.clone(), Ptr(handle));
+            threads.push(std::thread::spawn(move || {
+                let quit = || shared_c.quit.load(Ordering::SeqCst);
+                ask_loop(asked, quit, |ask| pass_on(fns, h.get(), ask));
+            }));
+        }
 
         Ok(Self {
             fns,
             handle: Ptr(handle),
             shared,
+            asks: Some(asks),
             threads,
             gl_state,
             seen: 0,
@@ -618,22 +673,18 @@ impl Player {
     }
 
     fn run(&self, args: &[&str], wait: bool) {
-        let owned: Vec<CString> = args.iter().map(|a| c(a)).collect();
-        let mut ptrs: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).collect();
-        ptrs.push(std::ptr::null());
-        // SAFETY: the engine runs until `drop`. The list ends with null, its texts live in `owned`
-        // until after the call, and mpv copies them, also when it carries this out later.
-        unsafe {
-            if wait {
-                (self.fns.command)(self.handle.0, ptrs.as_ptr());
-            } else {
-                (self.fns.command_async)(self.handle.0, 0, ptrs.as_ptr());
-            }
-        }
+        self.ask(Ask::Run(args.iter().map(|a| c(a)).collect(), wait));
     }
 
     fn set(&self, name: &str, value: &str) {
-        set_property(self.fns, self.handle.0, name, value);
+        self.ask(Ask::Set(c(name), c(value)));
+    }
+
+    fn ask(&self, ask: Ask) {
+        if let Some(asks) = &self.asks {
+            asks.send(ask)
+                .may_fail("the thread that gets it only ends with the player");
+        }
     }
 
     fn load_inner(
@@ -668,7 +719,8 @@ impl Player {
     /// Ends what is still waiting for the video before. Only after the engine was told about the
     /// new one, or it would take that for a fault of the new one.
     fn now_playing(&self, order: Order) {
-        std::mem::replace(&mut *self.order.lock(), order).give_up();
+        let before = std::mem::replace(&mut *self.order.lock(), order);
+        self.ask(Ask::Ended(before));
     }
 
     pub fn load(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
@@ -1057,7 +1109,9 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.shared.quit.store(true, Ordering::SeqCst);
         self.shared.poke();
-        self.now_playing(Order::default());
+        // At once, in case the engine is waiting for a server and so can't answer the others.
+        self.order.lock().give_up();
+        self.asks = None;
         // SAFETY: the engine runs until the end of this function.
         unsafe { (self.fns.wakeup)(self.handle.0) };
         if let Some(gs) = self.gl_state.take() {
@@ -1449,6 +1503,53 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
         (fns.render_callback)(render, None, std::ptr::null_mut());
         (fns.render_free)(render);
     }
+}
+
+#[test]
+fn nobody_waits_for_a_busy_engine() {
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let (asks, asked) = channel();
+    let (busy, free) = channel::<()>();
+    let there = done.clone();
+    let thread = std::thread::spawn(move || {
+        ask_loop(
+            asked,
+            || false,
+            |ask| {
+                free.recv().may_fail("the end of `busy` is the sign");
+                there.lock().push(match ask {
+                    Ask::Set(name, _) => name.into_string().unwrap(),
+                    Ask::Run(args, _) => args[0].to_string_lossy().into_owned(),
+                    Ask::Ended(_) => "ended".into(),
+                });
+            },
+        )
+    });
+    asks.send(Ask::Set(c("start"), c("5"))).unwrap();
+    asks.send(Ask::Run(vec![c("loadfile")], false)).unwrap();
+    asks.send(Ask::Ended(Order::default())).unwrap();
+    assert!(done.lock().is_empty(), "the engine is still busy");
+    drop((busy, asks));
+    thread.join().unwrap();
+    assert_eq!(*done.lock(), ["start", "loadfile", "ended"]);
+}
+
+#[test]
+fn a_player_that_goes_only_lets_go_of_what_waits() {
+    let (asks, asked) = channel();
+    asks.send(Ask::Set(c("speed"), c("2"))).unwrap();
+    asks.send(Ask::Ended(Order::default())).unwrap();
+    drop(asks);
+    let mut done = 0;
+    ask_loop(
+        asked,
+        || true,
+        |ask| {
+            assert!(matches!(ask, Ask::Ended(_)));
+            done += 1;
+        },
+    );
+    assert_eq!(done, 1);
 }
 
 #[test]
