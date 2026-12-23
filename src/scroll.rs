@@ -51,10 +51,12 @@ impl Default for Scroller {
 impl Scroller {
     /// True while the page is still moving by itself.
     pub fn moving(&self) -> bool {
-        self.left != Vec2::ZERO
-            || self.finger != Vec2::ZERO
-            || self.fling != Vec2::ZERO
-            || self.open && !self.touching
+        self.coasting() || self.open && !self.touching
+    }
+
+    /// There is movement the page hasn't made yet.
+    fn coasting(&self) -> bool {
+        self.left != Vec2::ZERO || self.finger != Vec2::ZERO || self.fling != Vec2::ZERO
     }
 
     fn stop(&mut self) {
@@ -100,93 +102,103 @@ impl Scroller {
         } else {
             gap.clamp(0.0, 0.05)
         };
+        events.retain(|e| !self.takes(now, e));
+        let mut out = self.glide(dt);
+        out += self.follow(dt);
+        out += self.roll(dt);
+        self.tell(out, events);
+    }
 
-        let mut out = Vec2::ZERO;
-        events.retain(|e| {
-            let (unit, mut delta, phase, m) = match e {
-                // Already smooth: our own from a frame that wasn't drawn because the window was
-                // hidden, or from a system that does all this itself.
-                Event::MouseWheel {
-                    source: MouseWheelSource::Trackpad | MouseWheelSource::Momentum,
-                    ..
-                } => return true,
-                Event::MouseWheel {
-                    unit,
-                    delta,
-                    phase,
-                    modifiers,
-                    ..
-                } => (*unit, *delta, *phase, *modifiers),
-                Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } => {
-                    self.stop();
-                    return true;
-                }
-                _ => return true,
-            };
-            if m.ctrl || m.command {
-                return true;
+    /// Whether this is movement to be spread over the next frames, and not something for the page.
+    fn takes(&mut self, now: f64, e: &Event) -> bool {
+        let (unit, mut delta, phase, m) = match e {
+            // Already smooth: our own from a frame that wasn't drawn because the window was
+            // hidden, or from a system that does all this itself.
+            Event::MouseWheel {
+                source: MouseWheelSource::Trackpad | MouseWheelSource::Momentum,
+                ..
+            } => return false,
+            Event::MouseWheel {
+                unit,
+                delta,
+                phase,
+                modifiers,
+                ..
+            } => (*unit, *delta, *phase, *modifiers),
+            Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } => {
+                self.stop();
+                return false;
             }
-            if m.shift && delta.x == 0.0 {
-                delta = Vec2::new(delta.y, 0.0);
-            }
-            if unit == MouseWheelUnit::Point {
-                delta *= TOUCHPAD * self.pace;
-                self.left = Vec2::ZERO;
-                self.speed = Vec2::ZERO;
-                match phase {
-                    TouchPhase::Start => {
-                        self.fling = Vec2::ZERO;
-                        self.recent.clear();
-                        self.touching = true;
-                    }
-                    TouchPhase::Move => self.fling = Vec2::ZERO,
-                    TouchPhase::End => {
-                        self.touching = false;
-                        self.fling = self.flick(now);
-                        self.recent.clear();
-                    }
-                    TouchPhase::Cancel => {
-                        self.touching = false;
-                        self.finger = Vec2::ZERO;
-                        self.recent.clear();
-                    }
-                }
-                if delta != Vec2::ZERO && phase != TouchPhase::End {
-                    self.recent.push_back((now, delta));
-                    if self.recent.len() > 64 {
-                        self.recent.pop_front();
-                    }
-                }
-                for d in 0..2 {
-                    // Turning round answers at once.
-                    if delta[d] * self.finger[d] < 0.0 {
-                        self.finger[d] = 0.0;
-                    }
-                }
-                self.finger += delta;
-            } else {
+            _ => return false,
+        };
+        if m.ctrl || m.command {
+            return false;
+        }
+        if m.shift && delta.x == 0.0 {
+            delta = Vec2::new(delta.y, 0.0);
+        }
+        match unit {
+            MouseWheelUnit::Point => self.fingers(now, delta * (TOUCHPAD * self.pace), phase),
+            MouseWheelUnit::Line => self.notches(delta * NOTCH),
+            MouseWheelUnit::Page => self.notches(delta * 600.0),
+        }
+        true
+    }
+
+    fn fingers(&mut self, now: f64, delta: Vec2, phase: TouchPhase) {
+        self.left = Vec2::ZERO;
+        self.speed = Vec2::ZERO;
+        match phase {
+            TouchPhase::Start => {
                 self.fling = Vec2::ZERO;
-                self.touching = false;
-                let step = delta
-                    * if unit == MouseWheelUnit::Page {
-                        600.0
-                    } else {
-                        NOTCH
-                    };
-                for d in 0..2 {
-                    // Turning the wheel the other way answers at once.
-                    if step[d] * self.left[d] < 0.0 {
-                        self.left[d] = 0.0;
-                        self.speed[d] = 0.0;
-                    }
-                    // Spinning the wheel fast covers more ground per notch.
-                    let hurry = 1.0 + (self.left[d].abs() / NOTCH * 0.3).min(2.0);
-                    self.left[d] += step[d] * self.pace * hurry;
-                }
+                self.recent.clear();
+                self.touching = true;
             }
-            false
-        });
+            TouchPhase::Move => self.fling = Vec2::ZERO,
+            TouchPhase::End => {
+                self.touching = false;
+                self.fling = self.flick(now);
+                self.recent.clear();
+            }
+            TouchPhase::Cancel => {
+                self.touching = false;
+                self.finger = Vec2::ZERO;
+                self.recent.clear();
+            }
+        }
+        if delta != Vec2::ZERO && phase != TouchPhase::End {
+            self.recent.push_back((now, delta));
+            if self.recent.len() > 64 {
+                self.recent.pop_front();
+            }
+        }
+        for d in 0..2 {
+            // Turning round answers at once.
+            if delta[d] * self.finger[d] < 0.0 {
+                self.finger[d] = 0.0;
+            }
+        }
+        self.finger += delta;
+    }
 
+    fn notches(&mut self, step: Vec2) {
+        self.fling = Vec2::ZERO;
+        self.touching = false;
+        for d in 0..2 {
+            // Turning the wheel the other way answers at once.
+            if step[d] * self.left[d] < 0.0 {
+                self.left[d] = 0.0;
+                self.speed[d] = 0.0;
+            }
+            // Spinning the wheel fast covers more ground per notch.
+            let hurry = 1.0 + (self.left[d].abs() / NOTCH * 0.3).min(2.0);
+            self.left[d] += step[d] * self.pace * hurry;
+        }
+    }
+
+    /// This frame's share of what the wheel asked for.
+    fn glide(&mut self, dt: f32) -> Vec2 {
+        let mut out = Vec2::ZERO;
         for d in 0..2 {
             if self.left[d] != 0.0 {
                 // A critically damped spring: starts gently, never overshoots.
@@ -205,23 +217,38 @@ impl Scroller {
                 }
             }
         }
-        if self.finger != Vec2::ZERO {
-            let part = self.finger * (1.0 - (-dt / EVEN).exp());
-            self.finger -= part;
-            out += part;
-            if self.finger.length() < 0.4 {
-                out += std::mem::take(&mut self.finger);
-            }
-        }
-        if self.fling != Vec2::ZERO {
-            let keep = (-dt / ROLL).exp();
-            out += self.fling * ROLL * (1.0 - keep);
-            self.fling *= keep;
-            if self.fling.length() < 12.0 {
-                self.fling = Vec2::ZERO;
-            }
-        }
+        out
+    }
 
+    /// This frame's share of where the fingers went.
+    fn follow(&mut self, dt: f32) -> Vec2 {
+        if self.finger == Vec2::ZERO {
+            return Vec2::ZERO;
+        }
+        let mut part = self.finger * (1.0 - (-dt / EVEN).exp());
+        self.finger -= part;
+        if self.finger.length() < 0.4 {
+            part += std::mem::take(&mut self.finger);
+        }
+        part
+    }
+
+    /// This frame's share of a flick.
+    fn roll(&mut self, dt: f32) -> Vec2 {
+        if self.fling == Vec2::ZERO {
+            return Vec2::ZERO;
+        }
+        let keep = (-dt / ROLL).exp();
+        let part = self.fling * ROLL * (1.0 - keep);
+        self.fling *= keep;
+        if self.fling.length() < 12.0 {
+            self.fling = Vec2::ZERO;
+        }
+        part
+    }
+
+    /// Hands the movement to the page as one touch, from its first bit to its last.
+    fn tell(&mut self, out: Vec2, events: &mut Vec<Event>) {
         let mut send = |phase, delta| {
             events.push(Event::MouseWheel {
                 unit: MouseWheelUnit::Point,
@@ -231,15 +258,13 @@ impl Scroller {
                 modifiers: Modifiers::NONE,
             })
         };
-        let coasting =
-            self.left != Vec2::ZERO || self.finger != Vec2::ZERO || self.fling != Vec2::ZERO;
         if out != Vec2::ZERO {
             if !self.open {
                 self.open = true;
                 send(TouchPhase::Start, Vec2::ZERO);
             }
             send(TouchPhase::Move, out);
-        } else if self.open && !self.touching && !coasting {
+        } else if self.open && !self.touching && !self.coasting() {
             self.open = false;
             send(TouchPhase::End, Vec2::ZERO);
         }
@@ -318,6 +343,8 @@ impl SwipeNav {
         }
     }
 
+    /// Takes the movements that belong to a swipe out of `events`. Says where to go once one is
+    /// far enough and over.
     pub fn frame(
         &mut self,
         now: f64,
@@ -331,7 +358,84 @@ impl SwipeNav {
             .map_or(1.0 / 120.0, |l| (now - l) as f32)
             .clamp(0.0, 0.05);
         self.last_now = Some(now);
+        self.spring_back(dt);
+        let mut went = self.pause(now);
+        events.retain_mut(|e| {
+            let (delta, phase) = match e {
+                // The pointer went elsewhere, and the news of the fingers with it.
+                Event::PointerGone | Event::WindowFocused(false) => {
+                    self.state = SwipeState::Idle;
+                    self.phased = false;
+                    return true;
+                }
+                Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } => {
+                    self.state = SwipeState::Idle;
+                    return true;
+                }
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta,
+                    phase,
+                    source,
+                    modifiers: m,
+                } if !m.ctrl && !m.command && !m.shift && *source != MouseWheelSource::Momentum => {
+                    let smooth = *source == MouseWheelSource::Trackpad;
+                    (*delta * if smooth { 1.0 } else { 2.2 }, phase)
+                }
+                _ => return true,
+            };
+            match phase {
+                TouchPhase::Start => {
+                    self.phased = true;
+                    self.state = Self::begun(now, allowed);
+                    true
+                }
+                TouchPhase::Move => {
+                    if matches!(self.state, SwipeState::Idle) {
+                        self.state = Self::begun(now, allowed);
+                    }
+                    self.state = self.state.moved(now, delta, |dir| {
+                        allowed
+                            && match dir {
+                                SwipeDir::Back => can_back,
+                                SwipeDir::Forward => can_forward,
+                            }
+                    });
+                    // The page doesn't move along with a swipe.
+                    !self.active()
+                }
+                TouchPhase::End => {
+                    if let SwipeState::Tracking { dir, offset, .. } = self.state {
+                        went = self.let_go(dir, offset).or(went);
+                        // The page hears that the fingers are gone, but doesn't roll.
+                        *phase = TouchPhase::Cancel;
+                    } else {
+                        self.state = SwipeState::Idle;
+                    }
+                    true
+                }
+                TouchPhase::Cancel => {
+                    self.state = SwipeState::Idle;
+                    true
+                }
+            }
+        });
+        went
+    }
 
+    /// Fingers that have just landed.
+    fn begun(now: f64, allowed: bool) -> SwipeState {
+        if allowed {
+            SwipeState::Pending {
+                accum: Vec2::ZERO,
+                last: now,
+            }
+        } else {
+            SwipeState::LockedOut { last: now }
+        }
+    }
+
+    fn spring_back(&mut self, dt: f32) {
         if let SwipeState::SpringBack { dir, offset } = self.state {
             let next = offset * (-dt * 16.0).exp();
             self.state = if next < 1.0 {
@@ -340,17 +444,14 @@ impl SwipeNav {
                 SwipeState::SpringBack { dir, offset: next }
             };
         }
+    }
 
-        let mut triggered = None;
+    /// Where nobody says that fingers lift, a pause ends the swipe.
+    fn pause(&mut self, now: f64) -> Option<SwipeDir> {
         match self.state {
             _ if self.phased => {}
             SwipeState::Tracking { dir, offset, last } if now - last > Self::IDLE_TIMEOUT => {
-                if offset >= Self::TRIGGER {
-                    triggered = Some(dir);
-                    self.state = SwipeState::Idle;
-                } else {
-                    self.state = SwipeState::SpringBack { dir, offset };
-                }
+                return self.let_go(dir, offset);
             }
             SwipeState::Pending { last, .. } | SwipeState::LockedOut { last }
                 if now - last > Self::PENDING_TIMEOUT =>
@@ -359,149 +460,66 @@ impl SwipeNav {
             }
             _ => {}
         }
+        None
+    }
 
-        events.retain_mut(|e| {
-            match e {
-                // The pointer went elsewhere, and the news of the fingers with it.
-                Event::PointerGone | Event::WindowFocused(false) => {
-                    self.state = SwipeState::Idle;
-                    self.phased = false;
-                    true
+    /// The end of a swipe: it went far enough, or everything goes back to its place.
+    fn let_go(&mut self, dir: SwipeDir, offset: f32) -> Option<SwipeDir> {
+        let far = offset >= Self::TRIGGER;
+        self.state = if far {
+            SwipeState::Idle
+        } else {
+            SwipeState::SpringBack { dir, offset }
+        };
+        far.then_some(dir)
+    }
+}
+
+impl SwipeState {
+    /// What comes of it when the fingers move on. `can` says whether there is a page that way.
+    fn moved(self, now: f64, delta: Vec2, can: impl Fn(SwipeDir) -> bool) -> Self {
+        match self {
+            Self::Pending { mut accum, .. } => {
+                accum += delta;
+                let far = accum.abs();
+                if far.x < SwipeNav::LOCK_DIST && far.y < SwipeNav::LOCK_DIST {
+                    return Self::Pending { accum, last: now };
                 }
-                Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } => {
-                    self.state = SwipeState::Idle;
-                    true
-                }
-                Event::MouseWheel {
-                    unit: MouseWheelUnit::Point,
-                    delta,
-                    phase,
-                    source,
-                    modifiers,
-                } if !modifiers.ctrl
-                    && !modifiers.command
-                    && !modifiers.shift
-                    && *source != MouseWheelSource::Momentum =>
-                {
-                    let scale = if *source == MouseWheelSource::Trackpad {
-                        1.0
-                    } else {
-                        2.2
-                    };
-                    match phase {
-                        TouchPhase::Start => {
-                            self.phased = true;
-                            self.state = if allowed {
-                                SwipeState::Pending {
-                                    accum: Vec2::ZERO,
-                                    last: now,
-                                }
-                            } else {
-                                SwipeState::LockedOut { last: now }
-                            };
-                            true
-                        }
-                        TouchPhase::Move => {
-                            if matches!(self.state, SwipeState::Idle) {
-                                self.state = if allowed {
-                                    SwipeState::Pending {
-                                        accum: Vec2::ZERO,
-                                        last: now,
-                                    }
-                                } else {
-                                    SwipeState::LockedOut { last: now }
-                                };
-                            }
-                            match self.state {
-                                SwipeState::Pending { mut accum, .. } => {
-                                    accum += *delta * scale;
-                                    if accum.x.abs() >= Self::LOCK_DIST
-                                        || accum.y.abs() >= Self::LOCK_DIST
-                                    {
-                                        if allowed && accum.x.abs() > accum.y.abs() * 1.8 {
-                                            let dir = if accum.x > 0.0 {
-                                                SwipeDir::Back
-                                            } else {
-                                                SwipeDir::Forward
-                                            };
-                                            let ok = (dir == SwipeDir::Back && can_back)
-                                                || (dir == SwipeDir::Forward && can_forward);
-                                            if ok {
-                                                self.state = SwipeState::Tracking {
-                                                    dir,
-                                                    offset: accum.x.abs().min(Self::MAX_PULL),
-                                                    last: now,
-                                                };
-                                                false
-                                            } else {
-                                                self.state = SwipeState::LockedOut { last: now };
-                                                true
-                                            }
-                                        } else {
-                                            self.state = SwipeState::LockedOut { last: now };
-                                            true
-                                        }
-                                    } else {
-                                        self.state = SwipeState::Pending { accum, last: now };
-                                        true
-                                    }
-                                }
-                                SwipeState::Tracking {
-                                    dir, mut offset, ..
-                                } => {
-                                    let signed = if dir == SwipeDir::Back {
-                                        delta.x
-                                    } else {
-                                        -delta.x
-                                    } * scale;
-                                    let step = if offset > Self::TRIGGER && signed > 0.0 {
-                                        signed * 0.35
-                                    } else {
-                                        signed
-                                    };
-                                    offset = (offset + step).clamp(0.0, Self::MAX_PULL);
-                                    self.state = SwipeState::Tracking {
-                                        dir,
-                                        offset,
-                                        last: now,
-                                    };
-                                    false
-                                }
-                                SwipeState::LockedOut { .. } => {
-                                    self.state = SwipeState::LockedOut { last: now };
-                                    true
-                                }
-                                _ => true,
-                            }
-                        }
-                        TouchPhase::End => match self.state {
-                            SwipeState::Tracking { dir, offset, .. } => {
-                                if offset >= Self::TRIGGER {
-                                    triggered = Some(dir);
-                                    self.state = SwipeState::Idle;
-                                } else {
-                                    self.state = SwipeState::SpringBack { dir, offset };
-                                }
-                                // The page hears that the fingers are gone, but doesn't roll.
-                                *phase = TouchPhase::Cancel;
-                                true
-                            }
-                            _ => {
-                                self.state = SwipeState::Idle;
-                                true
-                            }
-                        },
-                        TouchPhase::Cancel => {
-                            self.state = SwipeState::Idle;
-                            true
-                        }
+                let dir = if accum.x > 0.0 {
+                    SwipeDir::Back
+                } else {
+                    SwipeDir::Forward
+                };
+                if far.x > far.y * 1.8 && can(dir) {
+                    Self::Tracking {
+                        dir,
+                        offset: far.x.min(SwipeNav::MAX_PULL),
+                        last: now,
                     }
+                } else {
+                    Self::LockedOut { last: now }
                 }
-                _ => true,
             }
-        });
-
-        triggered
+            Self::Tracking { dir, offset, .. } => {
+                let signed = match dir {
+                    SwipeDir::Back => delta.x,
+                    SwipeDir::Forward => -delta.x,
+                };
+                // Far enough already, so it gets harder.
+                let step = if offset > SwipeNav::TRIGGER && signed > 0.0 {
+                    signed * 0.35
+                } else {
+                    signed
+                };
+                Self::Tracking {
+                    dir,
+                    offset: (offset + step).clamp(0.0, SwipeNav::MAX_PULL),
+                    last: now,
+                }
+            }
+            Self::LockedOut { .. } => Self::LockedOut { last: now },
+            Self::Idle | Self::SpringBack { .. } => self,
+        }
     }
 }
 
@@ -594,6 +612,39 @@ mod tests {
             })
             .sum();
         assert!((all + 10.0 * TOUCHPAD).abs() < 0.1, "{all}");
+    }
+
+    #[test]
+    fn ctrl_leaves_the_wheel_to_the_zoom_and_shift_turns_it_sideways() {
+        let with = |modifiers| Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -1.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers,
+        };
+        let mut s = Scroller::default();
+        let mut events = vec![with(Modifiers::CTRL)];
+        s.frame(1.0, &mut events);
+        assert_eq!(events, [with(Modifiers::CTRL)]);
+        assert!(!s.moving());
+        s.frame(1.1, &mut vec![with(Modifiers::SHIFT)]);
+        assert!(s.left.x < 0.0 && s.left.y == 0.0, "{:?}", s.left);
+    }
+
+    #[test]
+    fn turning_the_wheel_the_other_way_answers_at_once() {
+        let mut s = Scroller::default();
+        s.frame(
+            1.0,
+            &mut vec![wheel(MouseWheelUnit::Line, -5.0, TouchPhase::Move)],
+        );
+        let mut back = vec![wheel(MouseWheelUnit::Line, 1.0, TouchPhase::Move)];
+        s.frame(1.01, &mut back);
+        let Some(Event::MouseWheel { delta, .. }) = back.last() else {
+            panic!("the page moves");
+        };
+        assert!(delta.y > 0.0, "{delta:?}");
     }
 
     #[test]
