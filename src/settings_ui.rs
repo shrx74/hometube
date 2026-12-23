@@ -196,6 +196,7 @@ impl App {
         }
         area.show(&mut c, |ui| {
             self.nudge_page(ui, body.height());
+            crate::focus::follow(ui);
             if !self.find.text.trim().is_empty() {
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(24, 24))
@@ -448,6 +449,7 @@ impl App {
             .id_salt("settings-rail-scroll")
             .auto_shrink(false)
             .show(&mut c, |ui| {
+                crate::focus::follow(ui);
                 ui.add_space(18.0);
                 let (hr, _) = ui.allocate_exact_size(vec2(rail.width(), 40.0), Sense::hover());
                 text(
@@ -538,6 +540,7 @@ impl App {
             .auto_shrink(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut c, |ui| {
+                crate::focus::follow_sideways(ui);
                 let total: f32 = TABS
                     .iter()
                     .map(|t| pill_width(ui, true, t.label) + 8.0)

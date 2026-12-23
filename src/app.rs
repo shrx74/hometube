@@ -1532,9 +1532,11 @@ impl App {
             }
             return;
         }
-        let typing =
-            ctx.egui_wants_keyboard_input() || self.dialog.is_some() || self.sheet.is_some();
+        let typing = ctx.text_edit_focused() || self.dialog.is_some() || self.sheet.is_some();
         for (key, m, again) in pressed {
+            if crate::focus::takes(ctx, key, m) {
+                continue;
+            }
             if typing && !keys::while_typing(key, m) {
                 continue;
             }
@@ -2388,6 +2390,7 @@ impl App {
             .id_salt("guide-scroll")
             .auto_shrink(false)
             .show(&mut c, |ui| {
+                crate::focus::follow(ui);
                 let mut go = Vec::new();
                 let mut row = |ui: &mut Ui, ic: MaterialIcon, label: &str, to: Route| {
                     let (r, _) = ui.allocate_exact_size(vec2(240.0, 40.0), Sense::hover());
@@ -3679,16 +3682,10 @@ pub fn text_field(
     pal: &Pal,
 ) -> egui::Response {
     let (r, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
-    ui.painter().rect(
-        r,
-        round(8.0),
-        pal.field,
-        Stroke::new(1.0, pal.field_line),
-        egui::StrokeKind::Inside,
-    );
+    let edge = ui.painter().add(egui::Shape::Noop);
     let inner = r.shrink2(vec2(14.0, 10.0));
     let mut c = ui.new_child(UiBuilder::new().max_rect(inner).id_salt(("field", hint)));
-    let edge = crate::rows::field_edge(&c, r);
+    let pressed = crate::rows::field_edge(&c, r);
     let resp = c.put(
         inner,
         egui::TextEdit::singleline(value)
@@ -3699,9 +3696,17 @@ pub fn text_field(
             .desired_width(inner.width())
             .align(Align2::LEFT_CENTER),
     );
-    if edge {
+    if pressed {
         resp.request_focus();
     }
+    // The edge lights up while it is typed in.
+    let t = motion::hover(ui, resp.id, resp.has_focus());
+    let line = Stroke::new(1.0 + 0.5 * t, mix(pal.field_line, pal.text, t));
+    let kind = egui::StrokeKind::Inside;
+    ui.painter().set(
+        edge,
+        egui::epaint::RectShape::new(r, round(8.0), pal.field, line, kind),
+    );
     resp
 }
 
