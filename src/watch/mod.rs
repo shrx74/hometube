@@ -9,6 +9,7 @@ mod page;
 mod player;
 mod playing;
 mod queue;
+mod seek_bar;
 mod shorts;
 
 use crate::api::*;

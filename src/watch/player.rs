@@ -1,5 +1,6 @@
 //! The picture itself, what lies over it, and the small player in the corner.
 
+use super::controls::play_sign;
 use super::{Mode, Watch, FROM_YOUTUBE};
 use crate::api::*;
 use crate::app::App;
@@ -314,16 +315,9 @@ impl App {
             ui.painter()
                 .rect_filled(rect, round(12.0), Color32::from_black_alpha(120));
             let c = rect.center();
-            let ic = if s.ended {
-                ICON_REPLAY
-            } else if s.paused {
-                ICON_PLAY_ARROW
-            } else {
-                ICON_PAUSE
-            };
             for (dx, ic, what) in [
                 (-64.0, ICON_SKIP_PREVIOUS, 0),
-                (0.0, ic, 1),
+                (0.0, play_sign(s).0, 1),
                 (64.0, ICON_SKIP_NEXT, 2),
             ] {
                 let at = c + vec2(dx, 0.0);
