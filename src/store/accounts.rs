@@ -77,6 +77,7 @@ impl Store {
     /// Makes the library of a new profile. If that doesn't work, nothing of it stays.
     fn begin_library(&self, id: &str, name: &str, tint: usize) -> Result<(), String> {
         let dir = account_dir(&self.root_dir, id);
+        let is_new = !dir.exists();
         let mut init = Data::default();
         // Inherit server, proxy, theme, and DPI zoom so the new profile works immediately.
         init.settings.server = self.data.settings.server.clone();
@@ -101,7 +102,9 @@ impl Store {
         let Some(why) = why else {
             return Ok(());
         };
-        std::fs::remove_dir_all(&dir).may_fail("no list leads to what is left of it");
+        if is_new {
+            std::fs::remove_dir_all(&dir).may_fail("no list leads to what is left of it");
+        }
         Err(why)
     }
 
