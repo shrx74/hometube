@@ -209,7 +209,6 @@ impl Prefs {
     pub(super) fn new(st: &Settings) -> Self {
         let mut p = Self {
             wide: true,
-            discord_app: st.discord_app.clone(),
             ..Default::default()
         };
         p.follow(st);
@@ -224,6 +223,7 @@ impl Prefs {
         self.sponsor_server = st.sponsor_server.clone();
         self.dearrow_server = st.dearrow_server.clone();
         self.screenshot_dir = st.screenshot_dir.clone();
+        self.discord_app = st.discord_app.clone();
     }
 }
 

@@ -116,7 +116,10 @@ impl App {
             return;
         }
         let who = &w.video.author;
+        // Hiding a channel can leave nothing to choose from; then all of them show.
+        let mut on = 0;
         if let Some(label) = maker_chip(&related, who) {
+            on = w.related_filter;
             let (press, h) = chips(
                 ui,
                 ui.cursor().min,
@@ -132,7 +135,7 @@ impl App {
         }
         let mut clicked = Vec::new();
         for v in related {
-            if w.related_filter == 0 || v.author == *who {
+            if on == 0 || v.author == *who {
                 link(&side_row(ui, cx, v), &pal, &mut clicked, &v.title, || {
                     play(v)
                 });

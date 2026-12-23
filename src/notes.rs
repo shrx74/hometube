@@ -168,6 +168,7 @@ pub fn compose(
     let edit = c.put(
         inner,
         egui::TextEdit::singleline(&mut s.text)
+            .char_limit(crate::store::NOTE_LETTERS)
             .id(id.with("text"))
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)

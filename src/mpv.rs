@@ -920,6 +920,7 @@ impl Player {
     /// Saves the current video frame (with subtitles) to `path`.
     pub fn screenshot_to(&self, path: &Path) -> Result<(), String> {
         make_folder_for(path)?;
+        can_write(path)?;
         let s = path.to_string_lossy().to_string();
         self.run(&["screenshot-to-file", &s, "subtitles"], false);
         Ok(())
@@ -972,6 +973,14 @@ pub fn show_frame(
         (Some(img), none) => *none = Some(ctx.load_texture(name, img, TextureOptions::LINEAR)),
         (None, t) => *t = None,
     }
+}
+
+/// The engine doesn't say when it can't save a picture, so it is tried before.
+fn can_write(path: &Path) -> Result<(), String> {
+    let tried = std::fs::File::create(path);
+    tried
+        .map(drop)
+        .map_err(|e| format!("The screenshot couldn't be saved: {e}"))
 }
 
 /// Makes the folder a screenshot goes into.
@@ -1864,5 +1873,16 @@ mod tests {
             assert!(!args.iter().any(|a| a.contains("proxy")), "{args:?}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_to_is_said() {
+        let dir = std::env::temp_dir().join(format!("hometube-shot-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("taken.png")).unwrap();
+        assert!(can_write(&dir.join("new.png")).is_ok());
+        let e = can_write(&dir.join("taken.png")).unwrap_err();
+        assert!(e.starts_with("The screenshot couldn't be saved"), "{e}");
+        assert!(can_write(&dir.join("missing/new.png")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

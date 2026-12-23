@@ -109,7 +109,7 @@ impl RowNotes {
 
 fn facts_of(p: &Playlist) -> String {
     let views = if p.views > 0 {
-        format!("{} views", short(p.views))
+        viewed(p.views, short(p.views))
     } else {
         String::new()
     };

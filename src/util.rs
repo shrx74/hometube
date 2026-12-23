@@ -95,6 +95,11 @@ pub fn date(t: i64) -> String {
     format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
 }
 
+/// "1 view", or as many as `words` say.
+pub fn viewed(n: i64, words: String) -> String {
+    format!("{words} view{}", if n == 1 { "" } else { "s" })
+}
+
 pub fn views(v: &Video) -> String {
     if v.live {
         return match v.views {
@@ -103,8 +108,7 @@ pub fn views(v: &Video) -> String {
         };
     }
     match v.views {
-        Some(1) => "1 view".into(),
-        Some(n) if n > 0 => format!("{} views", short(n)),
+        Some(n) if n > 0 => viewed(n, short(n)),
         _ if v.views_text.is_empty() => String::new(),
         // A downloaded file says what it is here instead.
         _ if v.views_text.contains("view") || v.id.starts_with(crate::downloads::FILE) => {

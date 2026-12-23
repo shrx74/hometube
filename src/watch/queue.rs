@@ -86,6 +86,11 @@ impl Watch {
         } else if self.queue_at >= self.queue.len() {
             self.queue_at = self.queue.len().saturating_sub(1);
         }
+        // With only what is playing left there is no queue, and related videos follow again.
+        if self.queue.len() < 2 {
+            self.queue.clear();
+            self.queue_at = 0;
+        }
     }
 }
 
@@ -476,6 +481,17 @@ mod tests {
             w.shuffle_rest(5);
             assert_eq!(ids(&w), all);
         }
+    }
+
+    #[test]
+    fn related_videos_follow_when_all_others_were_taken_out() {
+        let mut w = playing("a b", 0);
+        w.details = Load::Ready(Details {
+            related: vec![video("fine")],
+            ..Default::default()
+        });
+        w.remove_from_queue(1);
+        assert_eq!(w.following(|_| false).map(|v| &*v.id), Some("fine"));
     }
 
     #[test]

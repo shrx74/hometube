@@ -118,7 +118,7 @@ impl Store {
             } else {
                 -1.0
             },
-            text: text.trim().chars().take(2000).collect(),
+            text: text.trim().chars().take(NOTE_LETTERS).collect(),
             made: crate::util::now(),
         };
         self.db.send(DbOp::UpsertNote(n.clone()));
@@ -129,7 +129,7 @@ impl Store {
     pub fn edit_note(&mut self, id: &str, at: f64, text: &str) {
         if let Some(n) = self.data.notes.iter_mut().find(|n| n.id == id) {
             n.at = at;
-            n.text = text.trim().chars().take(2000).collect();
+            n.text = text.trim().chars().take(NOTE_LETTERS).collect();
             self.db.send(DbOp::UpsertNote(n.clone()));
         }
     }

@@ -57,6 +57,9 @@ pub struct Note {
     pub made: i64,
 }
 
+/// The longest a note can be. The fields for it take no more, so nothing is cut off unseen.
+pub const NOTE_LETTERS: usize = 2000;
+
 /// What was just taken off Watch later, so it can be put back.
 pub struct Removed {
     /// The video and where in the list it was.

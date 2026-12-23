@@ -34,11 +34,15 @@ fn guide_entries(s: &Settings) -> Vec<Entry> {
         .collect()
 }
 
-fn hidden(entries: &[Entry]) -> Vec<String> {
+/// What doesn't show. What was hidden before and isn't among the entries now stays hidden.
+fn hidden(entries: &[Entry], before: &[String]) -> Vec<String> {
+    let gone = |id: &&String| entries.iter().all(|e| e.0 != id.as_str());
+    let kept = before.iter().filter(gone).cloned();
     entries
         .iter()
         .filter(|(_, _, shows)| !shows)
         .map(|(id, _, _)| id.to_string())
+        .chain(kept)
         .collect()
 }
 
@@ -182,7 +186,7 @@ impl App {
             if explore {
                 grid(ui, topics);
             }
-            let hide = hidden(&on);
+            let hide = hidden(&on, &s.guide_hide);
             if hide != s.guide_hide {
                 s.guide_hide = hide;
             }
@@ -239,7 +243,7 @@ mod tests {
             ..Default::default()
         };
         let all = guide_entries(&s);
-        assert_eq!(hidden(&all), ["history", "Music"]);
+        assert_eq!(hidden(&all, &s.guide_hide), ["history", "Music"]);
         assert_eq!(all.len(), crate::app::GUIDE.len() + TOPICS.len());
         assert_eq!(
             all[all.len() - TOPICS.len()].0,
@@ -247,6 +251,14 @@ mod tests {
             "topics come last"
         );
         s.no_shorts = true;
-        assert!(guide_entries(&s).iter().all(|e| e.0 != "shorts"));
+        s.guide_hide.push("shorts".into());
+        let fewer = guide_entries(&s);
+        assert!(fewer.iter().all(|e| e.0 != "shorts"));
+        let still = hidden(&fewer, &s.guide_hide);
+        assert_eq!(
+            still,
+            ["history", "Music", "shorts"],
+            "also while Shorts are blocked"
+        );
     }
 }

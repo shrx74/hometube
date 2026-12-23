@@ -514,8 +514,8 @@ fn facts(v: &Video, open: bool, hide_views: bool) -> String {
     let views = match v.views.filter(|n| *n > 0 && !hide_views) {
         None => String::new(),
         Some(n) if v.live => format!("{} watching now", commas(n)),
-        Some(n) if open => format!("{} views", commas(n)),
-        Some(n) => format!("{} views", short(n)),
+        Some(n) if open => viewed(n, commas(n)),
+        Some(n) => viewed(n, short(n)),
     };
     let day = if open && v.published > 0 {
         date(v.published)

@@ -86,7 +86,7 @@ fn head_facts(c: &Channel, st: &Settings) -> String {
         facts.push(format!("{} subscribers", short(c.subs)));
     }
     if c.views > 0 && !st.hide_views {
-        facts.push(format!("{} views", short(c.views)));
+        facts.push(viewed(c.views, short(c.views)));
     }
     join_dots(&facts)
 }
@@ -101,7 +101,7 @@ fn about_facts(c: &Channel) -> Vec<(MaterialIcon, String)> {
         facts.push((ICON_PERSON.outlined(), line));
     }
     if c.views > 0 {
-        facts.push((ICON_TRENDING_UP, format!("{} views", commas(c.views))));
+        facts.push((ICON_TRENDING_UP, viewed(c.views, commas(c.views))));
     }
     facts
 }

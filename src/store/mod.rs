@@ -14,7 +14,7 @@ use crate::vault::{Key, NewLock};
 pub use accounts::AccountMeta;
 use accounts::*;
 pub use channels::Blocked;
-pub use data::{BlockedChannel, Data, List, Note, Profile, Removed, Seen, Sub};
+pub use data::{BlockedChannel, Data, List, Note, Profile, Removed, Seen, Sub, NOTE_LETTERS};
 use settings::UNREADABLE;
 pub use settings::{zoom_step, Settings, LANDINGS, ZOOM_MAX, ZOOM_MIN};
 use std::path::{Path, PathBuf};

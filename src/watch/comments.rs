@@ -88,6 +88,7 @@ impl Watch {
                 // An empty page with more to come would be asked for without end.
                 self.comment_next = p.next.filter(|_| !p.comments.is_empty());
                 self.comments.extend(p.comments);
+                self.comment_error = None;
             }
             Err(e) => self.comment_error = Some(e),
         }
@@ -111,6 +112,7 @@ impl Replies {
         self.busy = None;
         match result {
             Ok(p) => {
+                self.failed = false;
                 self.next = p.next;
                 self.list.extend(p.comments);
             }
@@ -179,20 +181,35 @@ fn comments_end(
     let (end, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
     if w.comment_busy.is_some() || !w.comments_asked {
         spinner(ui, end.center(), 14.0, pal.sub);
+    } else if let Some(why) = &w.comment_error {
+        let what = if w.comments.is_empty() {
+            "The comments didn't load."
+        } else {
+            "More comments didn't load."
+        };
+        if try_again(ui, end, &format!("{what} {why}"), pal, usize::MAX) {
+            w.comment_error = None;
+            w.comment_busy = Some(ask(w.comment_next.clone()));
+        }
     } else if w.comments.is_empty() {
-        let msg = w
-            .comment_error
-            .as_deref()
-            .unwrap_or("No comments to show for this video.");
         text(
             ui.painter(),
             end.min,
-            msg,
+            "No comments to show for this video.",
             spec(regular(14.0), pal.sub, width, 2, 20.0),
         );
     } else if w.comment_next.is_some() && ui.clip_rect().expand(500.0).intersects(end) {
-        w.comment_busy = Some(ask(w.comment_next.take()));
+        w.comment_busy = Some(ask(w.comment_next.clone()));
     }
+}
+
+/// Says what didn't load, with a button behind it. True when that was pressed.
+fn try_again(ui: &Ui, at: Rect, what: &str, pal: &Pal, salt: usize) -> bool {
+    const BUTTON: f32 = 130.0;
+    let look = spec(regular(14.0), pal.sub, at.width() - BUTTON, 2, 20.0);
+    let w = text(ui.painter(), at.min + vec2(0.0, 8.0), what, look).x;
+    let place = at.min + vec2(w + 4.0, 0.0);
+    link_pill(ui, place, ICON_REFRESH, "Try again", pal, salt)
 }
 
 fn replies_label(n: i64) -> String {
@@ -238,12 +255,11 @@ fn replies(
             if reps.busy.is_some() {
                 spinner(ui, pos2(r.left() + 20.0, r.center().y), 9.0, pal.sub);
             } else if reps.failed {
-                text(
-                    ui.painter(),
-                    r.min + vec2(0.0, 10.0),
-                    "The replies didn't load.",
-                    spec(regular(14.0), pal.sub, 400.0, 1, 20.0),
-                );
+                if try_again(ui, r, "The replies didn't load.", &pal, i + 200_000) {
+                    reps.failed = false;
+                    let from = reps.next.clone();
+                    reps.busy = Some(ask(from.or_else(|| Some(c.replies_token.clone()))));
+                }
             } else if reps.next.is_some()
                 && link_pill(
                     ui,
@@ -254,7 +270,7 @@ fn replies(
                     i + 100_000,
                 )
             {
-                reps.busy = Some(ask(reps.next.take()));
+                reps.busy = Some(ask(reps.next.clone()));
             }
         });
     });
@@ -436,6 +452,9 @@ mod tests {
         w.take_comments(Err("The server is gone.".into()));
         assert_eq!(w.comments.len(), 1);
         assert_eq!(w.comment_error.as_deref(), Some("The server is gone."));
+        assert_eq!(w.comment_next.as_deref(), Some("2"), "to try again");
+        w.take_comments(Ok(page(&["b"], None, None)));
+        assert!(w.comment_error.is_none() && w.comments.len() == 2);
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl App {
         if yes {
             let name = self.ask.text.trim().to_string();
             self.store.new_list(&name, Some(v));
-            self.said.toast = Some((format!("Playlist \"{name}\" created"), -1.0));
+            self.toast(&format!("Playlist \"{name}\" created"));
         }
         self.ask.text.clear();
         self.ask.new_list = false;
@@ -78,7 +78,7 @@ impl App {
         if yes {
             let name = self.ask.text.clone();
             self.store.new_list(&name, v);
-            self.said.toast = Some((format!("Playlist \"{name}\" created"), -1.0));
+            self.toast(&format!("Playlist \"{name}\" created"));
         }
         Then::Close
     }
@@ -163,6 +163,7 @@ impl App {
             .show(&mut c, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut self.ask.text)
+                        .char_limit(crate::store::NOTE_LETTERS)
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
                         .font(regular(15.0))
