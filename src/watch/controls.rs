@@ -144,7 +144,7 @@ impl App {
             let at = pos2(x + 20.0, at.y);
             let area = Rect::from_center_size(at, Vec2::splat(40.0));
             // Not by its name: "Pause" turns into "Play" when it is pressed, and stays chosen.
-            let r = hit(ui, area, ("ctl", (x - left) as i32));
+            let r = hit(ui, area, ("ctl", (x - left) as i32)).button(tip);
             glass(ui, area, r.hovered());
             icon(ui.painter(), at, ic, 26.0, WHITE);
             r.on_hover_text(tip).clicked()
@@ -203,7 +203,8 @@ impl App {
         ctx.data_mut(|d| d.insert_temp(id, over || dragging));
         glass(ui, area, over);
         let speaker = Rect::from_min_size(area.min, Vec2::splat(40.0));
-        if hit(ui, speaker, "mute").on_hover_text("Mute (m)").clicked() {
+        let mute = hit(ui, speaker, "mute").tick(muted, "Mute");
+        if mute.on_hover_text("Mute (m)").clicked() {
             self.set_volume(volume, !muted);
         }
         icon(
@@ -246,7 +247,7 @@ impl App {
             } else {
                 ("Jump to live", Color32::from_gray(160))
             };
-            let r = hit(ui, area, "live-pill").on_hover_text(tip);
+            let r = hit(ui, area, "live-pill").button(tip).on_hover_text(tip);
             glass(ui, area, r.hovered());
             ui.painter().circle_filled(pos2(x + 16.0, mid), 4.5, dot);
             if r.clicked() {
@@ -277,11 +278,13 @@ impl App {
     fn autoplay_switch(&mut self, ui: &Ui, at: Pos2) {
         let on = self.store.data.settings.autoplay;
         let sw = Rect::from_center_size(at, vec2(36.0, 20.0));
-        let r = hit(ui, sw.expand(4.0), "autoplay").on_hover_text(if on {
-            "Autoplay is on"
-        } else {
-            "Autoplay is off"
-        });
+        let r = hit(ui, sw.expand(4.0), "autoplay")
+            .tick(on, "Autoplay")
+            .on_hover_text(if on {
+                "Autoplay is on"
+            } else {
+                "Autoplay is off"
+            });
         let t = ui.ctx().animate_bool(ui.scope_id().with("auto-t"), on);
         ui.painter().rect_filled(
             Rect::from_center_size(sw.center(), vec2(34.0, 14.0)),
@@ -312,7 +315,7 @@ impl App {
         let mut at = pos2(group.left() + fits.autoplay_wide() + 21.0, group.center().y);
         for (what, ic, tip) in fits.group_signs(mode) {
             let area = Rect::from_center_size(at, vec2(42.0, 40.0));
-            let r = hit(ui, area, ("grp", what)).on_hover_text(tip);
+            let r = hit(ui, area, ("grp", what)).button(tip).on_hover_text(tip);
             let t = motion::hover(ui, r.id, r.hovered());
             ui.painter().rect_filled(
                 area.shrink(3.0),

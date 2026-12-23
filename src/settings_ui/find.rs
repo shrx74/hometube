@@ -146,7 +146,7 @@ impl App {
         if typed.is_empty() {
             icon(ui.painter(), field.center(), ICON_SEARCH, 18.0, pal.sub);
         } else {
-            let b = hit(ui, field, "find-clear");
+            let b = hit(ui, field, "find-clear").button("Clear");
             let t = motion::hover(ui, b.id, b.hovered());
             icon(
                 ui.painter(),
@@ -200,7 +200,7 @@ impl App {
             for (i, f) in found.iter().enumerate() {
                 let (r, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-                let resp = hit(ui, r, ("found", f.tab, &f.label));
+                let resp = hit(ui, r, ("found", f.tab, &f.label)).button(&f.label);
                 let t = motion::hover(ui, resp.id, resp.hovered());
                 ui.painter().rect_filled(
                     r.expand2(vec2(12.0, 0.0)),

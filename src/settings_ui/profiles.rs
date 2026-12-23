@@ -241,6 +241,7 @@ impl App {
         let dot = pos2(r.left() + 12.0, r.center().y);
         let around = Rect::from_center_size(dot, Vec2::splat(24.0));
         if hit(ui, around, ("pcol", &p.id))
+            .button("Change color")
             .on_hover_text("Change color")
             .clicked()
         {

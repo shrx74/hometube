@@ -498,11 +498,12 @@ fn news(ui: &mut Ui, cx: &mut Cx, on: bool, undo: bool, most: f32, todo: &mut Ve
 fn row(ui: &mut Ui, cx: &mut Cx, a: &Alert, todo: &mut Vec<Do>) {
     let (pal, v) = (cx.pal, &a.video);
     let (r, resp) = ui.allocate_exact_size(vec2(WIDE, 88.0), Sense::click());
+    let resp = resp.link_to(&v.title);
     if !ui.is_rect_visible(r) {
         return;
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let over = ui.rect_contains_pointer(r);
+    let over = ui.rect_contains_pointer(r) || crate::focus::inside(ui, r);
     let t = motion::hover(ui, resp.id, over);
     ui.painter()
         .rect_filled(r, 0, pal.fill_hover.gamma_multiply(t));
@@ -550,7 +551,8 @@ fn row(ui: &mut Ui, cx: &mut Cx, a: &Alert, todo: &mut Vec<Do>) {
                 ui,
                 Rect::from_center_size(c, vec2(28.0, 26.0)),
                 ("news-do", &v.id, i),
-            );
+            )
+            .button(tip);
             let bt = motion::hover(ui, b.id, b.hovered());
             ui.painter()
                 .circle_filled(c, 13.0, pal.fill_hover.gamma_multiply(bt));
@@ -593,6 +595,7 @@ fn channel_list(ui: &mut Ui, cx: &mut Cx, on: bool, most: f32, todo: &mut Vec<Do
     }
     let line = |ui: &mut Ui, cx: &mut Cx, sub: Option<&Sub>, on: bool, live: bool| -> bool {
         let (r, resp) = ui.allocate_exact_size(vec2(WIDE, 52.0), Sense::click());
+        let resp = resp.tick(on, sub.map_or("New videos", |s| &s.name));
         if !ui.is_rect_visible(r) {
             return false;
         }

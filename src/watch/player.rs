@@ -162,7 +162,9 @@ impl App {
 
     fn picture_clicks(&mut self, ui: &Ui, rect: Rect, mode: Mode, now: f64) {
         let Some(w) = &self.playing.watch else { return };
-        let surface = ui.interact(rect, ui.scope_id().with("video"), Sense::click());
+        let surface = ui
+            .interact(rect, ui.scope_id().with("video"), Sense::click())
+            .button("The video: play or pause");
         if surface.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
             self.playing.screen.moved = now;
         }
@@ -288,17 +290,19 @@ impl App {
             ui.painter()
                 .rect_filled(rect, round(12.0), Color32::from_black_alpha(120));
             let c = rect.center();
-            for (dx, ic, what) in [
-                (-64.0, ICON_SKIP_PREVIOUS, 0),
-                (0.0, play_sign(s).0, 1),
-                (64.0, ICON_SKIP_NEXT, 2),
+            let (play, playing) = play_sign(s);
+            for (dx, ic, what, name) in [
+                (-64.0, ICON_SKIP_PREVIOUS, 0, "Previous"),
+                (0.0, play, 1, playing),
+                (64.0, ICON_SKIP_NEXT, 2, "Next"),
             ] {
                 let at = c + vec2(dx, 0.0);
                 let r = hit(
                     ui,
                     Rect::from_center_size(at, Vec2::splat(48.0)),
                     ("mini", what),
-                );
+                )
+                .button(name);
                 icon(
                     ui.painter(),
                     at,
@@ -315,7 +319,8 @@ impl App {
                 }
             }
             let x = pos2(rect.right() - 24.0, rect.top() + 24.0);
-            if hit(ui, Rect::from_center_size(x, Vec2::splat(40.0)), "mini-x").clicked() {
+            let close = hit(ui, Rect::from_center_size(x, Vec2::splat(40.0)), "mini-x");
+            if close.button("Close the video").clicked() {
                 if self.playing.popout.is_some() {
                     self.acts.push(Act::PopOut);
                 }
@@ -328,6 +333,7 @@ impl App {
                 Rect::from_center_size(e, Vec2::splat(40.0)),
                 "mini-open",
             )
+            .button("Back to the video's page")
             .clicked()
             {
                 if self.playing.popout.is_some() {

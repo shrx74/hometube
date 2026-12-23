@@ -858,7 +858,7 @@ impl App {
             (row.left() + lay.left(n)).min(row.right()) + 20.0,
             bar.center().y + 1.0,
         );
-        let b = hit(ui, Rect::from_center_size(at, vec2(32.0, 32.0)), "tab-new");
+        let b = hit(ui, Rect::from_center_size(at, vec2(32.0, 32.0)), "tab-new").button("New tab");
         let t = motion::hover(ui, b.id, b.hovered());
         ui.painter()
             .circle_filled(at, 15.0, pal.fill_hover.gamma_multiply(t));
@@ -927,6 +927,7 @@ impl App {
         self.tab_back(c, strip, i, r, over);
 
         let (ic, name) = self.tab_label(i);
+        let resp = resp.named(egui::Role::Tab, Some(on), &name);
         if let Some(act) = tab_menu(&resp, pinned, &pal) {
             acts.push(act(id));
         }
@@ -962,7 +963,7 @@ impl App {
         let from = ctx.input(|i| i.pointer.press_origin());
         let on_cross = cross && from.is_some_and(|p| cross_at.contains(p));
         let closed = cross && {
-            let b = hit(c, cross_at, ("tab-x", id));
+            let b = hit(c, cross_at, ("tab-x", id)).button("Close tab");
             let t = motion::hover(c, b.id, b.hovered());
             c.painter()
                 .circle_filled(at, 11.0, pal.fill_hover.gamma_multiply(t));

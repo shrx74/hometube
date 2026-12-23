@@ -42,6 +42,7 @@ fn divider(ui: &mut Ui, width: f32, pal: &Pal) {
 pub fn menu_item(ui: &mut Ui, ic: Option<MaterialIcon>, label: &str, pal: &Pal) -> bool {
     let width = ui.available_width().max(200.0);
     let (rect, r, _) = menu_line(ui, width, pal);
+    let r = r.named(Role::MenuItem, None, label);
     let mut x = rect.left() + 16.0;
     if let Some(ic) = ic {
         icon(
@@ -128,10 +129,12 @@ pub fn share_menu(button: &Response, id: &str, at: Option<f64>, pal: &Pal, acts:
         let Some(t) = at else { return };
         divider(ui, W, pal);
         let (row, r, over) = menu_line(ui, W, pal);
+        let words = format!("Start at {}", crate::util::clock(t));
+        let r = r.tick(on, &words);
         text(
             ui.painter(),
             pos2(row.left() + 16.0, row.center().y - 10.0),
-            &format!("Start at {}", crate::util::clock(t)),
+            &words,
             spec(regular(14.0), pal.text, W - 88.0, 1, 20.0),
         );
         let switch =
@@ -147,6 +150,7 @@ pub fn share_menu(button: &Response, id: &str, at: Option<f64>, pal: &Pal, acts:
 /// Makes something a link: a click goes there, and like in a browser the middle button, Ctrl or
 /// the right-click menu opens it in a new tab. `name` is for the tab, until its page has loaded.
 pub fn link(r: &Response, pal: &Pal, acts: &mut Vec<Act>, name: &str, act: impl FnOnce() -> Act) {
+    r.clone().link_to(name);
     let mut chosen = false;
     egui::Popup::context_menu(r)
         .frame(menu_frame(pal))
@@ -218,6 +222,7 @@ pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
 fn check_line(ui: &mut Ui, label: &str, count: Option<usize>, on: bool, pal: &Pal) -> bool {
     let width = ui.available_width().max(200.0);
     let (rect, r, _) = menu_line(ui, width, pal);
+    let r = r.tick(on, label);
     let (ic, ink) = if on {
         (ICON_CHECK_BOX, pal.link)
     } else {
@@ -295,6 +300,7 @@ fn new_list_line(ui: &mut Ui, cx: &mut Cx<'_>, v: &Video, id: Id) {
                     .hint_text("Playlist name")
                     .desired_width(SAVE_W - 98.0),
             );
+            name_field(&edit, "Playlist name");
             if std::mem::take(&mut new.focus) {
                 edit.request_focus();
             }
@@ -323,7 +329,8 @@ fn new_list_line(ui: &mut Ui, cx: &mut Cx<'_>, v: &Video, id: Id) {
 /// The three-dot menu of a video. `from` names the saved list the video is shown in.
 pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&str>) {
     let rect = Rect::from_center_size(center, Vec2::splat(36.0));
-    let r = hit_one_of(ui, rect, ("dots", &v.id));
+    let name = format!("More for {}", v.title);
+    let r = hit_one_of(ui, rect, ("dots", &v.id)).button(&name);
     if r.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) {
         ui.painter().circle_filled(center, 18.0, cx.pal.fill_hover);
     }

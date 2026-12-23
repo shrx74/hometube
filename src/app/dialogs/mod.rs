@@ -212,6 +212,7 @@ pub fn text_field(
             .desired_width(inner.width())
             .align(Align2::LEFT_CENTER),
     );
+    name_field(&resp, hint);
     if pressed {
         resp.request_focus();
     }

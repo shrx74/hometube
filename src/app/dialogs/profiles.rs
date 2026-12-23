@@ -102,7 +102,10 @@ impl App {
         let (r, _) = ui.allocate_exact_size(vec2(WIDE, 34.0), Sense::hover());
         for (i, [red, green, blue]) in TINTS.into_iter().enumerate() {
             let c = pos2(r.left() + 16.0 + i as f32 * 34.0, r.center().y);
-            if hit(ui, Rect::from_center_size(c, Vec2::splat(30.0)), (salt, i)).clicked() {
+            let around = Rect::from_center_size(c, Vec2::splat(30.0));
+            let name = format!("Color {}", i + 1);
+            let color = hit(ui, around, (salt, i)).choice(i == self.ask.tint, &name);
+            if color.clicked() {
                 self.ask.tint = i;
             }
             if i == self.ask.tint {

@@ -208,7 +208,8 @@ impl App {
         );
         let cr = Rect::from_min_size(pos2(r.right() - g.size().x, r.center().y - 10.0), g.size());
         ui.painter().galley(cr.min, g, pal.link);
-        if hit(ui, cr.expand(6.0), "dl-change").clicked() {
+        let change = hit(ui, cr.expand(6.0), "dl-change").button("Change the folder");
+        if change.clicked() {
             self.change_download_folder(ui.ctx());
         }
         text(
@@ -228,7 +229,8 @@ impl App {
     ) -> Option<Answer> {
         let (r, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
         let sw = Rect::from_min_size(r.min + vec2(0.0, 7.0), vec2(40.0, 22.0));
-        if switch(ui, sw, s.remember, ui.scope_id().with("dl-remember"), pal).clicked() {
+        let id = ui.scope_id().with("dl-remember");
+        if switch(ui, sw, s.remember, id, "Remember these choices", pal).clicked() {
             s.remember = !s.remember;
         }
         text(

@@ -385,7 +385,7 @@ fn transcript_line(
     let look = spec(regular(14.0), pal.text, width - 102.0, 4, 20.0);
     let g = galley(ui.painter(), line, &look);
     let (r, resp) = ui.allocate_exact_size(vec2(width, g.size().y + 16.0), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand).button(line);
     if current || resp.hovered() {
         let color = if current { pal.fill } else { pal.fill_hover };
         ui.painter()

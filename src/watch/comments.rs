@@ -356,7 +356,7 @@ fn comment_row(
         );
         let r = Rect::from_min_size(pos2(x, y + 4.0), g.size());
         ui.painter().galley(r.min, g, pal.sub);
-        toggled = hit(ui, r, ("more", salt)).clicked();
+        toggled = hit(ui, r, ("more", salt)).tick(open, "Read more").clicked();
         y += 24.0;
     }
     y += 8.0;

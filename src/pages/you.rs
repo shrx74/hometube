@@ -87,6 +87,7 @@ impl App {
             Rect::from_min_size(r.min, vec2(w, 40.0)),
             ("strip", title),
         )
+        .link_to(title)
         .clicked()
         {
             self.acts.push(Act::Go(to.clone()));

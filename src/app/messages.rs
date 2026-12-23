@@ -116,7 +116,9 @@ impl App {
             .fixed_pos(b.min)
             .show(ctx, |ui| {
                 let (b, resp) = ui.allocate_exact_size(b.size(), Sense::click());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let resp = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .button("Undo");
                 let t = motion::hover(ui, resp.id, resp.hovered());
                 ui.set_opacity(shown);
                 ui.painter().rect_filled(

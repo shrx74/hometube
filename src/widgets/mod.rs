@@ -17,8 +17,8 @@ use crate::util::*;
 pub use buttons::*;
 pub use cards::*;
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Response, Sense,
-    Shape, Stroke, Ui, Vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Response, Role,
+    Sense, Shape, Stroke, Ui, Vec2,
 };
 use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
@@ -224,6 +224,48 @@ pub fn between(x: f32, from: f32, to: f32) -> f32 {
     } else {
         (from + to) / 2.0
     }
+}
+
+/// What a screen reader says about something that can be pressed. Everything that can needs one of
+/// these; a test in `app/robot.rs` looks for what goes without.
+pub trait Named: Sized {
+    fn named(self, role: Role, on: Option<bool>, name: &str) -> Self;
+
+    fn button(self, name: &str) -> Self {
+        self.named(Role::Button, None, name)
+    }
+
+    fn link_to(self, name: &str) -> Self {
+        self.named(Role::Link, None, name)
+    }
+
+    /// Something that is on or off.
+    fn tick(self, on: bool, name: &str) -> Self {
+        self.named(Role::CheckBox, Some(on), name)
+    }
+
+    /// One of several of which one is chosen.
+    fn choice(self, on: bool, name: &str) -> Self {
+        self.named(Role::RadioButton, Some(on), name)
+    }
+}
+
+impl Named for Response {
+    fn named(self, role: Role, on: Option<bool>, name: &str) -> Self {
+        self.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(role, self.enabled(), name);
+            info.selected = on;
+            info
+        });
+        self
+    }
+}
+
+/// The same for a text field, whose own words are what is written in it.
+pub fn name_field(field: &Response, name: &str) {
+    field
+        .ctx
+        .accesskit_node_builder(field.id, |node| node.set_label(name));
 }
 
 pub fn hit(ui: &Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> Response {

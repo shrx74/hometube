@@ -57,7 +57,7 @@ before (`--app`).
 | Playing | `mpv.rs` (the engine), `stream.rs` (feeds it), `live.rs`, `preview.rs`, `ahead.rs`, `subtitles.rs`, `substyle.rs`, `media.rs` |
 | Every connection | `net.rs` (the one rule for all), `bridge.rs` (keeps mpv, ffmpeg and other players to it) |
 | The internet | `api.rs` (Invidious), `rss.rs`, `images.rs`, `sponsor.rs`, `dearrow.rs`, `updates.rs`, `discord.rs` |
-| Rough treatment | tests only: `fuzz.rs` (random broken input; `FUZZ=5000 cargo test fuzz` tries harder), `killed.rs` (killed while saving; the command is in it) |
+| Rough treatment | tests only: `app/robot.rs` (uses the whole app without a window, with the keyboard, the mouse and as a screen reader), `fuzz.rs` (random broken input; `FUZZ=5000 cargo test fuzz` tries harder), `killed.rs` (killed while saving; the command is in it) |
 | Other programs | `downloads/` (yt-dlp, ffmpeg), `server.rs` (Docker) |
 | Kept on disk | `store/` (what the app sees), `db/` (SQLite), `vault.rs` (encryption), `backups.rs` (copies it keeps by itself), `careful.rs` (reads what is damaged), `old/` (the layout of every released version, for tests), `import.rs`, `stats.rs`, `profile.rs`, `window.rs` |
 

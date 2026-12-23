@@ -133,7 +133,9 @@ impl App {
             Stroke::new(1.0, line),
             egui::StrokeKind::Inside,
         );
-        let r = hit(ui, button, "search-go").on_hover_text("Search");
+        let r = hit(ui, button, "search-go")
+            .button("Search")
+            .on_hover_text("Search");
         ui.painter().rect(
             button,
             right,
@@ -170,6 +172,7 @@ impl App {
                 .desired_width(inner.width())
                 .align(Align2::LEFT_CENTER),
         );
+        name_field(&out, "Search");
         if self.search.focus {
             self.search.focus = false;
             out.request_focus();
@@ -257,7 +260,7 @@ fn suggestion(ui: &Ui, r: Rect, i: usize, row: &Row, picked: bool, pal: &Pal) ->
     } else {
         r
     };
-    let resp = hit(ui, click_r, ("sug", i));
+    let resp = hit(ui, click_r, ("sug", i)).button(&row.words);
     if over || resp.hovered() || picked {
         ui.painter().rect_filled(r, 0, pal.fill_hover);
     }
@@ -283,6 +286,7 @@ fn suggestion(ui: &Ui, r: Rect, i: usize, row: &Row, picked: bool, pal: &Pal) ->
             Rect::from_center_size(at, Vec2::splat(26.0)),
             ("sug-del", i),
         )
+        .button("Remove from search history")
         .on_hover_text("Remove from search history");
         let t = motion::hover(ui, cross.id, cross.hovered());
         ui.painter()

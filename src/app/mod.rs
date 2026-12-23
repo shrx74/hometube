@@ -5,6 +5,8 @@ mod connection;
 mod dialogs;
 mod messages;
 mod moving;
+#[cfg(test)]
+mod robot;
 mod search;
 mod settings;
 mod shortcuts;

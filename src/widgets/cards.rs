@@ -59,7 +59,7 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
     // Files that didn't come from here have no channel to show.
     let show_channel = with_face && !(v.author.is_empty() && v.author_id.is_empty());
     let with_face = show_channel && cx.store.data.settings.card_faces;
-    let r = hit(ui, rect, ("card", &v.id));
+    let r = hit(ui, rect, ("card", &v.id)).link_to(&v.title);
     let pic = screen_at(rect.min, rect.width());
     // A soft panel behind the card that is pointed at.
     let over = motion::hover(ui, r.id, ui.rect_contains_pointer(rect));
@@ -131,7 +131,7 @@ pub fn playlist_card(
     count: i64,
     sub: &str,
 ) -> Response {
-    let r = hit_one_of(ui, rect, ("list", title));
+    let r = hit_one_of(ui, rect, ("list", title)).link_to(title);
     let pic_rect = screen_at(rect.min, rect.width());
     playlist_thumb(ui, cx, pic_rect, pic, count);
     let y = pic_rect.bottom() + 12.0;
@@ -425,7 +425,7 @@ pub fn video_row(
 ) -> Response {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, row_height(pic_w)), Sense::hover());
-    let r = hit_one_of(ui, rect, ("row", &v.id));
+    let r = hit_one_of(ui, rect, ("row", &v.id)).link_to(&v.title);
     if !ui.is_rect_visible(rect) {
         return r;
     }
@@ -485,7 +485,7 @@ pub fn video_row(
 pub fn side_row(ui: &mut Ui, cx: &mut Cx, v: &Video) -> Response {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 94.0 + 8.0), Sense::hover());
-    let r = hit(ui, rect, ("side", &v.id));
+    let r = hit(ui, rect, ("side", &v.id)).link_to(&v.title);
     if !ui.is_rect_visible(rect) {
         return r;
     }

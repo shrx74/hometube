@@ -50,6 +50,15 @@ pub fn takes(ctx: &Context, key: Key, m: Modifiers) -> bool {
     }
 }
 
+/// Whether the keyboard has chosen something in this place, which then shows what it otherwise only
+/// shows when it is pointed at.
+pub fn inside(ui: &Ui, place: Rect) -> bool {
+    let ctx = ui.ctx();
+    chosen(ctx)
+        .and_then(|id| ctx.read_response(id))
+        .is_some_and(|r| r.layer_id == ui.layer_id() && place.expand(1.0).contains_rect(r.rect))
+}
+
 /// Call inside a page that scrolls: moves it when what was just chosen is cut off or near its edge.
 pub fn follow(ui: &Ui) {
     follow_along(ui, 1);

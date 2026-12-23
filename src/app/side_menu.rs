@@ -223,7 +223,7 @@ impl App {
         let tint = chosen.map(|p| tint_color(p.color_idx));
         let (r, _) = ui.allocate_exact_size(vec2(240.0, 36.0), Sense::hover());
         let r = Rect::from_min_size(r.min + vec2(12.0, 2.0), vec2(208.0, 32.0));
-        let resp = hit(ui, r, "guide-profile");
+        let resp = hit(ui, r, "guide-profile").button(&format!("Group: {name}"));
         ui.painter().rect_filled(
             r,
             round(8.0),
@@ -302,7 +302,7 @@ impl App {
             (ICON_KEYBOARD_ARROW_DOWN, "Show more")
         };
         let r = place(ui);
-        let resp = hit(ui, r, "more-subs");
+        let resp = hit(ui, r, "more-subs").button(label);
         let t = motion::hover(ui, resp.id, resp.hovered());
         ui.painter()
             .rect_filled(r, round(10.0), pal.fill_hover.gamma_multiply(t));
@@ -331,14 +331,14 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_clip_rect(all);
                 let t = motion::appear(ui.ctx(), Id::unique("drawer-in"), 0.2);
-                let back = ui.allocate_rect(all, Sense::click());
+                let back = ui.allocate_rect(all, Sense::CLICK);
                 ui.painter()
                     .rect_filled(all, 0, Color32::from_black_alpha((128.0 * t) as u8));
                 let panel = Rect::from_min_size(
                     all.min - vec2(240.0 * (1.0 - t), 0.0),
                     vec2(240.0, all.height()),
                 );
-                ui.interact(panel, ui.scope_id().with("drawer-panel"), Sense::click());
+                ui.interact(panel, ui.scope_id().with("drawer-panel"), Sense::CLICK);
                 ui.painter().rect_filled(panel, 0, self.pal.bg);
                 let top = pos2(panel.left() + 36.0, panel.top() + 28.0);
                 if icon_button(ui, top, ICON_MENU, &self.pal, "Close menu").clicked()
@@ -414,7 +414,8 @@ fn heading(ui: &mut Ui, label: &str, to: Option<Route>, pal: &Pal) -> Option<Rou
         18.0,
         pal.text,
     );
-    hit(ui, r, ("guide-h", label)).clicked().then_some(to)
+    let r = hit(ui, r, ("guide-h", label)).link_to(label);
+    r.clicked().then_some(to)
 }
 
 fn sub_row(ui: &mut Ui, cx: &mut Cx, s: &Sub, on: bool) -> egui::Response {

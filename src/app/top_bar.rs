@@ -34,7 +34,8 @@ impl App {
             ui,
             Rect::from_center_size(who, Vec2::splat(40.0)),
             "account",
-        );
+        )
+        .button("Profile and settings");
         self.my_face(ui, who, 32.0);
         let dark = pal.dark;
         let mut theme_change = false;
@@ -43,6 +44,7 @@ impl App {
         let mut switch_acct: Option<String> = None;
         dropdown(&r, 270.0, &pal, |ui| {
             let (h, resp) = ui.allocate_exact_size(vec2(270.0, 64.0), Sense::click());
+            let resp = resp.button("Manage profiles");
             self.my_face(ui, pos2(h.left() + 36.0, h.center().y), 40.0);
             let name = self.store.data.settings.name.trim().to_string();
             let fallback_name = self
@@ -155,6 +157,7 @@ impl App {
             Rect::from_min_size(at - vec2(4.0, 20.0), vec2(w + 36.0, 40.0)),
             "logo",
         )
+        .link_to("Home")
         .clicked()
     }
 }

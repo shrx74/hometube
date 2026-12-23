@@ -416,7 +416,11 @@ impl Lines<'_> {
         let (r, resp) = self
             .ui
             .allocate_exact_size(vec2(self.width, LINE), Sense::click());
-        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand).named(
+            egui::Role::MenuItem,
+            None,
+            format!("{label} {value}").trim(),
+        );
         let t = motion::hover(self.ui, resp.id, resp.hovered());
         let p = self.ui.painter();
         p.rect_filled(

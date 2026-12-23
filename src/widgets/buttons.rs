@@ -5,7 +5,7 @@ use super::*;
 /// A round button with just an icon.
 pub fn icon_button(ui: &Ui, center: Pos2, ic: MaterialIcon, pal: &Pal, tip: &str) -> Response {
     let rect = Rect::from_center_size(center, Vec2::splat(40.0));
-    let r = hit_one_of(ui, rect, ("icon", tip));
+    let r = hit_one_of(ui, rect, ("icon", tip)).button(tip);
     let t = motion::hover(ui, r.id, r.hovered() || r.is_pointer_button_down_on());
     if t > 0.0 {
         ui.painter()
@@ -65,7 +65,7 @@ pub fn pill_shaped(
 ) -> Response {
     let width = pill_width(ui, ic.is_some(), label);
     let rect = Rect::from_min_size(pos, vec2(width, 36.0));
-    let r = hit_one_of(ui, rect, ("pill", label));
+    let r = hit_one_of(ui, rect, ("pill", label)).button(label);
     let t = motion::hover(ui, r.id, r.hovered());
     let (fill, ink) = match tone {
         Tone::Soft => (mix(pal.fill, pal.fill_hover, t), pal.text),
@@ -106,7 +106,7 @@ pub fn chip_width(ui: &Ui, label: &str) -> f32 {
 
 pub fn chip(ui: &Ui, pos: Pos2, label: &str, on: bool, pal: &Pal) -> Response {
     let rect = Rect::from_min_size(pos, vec2(chip_width(ui, label), 32.0));
-    let r = hit(ui, rect, ("chip", label));
+    let r = hit(ui, rect, ("chip", label)).choice(on, label);
     let t = motion::hover(ui, r.id, r.hovered());
     let sel = motion::hover(ui, r.id.with("on"), on);
     let fill = mix(mix(pal.fill, pal.fill_hover, t), pal.strong, sel);
@@ -195,10 +195,11 @@ pub fn paint_switch(ui: &Ui, rect: Rect, on: bool, id: Id, over: f32, pal: &Pal)
 }
 
 /// An on/off switch in HomeTube's sleek YouTube style.
-pub fn switch(ui: &Ui, rect: Rect, on: bool, id: Id, pal: &Pal) -> Response {
+pub fn switch(ui: &Ui, rect: Rect, on: bool, id: Id, name: &str, pal: &Pal) -> Response {
     let r = ui
         .interact(rect, id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .tick(on, name);
     let over = motion::hover(ui, id, r.hovered());
     paint_switch(ui, rect, on, id, over, pal);
     r

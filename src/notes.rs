@@ -59,7 +59,7 @@ pub fn time_chip(
         &spec(medium(13.0), ink, 120.0, 1, 18.0),
     );
     let r = Rect::from_min_size(at, vec2(32.0 + g.size().x + 12.0, 30.0));
-    let b = hit(ui, r, ("time-chip", salt));
+    let b = hit(ui, r, ("time-chip", salt)).tick(timed, &label);
     let t = motion::hover(ui, b.id, b.hovered());
     let back = if timed {
         pal.link.gamma_multiply(0.16 + 0.08 * t)
@@ -176,6 +176,7 @@ pub fn compose(
             .desired_width(inner.width())
             .align(egui::Align2::LEFT_CENTER),
     );
+    name_field(&edit, hint);
     if edge {
         edit.request_focus();
     }
@@ -185,7 +186,8 @@ pub fn compose(
         ui,
         Rect::from_center_size(spot, vec2(32.0, 32.0)),
         ("note-save", salt),
-    );
+    )
+    .button("Save the note");
     let t = motion::hover(ui, b.id, b.hovered() && ready);
     let on = motion::hover(ui, b.id.with("ready"), !s.text.trim().is_empty());
     ui.painter().circle_filled(
@@ -294,7 +296,7 @@ pub fn fold_line(
     if !open {
         line.set_right(pill.right() + 12.0 + words.size().x);
     }
-    let b = hit(ui, line, ("notes-fold", video));
+    let b = hit(ui, line, ("notes-fold", video)).tick(open, "Show the notes");
     let over = motion::hover(ui, b.id, b.hovered());
     ui.painter().rect_filled(
         pill,
@@ -394,8 +396,9 @@ pub fn rows(
         let id = ui.scope_id().with(("note", &n.id));
         let row = ui
             .interact(r, id, Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let over = ui.rect_contains_pointer(r);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .button(&n.text);
+        let over = ui.rect_contains_pointer(r) || crate::focus::inside(ui, r);
         let t = motion::hover(ui, id, over);
         ui.painter()
             .rect_filled(r, round(8.0), pal.fill_hover.gamma_multiply(t * 0.6));
@@ -437,7 +440,8 @@ pub fn rows(
                     ui,
                     Rect::from_center_size(c, vec2(28.0, 28.0)),
                     ("note-do", &n.id, i),
-                );
+                )
+                .button(tip);
                 let bt = motion::hover(ui, b.id, b.hovered());
                 icon(
                     ui.painter(),

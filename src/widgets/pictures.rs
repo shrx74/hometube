@@ -31,7 +31,8 @@ pub(super) fn thumb_save_button(
     let btn_rect = Rect::from_min_size(pic.min + vec2(6.0, 6.0), vec2(28.0, 28.0));
     let save_btn = ui
         .interact(btn_rect, save_id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .button("Save to playlist");
     let bg = if save_btn.hovered() || was_open {
         Color32::from_black_alpha(230)
     } else {

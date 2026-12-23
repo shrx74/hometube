@@ -306,7 +306,9 @@ fn queue_row(ui: &mut Ui, cx: &mut Cx, width: f32, w: &Watch, i: usize) -> Optio
     let v = w.queue.get(i)?;
     let pal = cx.pal;
     let (r, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let resp = resp
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .choice(i == w.queue_at, &v.title);
     if !ui.is_rect_visible(r) {
         return None;
     }
@@ -377,7 +379,7 @@ fn small_button(ui: &Ui, pal: &Pal, r: Rect, i: usize, what: Press) -> bool {
     };
     let center = pos2(r.right() - from_right, r.center().y);
     let br = Rect::from_center_size(center, Vec2::splat(22.0));
-    let hr = hit(ui, br, (salt, i)).on_hover_text(tip);
+    let hr = hit(ui, br, (salt, i)).button(tip).on_hover_text(tip);
     let t = motion::hover(ui, hr.id, hr.hovered());
     ui.painter()
         .circle_filled(center, 11.0, pal.fill.gamma_multiply(t));

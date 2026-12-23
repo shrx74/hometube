@@ -715,7 +715,7 @@ impl App {
                 for (id, name, secs, short) in all.iter().take(10) {
                     let (r, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-                    let resp = hit(ui, r, ("top", id));
+                    let resp = hit(ui, r, ("top", id)).link_to(name);
                     let t = motion::hover(ui, resp.id, resp.hovered());
                     ui.painter().rect_filled(
                         r.expand2(vec2(12.0, 0.0)),

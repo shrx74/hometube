@@ -219,7 +219,7 @@ pub(super) fn link_pill(
         &spec(medium(14.0), pal.link, 300.0, 1, 20.0),
     );
     let rect = Rect::from_min_size(pos, vec2(g.size().x + 58.0, 36.0));
-    let r = hit(ui, rect, ("link-pill", salt));
+    let r = hit(ui, rect, ("link-pill", salt)).button(label);
     {
         let t = motion::hover(ui, r.id, r.hovered());
         ui.painter().rect_filled(

@@ -7,7 +7,7 @@ use crate::store::{Settings, Sub};
 use crate::theme::*;
 use crate::util::*;
 use crate::widgets::*;
-use eframe::egui::{pos2, vec2, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, pos2, vec2, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
 
@@ -280,7 +280,7 @@ impl App {
             let look = spec(medium(16.0), ink, 300.0, 1, 22.0);
             let g = galley(ui.painter(), label, &look);
             let t = Rect::from_min_size(pos2(x, r.top()), vec2(g.size().x, 48.0));
-            let resp = hit(ui, t, ("tab", i));
+            let resp = hit(ui, t, ("tab", i)).named(egui::Role::Tab, Some(i == on), label);
             let under = t.bottom() - 2.0..=t.bottom();
             if i == on {
                 let id = ui.scope_id().with(("tab-line", &ch.id));

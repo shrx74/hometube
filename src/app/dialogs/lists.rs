@@ -177,6 +177,7 @@ impl App {
                 )
             })
             .inner;
+        name_field(&edit, "What to remember");
         if motion::appear(ui.ctx(), Id::unique("note-focus"), 0.01) < 1.0
             || !edit.has_focus() && ui.input(|i| i.pointer.any_released())
         {
@@ -188,6 +189,7 @@ impl App {
 /// A line with a box to tick. True when it was pressed.
 fn tick_row(ui: &mut Ui, label: &str, on: bool, pal: &Pal) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(WIDE, 40.0), Sense::click());
+    let resp = resp.tick(on, label);
     let t = motion::hover(ui, resp.id, resp.hovered());
     ui.painter().rect_filled(
         r.expand2(vec2(8.0, 0.0)),

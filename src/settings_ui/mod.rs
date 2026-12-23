@@ -304,7 +304,11 @@ impl App {
                         r.min + vec2(10.0, 1.0),
                         vec2(rail.width() - 20.0, 40.0),
                     );
-                    let resp = hit(ui, hit_r, ("stab", tab.id));
+                    let resp = hit(ui, hit_r, ("stab", tab.id)).named(
+                        egui::Role::Tab,
+                        Some(on),
+                        tab.label,
+                    );
                     let t = motion::hover(ui, resp.id, resp.hovered() && !on);
                     if t > 0.0 {
                         ui.painter().rect_filled(

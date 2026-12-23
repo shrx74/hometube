@@ -268,10 +268,9 @@ fn toggle_cell(ui: &Ui, r: Rect, label: &str, about: &str, value: &mut bool, pal
     let id = ui.scope_id().with(("toggle", label));
     let resp = ui
         .interact(r, id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .tick(*value, label);
     mark(ui, r, label, about, pal);
-    let on = *value;
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
     let t = motion::hover(ui, id, resp.hovered() || resp.has_focus());
     if t > 0.0 {
         ui.painter().rect_filled(
@@ -375,6 +374,8 @@ pub fn slider_row(
     let resp = ui
         .interact(track, id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
+    let said = f64::from(*value);
+    resp.widget_info(|| egui::WidgetInfo::slider(true, said, label));
 
     let rest = 7.5;
     let x0 = track.left() + rest;
@@ -539,6 +540,8 @@ pub fn stepper_row(
             ui.scope_id().with(("step", id_salt, tip)),
             Sense::click(),
         );
+        let name = format!("{label}: {tip}");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
         let over = enabled && (resp.hovered() || resp.is_pointer_button_down_on());
         ui.painter()
             .circle_filled(c, btn / 2.0, if over { pal.fill_hover } else { pal.fill });
@@ -587,7 +590,8 @@ pub fn stepper_row(
                 ui.scope_id().with(("step-reset", id_salt)),
                 Sense::click(),
             )
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .button(&format!("{label}: Reset"));
         let t = motion::hover(ui, resp.id, resp.hovered());
         ui.painter()
             .rect_filled(rect, round(16.0), pal.fill_hover.gamma_multiply(t));
@@ -601,10 +605,11 @@ pub fn stepper_row(
 }
 
 /// The closed box of a menu: current choice and an arrow that turns while it is open.
-fn menu_box(ui: &Ui, at: Rect, id: egui::Id, current: &str, pal: &Pal) -> Response {
+fn menu_box(ui: &Ui, at: Rect, id: egui::Id, label: &str, current: &str, pal: &Pal) -> Response {
     let resp = ui
         .interact(at, id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .button(&format!("{label}: {current}"));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let t = motion::hover(ui, id, resp.hovered() || open);
     ui.painter().rect(
@@ -644,7 +649,7 @@ pub fn dropdown_row(
     let (_, at) = lay_row(ui, label, about, vec2(CONTROL_W, CONTROL_H), pal);
     let id = ui.scope_id().with(("dd", id_salt));
     let current = options.get(selected).copied().unwrap_or("Custom");
-    let resp = menu_box(ui, at, id, current, pal);
+    let resp = menu_box(ui, at, id, label, current, pal);
     let mut picked = None;
     crate::widgets::dropdown(&resp, at.width(), pal, |ui| {
         egui::ScrollArea::vertical()
@@ -664,6 +669,7 @@ pub fn dropdown_row(
 /// A line of a menu where one is chosen. The names stay aligned, chosen or not.
 pub fn choice_item(ui: &mut Ui, on: bool, label: &str, pal: &Pal) -> bool {
     let (rect, r, _) = menu_line(ui, ui.available_width(), pal);
+    let r = r.choice(on, label);
     if on {
         icon(
             ui.painter(),
@@ -739,9 +745,14 @@ fn segments_size(ui: &Ui, options: &[&str], compact: bool) -> Vec2 {
 }
 
 /// Buttons side by side of which one is on; the highlight slides to the new choice.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one thing about the buttons"
+)]
 fn segments(
     ui: &Ui,
     id: egui::Id,
+    label: &str,
     at: Rect,
     options: &[&str],
     selected: usize,
@@ -766,7 +777,8 @@ fn segments(
         .map(|i| {
             let r = ui
                 .interact(cell(i as f32), id.with(i), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .choice(i == selected, &format!("{label}: {}", options[i]));
             let t = motion::hover(ui, id.with(i), r.hovered() && i != selected);
             if t > 0.0 {
                 ui.painter().rect_filled(
@@ -815,7 +827,7 @@ pub fn segmented_row(
     let size = segments_size(ui, options, false);
     let (_, at) = lay_row(ui, label, about, size, pal);
     let id = ui.scope_id().with(("seg", id_salt));
-    segments(ui, id, at, options, selected, false, pal)
+    segments(ui, id, label, at, options, selected, false, pal)
 }
 
 /// "Skip", "Show" and "Off" stand in this order; the settings count them the other way round.
@@ -846,7 +858,9 @@ pub fn kind_row(ui: &mut Ui, i: usize, mode: u8, pal: &Pal) -> Option<u8> {
         },
     );
     let id = ui.scope_id().with(("sb-kind", i));
-    segments(ui, id, row.1, &labels, turned(mode.into()), true, pal).map(|j| turned(j) as u8)
+    let on = turned(mode.into());
+    let picked = segments(ui, id, k.label, row.1, &labels, on, true, pal);
+    picked.map(|j| turned(j) as u8)
 }
 
 /// Black or white, whichever is seen better on this colour.
@@ -887,7 +901,8 @@ pub fn swatch_row(
                 id,
                 Sense::click(),
             )
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .choice(i == selected, &format!("{label}: {name}"));
         let on = motion::hover(ui, id.with("on"), i == selected);
         let over = motion::hover(ui, id, r.hovered());
         let rad = dot / 2.0 - 1.0 - 3.0 * on + 1.0 * over * (1.0 - on);
@@ -953,7 +968,8 @@ pub fn theme_tiles(
                     id,
                     Sense::click(),
                 )
-                .on_hover_cursor(CursorIcon::PointingHand);
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .choice(t.id == current, t.name);
             let on = t.id == current;
             let sel = motion::hover(ui, id.with("on"), on);
             let over = motion::hover(ui, id, resp.hovered());
@@ -1034,7 +1050,8 @@ pub fn action_row(
     let mut x = at.left();
     let mut out = Vec::new();
     for ((ic, name, tone), w) in buttons.iter().zip(&widths) {
-        out.push(pill(ui, pos2(x, at.top()), *ic, name, *tone, pal));
+        let b = pill(ui, pos2(x, at.top()), *ic, name, *tone, pal);
+        out.push(b.button(&format!("{label}: {name}")));
         x += w + gap;
     }
     out
@@ -1065,7 +1082,9 @@ pub fn field_row(
 ) -> Response {
     let w = field_width(ui, label);
     let (_, at) = lay_row(ui, label, about, vec2(w, 40.0), pal);
-    field_at(ui, at, (label, "field"), hint, value, pal)
+    let r = field_at(ui, at, (label, "field"), hint, value, pal);
+    name_field(&r, label);
+    r
 }
 
 /// Like `field_row`, for things that only count once they are saved: a Save button shows as soon
@@ -1088,13 +1107,15 @@ pub fn saved_field_row(
     let mut field = at;
     field.max.x -= (bw + 8.0) * t;
     let r = field_at(ui, field, (label, "field"), hint, value, pal);
+    name_field(&r, label);
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let mut press = false;
     if t > 0.5 {
         let b = Rect::from_min_size(pos2(at.right() - bw, at.top() + 2.0), vec2(bw, 36.0));
         let br = ui
             .interact(b, id, Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .button(&format!("{label}: Save"));
         let over = motion::hover(ui, id.with("b"), br.hovered());
         ui.painter()
             .rect_filled(b, round(18.0), mix(pal.strong, pal.on_strong, over * 0.15));
@@ -1141,6 +1162,7 @@ pub fn field_at(
             .desired_width(inner.width())
             .align(Align2::LEFT_CENTER),
     );
+    name_field(&r, hint);
     if edge {
         r.request_focus();
     }
@@ -1174,7 +1196,8 @@ pub fn tags(ui: &mut Ui, labels: &[String], tip: &str, pal: &Pal) -> Option<usiz
         let id = ui.scope_id().with(("tag", l));
         let resp = ui
             .interact(b, id, Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .button(&format!("{tip}: {l}"));
         let t = motion::hover(ui, id, resp.hovered());
         ui.painter()
             .rect_filled(b, round(16.0), mix(pal.fill, pal.fill_hover, t));
@@ -1295,7 +1318,8 @@ pub fn keys_row(
             ui,
             Rect::from_center_size(c, Vec2::splat(24.0)),
             (label, tip),
-        );
+        )
+        .button(&format!("{label}: {tip}"));
         let t = motion::hover(ui, b.id.with("row"), shown || b.hovered());
         let h = motion::hover(ui, b.id, b.hovered());
         icon(
@@ -1337,6 +1361,7 @@ pub fn keys_row(
             (label, "key", combo),
         );
         let caps = crate::keys::caps(combo);
+        let b = b.button(&format!("{label}: {}", caps.join(" + ")));
         combo_at(ui, pos2(x, at.center().y), &caps, plus, pal);
         let t = motion::hover(ui, b.id, b.hovered());
         ui.painter().rect_stroke(

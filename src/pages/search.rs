@@ -211,7 +211,7 @@ fn filter_panel(ui: &mut Ui, f: &mut Filters, pal: &Pal) {
         for (j, (label, on)) in rows.into_iter().enumerate() {
             let y = r.top() + 76.0 + j as f32 * 34.0;
             let row = Rect::from_min_size(pos2(x - 8.0, y - 4.0), vec2(152.0, 30.0));
-            let resp = hit(ui, row, ("filter", i, j));
+            let resp = hit(ui, row, ("filter", i, j)).choice(on, label);
             if resp.hovered() || on {
                 ui.painter().rect_filled(
                     row,
@@ -292,7 +292,7 @@ fn channel_facts(c: &Channel) -> String {
 fn channel_row(ui: &mut Ui, cx: &mut Cx, c: &Channel, pic_w: f32) {
     let pal = cx.pal;
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 168.0), Sense::hover());
-    let resp = hit(ui, r, ("chan", &c.id));
+    let resp = hit(ui, r, ("chan", &c.id)).link_to(&c.name);
     if !ui.is_rect_visible(r) {
         return;
     }
@@ -350,7 +350,7 @@ fn playlist_row(ui: &mut Ui, cx: &mut Cx, p: &Playlist, pic_w: f32) {
     let h = pic_w * 9.0 / 16.0;
     ui.add_space(8.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + 16.0), Sense::hover());
-    let resp = hit(ui, r, ("plist", &p.id));
+    let resp = hit(ui, r, ("plist", &p.id)).link_to(&p.title);
     if !ui.is_rect_visible(r) {
         return;
     }

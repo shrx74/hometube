@@ -108,7 +108,8 @@ impl App {
             spec(medium(14.0), WHITE, rect.width() - 190.0, 1, 20.0),
         )
         .x;
-        if hit(ui, at.expand2(vec2(nw, 0.0)), "short-by").clicked() {
+        let by = hit(ui, at.expand2(vec2(nw, 0.0)), "short-by").link_to(&shown.author);
+        if by.clicked() {
             cx.acts
                 .push(Act::Go(Route::Channel(shown.author_id.clone())));
         }
@@ -128,7 +129,7 @@ impl App {
         let pal = self.pal;
         let mut c = pos2(rect.right() + 40.0, rect.bottom() - 48.0);
         let mut button = |salt: i32, ic: MaterialIcon, label: &str| {
-            let r = round_button(ui, &pal, c, 24.0, ic, ("short-btn", salt));
+            let r = round_button(ui, &pal, c, 24.0, ic, ("short-btn", salt), label);
             ui.painter().text(
                 c + vec2(0.0, 36.0),
                 Align2::CENTER_CENTER,
@@ -165,15 +166,16 @@ impl App {
     /// Whether to go to the next (1) or the previous short (-1), by button, wheel or arrow keys.
     fn short_step(&mut self, ui: &Ui, view: Rect, at: usize, count: usize) -> i32 {
         let mut step = 0;
-        for (dy, ic, by) in [
-            (-34.0, ICON_ARROW_UPWARD, -1),
-            (34.0, ICON_ARROW_DOWNWARD, 1),
+        for (dy, ic, by, name) in [
+            (-34.0, ICON_ARROW_UPWARD, -1, "Previous Short"),
+            (34.0, ICON_ARROW_DOWNWARD, 1, "Next Short"),
         ] {
             if stepped(at, by, count).is_none() {
                 continue;
             }
             let c = pos2(view.right() - 44.0, view.center().y + dy);
-            if round_button(ui, &self.pal, c, 28.0, ic, ("short-step", by)).clicked() {
+            let b = round_button(ui, &self.pal, c, 28.0, ic, ("short-step", by), name);
+            if b.clicked() {
                 step = by;
             }
         }
@@ -234,12 +236,14 @@ fn round_button(
     radius: f32,
     ic: MaterialIcon,
     salt: (&str, i32),
+    name: &str,
 ) -> Response {
     let r = hit(
         ui,
         Rect::from_center_size(c, Vec2::splat(radius * 2.0)),
         salt,
-    );
+    )
+    .button(name);
     let t = motion::hover(ui, r.id, r.hovered());
     ui.painter()
         .circle_filled(c, radius, mix(pal.fill, pal.fill_hover, t));

@@ -41,6 +41,7 @@ fn secret_field(
             .desired_width(inner.width())
             .align(Align2::LEFT_CENTER),
     );
+    name_field(&resp, hint);
     if edge {
         resp.request_focus();
     }

@@ -1,0 +1,493 @@
+//! Tests only: the whole app without a window, driven the way a person with a keyboard, a mouse
+//! or a screen reader would. The server it talks to is an invented one inside the test.
+
+use super::{App, Dialog, Options};
+use crate::widgets::{Act, Route};
+use eframe::egui::accesskit::{Action, Node, NodeId, Role, Toggled};
+use eframe::egui::{self, pos2, vec2, Event, Key, Modifiers, Pos2, Rect, Vec2};
+use eframe::App as _;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+/// What the invented server is like.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mood {
+    Fine,
+    /// Answers, but has nothing to give.
+    Empty,
+    Failing,
+    /// Never answers a question about videos.
+    Silent,
+}
+
+pub fn video(n: usize) -> Value {
+    json!({
+        "type": "video", "title": format!("Invented video {n}"), "videoId": format!("demo{n:07}"),
+        "author": format!("Channel {}", n % 3), "authorId": format!("UC{:022}", n % 3),
+        "authorVerified": n.is_multiple_of(2), "description": "Made up", "viewCount": 1200 + n,
+        "published": 1_700_000_000u64 + n as u64, "lengthSeconds": 60 + n, "liveNow": n == 7,
+    })
+}
+
+fn answer(path: &str) -> Value {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let parts: Vec<&str> = path.trim_matches('/').split('/').skip(2).collect();
+    let videos = || (0..12).map(video).collect::<Vec<_>>();
+    match parts.as_slice() {
+        ["search", "suggestions"] => json!({"suggestions": ["cabin", "cabin music"]}),
+        ["search"] if query.contains("page=1") || !query.contains("page=") => {
+            let mut all = videos();
+            all.insert(
+                0,
+                json!({"type": "channel", "author": "Channel 1", "subCount": 1000,
+                "authorId": format!("UC{:022}", 1), "description": "Quiet places"}),
+            );
+            all.insert(
+                3,
+                json!({"type": "playlist", "title": "Weekend builds", "author": "Channel 1",
+                "playlistId": "PLdemo", "videoCount": 12, "videos": [video(3), video(4)]}),
+            );
+            all.into()
+        }
+        ["search"] => json!([]),
+        ["videos", id] => {
+            let n = id.trim_start_matches("demo").parse().unwrap_or(0);
+            let mut v = video(n);
+            v["likeCount"] = json!(1);
+            v["subCountText"] = json!("1.2M");
+            v["description"] =
+                json!("See https://example.org\n0:00 Opening\n0:12 The middle\n0:30 The end");
+            v["liveNow"] = json!(false);
+            v["captions"] =
+                json!([{"label": "English", "language_code": "en", "url": "/api/v1/captions/x"}]);
+            v["recommendedVideos"] = (n + 1..n + 8).map(video).collect();
+            v
+        }
+        ["comments", _] => {
+            let one = |i: usize| {
+                json!({"author": format!("@viewer{i}"), "authorId": format!("UC{:022}", 9),
+                "content": "The part at 0:30 is lovely", "publishedText": "2 days ago",
+                "likeCount": i, "commentId": i.to_string(),
+                "replies": {"replyCount": 3, "continuation": "r1"}})
+            };
+            let more = (!query.contains("continuation")).then_some("c2");
+            json!({"commentCount": 30, "comments": (0..4).map(one).collect::<Vec<_>>(), "continuation": more})
+        }
+        ["playlists", _] => {
+            json!({"title": "Weekend builds", "author": "Channel 1", "videoCount": 12, "videos": videos()})
+        }
+        ["channels", _, "playlists"] => {
+            json!({"playlists": [{"type": "playlist", "title": "Weekend builds",
+            "author": "Channel 1", "playlistId": "PLdemo", "videoCount": 12, "videos": [video(3)]}]})
+        }
+        ["channels", _, _] => json!({"videos": videos()}),
+        ["channels", id] => json!({"author": "Channel 1", "authorId": id, "subCount": 1000,
+            "description": "Quiet places.\nNew video every week.", "tabs": ["videos", "playlists"], "latestVideos": videos()}),
+        _ => json!([]),
+    }
+}
+
+/// Starts a server and says where it is.
+fn serve(mood: Mood) -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut c = c;
+                let lines = BufReader::new(c.try_clone().unwrap()).lines();
+                let lines = lines.map_while(Result::ok).take_while(|l| !l.is_empty());
+                let lines: Vec<String> = lines.collect();
+                let Some(path) = lines.first().and_then(|l| l.split(' ').nth(1)) else {
+                    return;
+                };
+                let (mut status, mut body) = (200, answer(path));
+                if path.contains("/stats") {
+                    body = json!({"software": {"name": "invidious", "version": "invented"}});
+                } else if !path.starts_with("/api/v1/") || mood == Mood::Failing {
+                    (status, body) = (500, json!({"error": "Something broke on the server"}));
+                } else if mood == Mood::Empty && !path.contains("/videos/") {
+                    body = json!([]);
+                } else if mood == Mood::Silent {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+                let body = body.to_string();
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    at
+}
+
+/// One thing a screen reader finds on the page.
+#[derive(Clone, Debug)]
+pub struct Thing {
+    pub id: NodeId,
+    pub role: Role,
+    pub name: String,
+    pub on: Option<bool>,
+    /// It can be pressed, also with the keyboard.
+    pub press: bool,
+    pub rect: Rect,
+}
+
+pub struct Robot {
+    pub ctx: egui::Context,
+    pub app: App,
+    pub size: Vec2,
+    /// What the last frame said to a screen reader.
+    pub things: Vec<Thing>,
+    pub focus: Option<NodeId>,
+    /// Every line of letters in the last frame, and where it was drawn.
+    pub words: Vec<(String, Rect)>,
+    dir: PathBuf,
+    time: f64,
+}
+
+impl Drop for Robot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Robot {
+    /// Starts the app on a new, empty library that `fill` puts something into.
+    pub fn with(mood: Mood, fill: impl FnOnce(&mut App)) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("hometube-robot-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(dir.join("downloads")).unwrap();
+        let opts = Options {
+            screenshot: Some(dir.join("never.png")),
+            frames: u64::MAX,
+            writes: true,
+            silent: true,
+            server: Some(serve(mood)),
+            data_dir: Some(dir.clone()),
+            download_dir: Some(dir.join("downloads")),
+            open: Some("history".into()),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        crate::focus::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = App::new(&ctx, None, opts, None, None);
+        app.store.data.settings.no_shorts = true;
+        app.store.data.settings.sponsor_block = false;
+        app.store.data.settings.strict_server_only = true;
+        fill(&mut app);
+        let mut robot = Self {
+            ctx,
+            app,
+            size: vec2(1440.0, 900.0),
+            things: Vec::new(),
+            focus: None,
+            words: Vec::new(),
+            dir,
+            time: 1.0,
+        };
+        robot.until("the server is found", |r| r.app.up());
+        robot
+    }
+
+    /// Draws one frame after these events.
+    pub fn frame(&mut self, events: Vec<Event>) {
+        self.time += 0.1;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.time),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let mut window = eframe::Frame::_new_kittest();
+        let app = &mut self.app;
+        app.logic(&self.ctx, &mut window);
+        let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, &mut window));
+        out.textures_delta.clear();
+        self.words.clear();
+        for s in &out.shapes {
+            read(&s.shape, s.clip_rect, &mut self.words);
+        }
+        if let Some(tree) = out.platform_output.accesskit_update {
+            self.focus = Some(tree.focus);
+            self.things = tree.nodes.iter().map(|(id, n)| thing(*id, n)).collect();
+        }
+    }
+
+    pub fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.frame(vec![]);
+        }
+    }
+
+    /// Draws until something has happened.
+    pub fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let began = Instant::now();
+        loop {
+            self.frame(vec![]);
+            if done(self) {
+                break;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "waited in vain until {what}: {:?}",
+                self.words
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.frames(4);
+    }
+
+    pub fn go(&mut self, to: Route) {
+        self.app.acts.push(Act::Go(to));
+        self.frames(6);
+    }
+
+    pub fn ask(&mut self, dialog: Dialog) {
+        self.app.ask.dialog = Some(dialog);
+        self.frames(6);
+    }
+
+    pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        for pressed in [true, false] {
+            let held = if pressed { modifiers } else { Modifiers::NONE };
+            let press = Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: held,
+            };
+            self.frame(vec![Event::ModifiersChanged(held), press]);
+        }
+        self.frames(2);
+    }
+
+    pub fn click(&mut self, at: Pos2) {
+        self.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.frame(vec![Event::PointerMoved(pos2(1.0, 1.0))]);
+        self.frames(6);
+    }
+
+    /// What goes by this name, if there is anything.
+    pub fn find(&self, name: &str) -> Option<&Thing> {
+        self.things.iter().find(|t| t.name == name && t.press)
+    }
+
+    /// Presses what goes by this name.
+    pub fn press(&mut self, name: &str) {
+        let Some(t) = self.find(name) else {
+            let all: Vec<&str> = self.things.iter().map(|t| t.name.as_str()).collect();
+            panic!("there is no {name:?} in {all:?}");
+        };
+        self.click(t.rect.center());
+    }
+}
+
+fn thing(id: NodeId, n: &Node) -> Thing {
+    let r = n.bounds().unwrap_or_default();
+    Thing {
+        id,
+        role: n.role(),
+        name: n.label().unwrap_or_default().to_string(),
+        on: n.toggled().map(|t| t == Toggled::True),
+        press: n.supports_action(Action::Click) && n.supports_action(Action::Focus),
+        rect: Rect::from_min_max(
+            pos2(r.x0 as f32, r.y0 as f32),
+            pos2(r.x1 as f32, r.y1 as f32),
+        ),
+    }
+}
+
+fn read(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+    match s {
+        egui::Shape::Vec(all) => all.iter().for_each(|s| read(s, clip, out)),
+        egui::Shape::Text(t) => {
+            let at = t.galley.rect.translate(t.pos.to_vec2());
+            if clip.intersects(at) && !t.galley.is_empty() && t.opacity_factor > 0.05 {
+                out.push((t.galley.job.text.clone(), at));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn library(app: &mut App) {
+        let v = |n: usize| crate::api::Video {
+            id: format!("demo{n:07}"),
+            title: format!("Invented video {n}"),
+            author: format!("Channel {}", n % 3),
+            author_id: format!("UC{:022}", n % 3),
+            length: 60,
+            ..Default::default()
+        };
+        for n in 0..3 {
+            app.store.toggle_sub(crate::store::Sub {
+                id: format!("UC{n:022}"),
+                name: format!("Channel {n}"),
+                avatar: String::new(),
+            });
+            app.store.toggle_later(&v(n));
+            app.store.toggle_liked(&v(n + 3));
+        }
+        app.store.new_list("Rainy days", Some(&v(1)));
+        app.store.add_note(&v(0), 12.0, "The joint");
+        app.store.create_profile("Tech", 0);
+    }
+
+    /// Everything that can be pressed but doesn't say what it is.
+    fn nameless(r: &Robot) -> Vec<String> {
+        let unnamed = |t: &&Thing| t.press && (t.name.trim().is_empty() || t.role == Role::Unknown);
+        let say = |t: &Thing| format!("{:?} {:?} {:?} at {:?}", t.id, t.role, t.name, t.rect);
+        r.things.iter().filter(unnamed).map(say).collect()
+    }
+
+    #[test]
+    fn a_screen_reader_gets_a_name_for_everything_that_can_be_pressed() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let list = r.app.store.data.lists[0].id.clone();
+        let mut missing = Vec::new();
+        let settings = (0..=11).map(|_| Route::Settings);
+        for (n, page) in settings
+            .chain([
+                Route::Home,
+                Route::Subscriptions,
+                Route::Search("cabin".into()),
+                Route::History,
+                Route::You,
+                Route::Playlists,
+                Route::Later,
+                Route::Liked,
+                Route::List(list),
+                Route::Playlist("PLdemo".into()),
+                Route::Channel(format!("UC{:022}", 1)),
+                Route::Downloads,
+                Route::Stats,
+                Route::Server,
+                Route::Watch("demo0000001".into()),
+            ])
+            .enumerate()
+        {
+            r.app.prefs.tab = n;
+            r.go(page.clone());
+            std::thread::sleep(Duration::from_millis(300));
+            r.frames(8);
+            let all = nameless(&r);
+            if !all.is_empty() {
+                missing.push(format!(
+                    "{page:?}: {} of {}\n  {}",
+                    all.len(),
+                    r.things.len(),
+                    all.join("\n  ")
+                ));
+            }
+        }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn a_screen_reader_gets_a_name_for_everything_in_windows_and_menus() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let v = r.app.store.data.later[0].clone();
+        let list = r.app.store.data.lists[0].id.clone();
+        let account = r.app.store.active_account_id.clone();
+        let draft = crate::notes::Draft {
+            video: v.clone(),
+            id: None,
+            at: 4.0,
+        };
+        let mut missing = Vec::new();
+        let mut look = |r: &Robot, what: &str| {
+            let all = nameless(r);
+            if !all.is_empty() {
+                missing.push(format!("{what}\n  {}", all.join("\n  ")));
+            }
+        };
+        for (i, dialog) in [
+            Dialog::SaveTo(v.clone()),
+            Dialog::NewList(None),
+            Dialog::RenameList(list.clone()),
+            Dialog::DeleteList(list),
+            Dialog::ClearHistory,
+            Dialog::NewProfile,
+            Dialog::NewAccount,
+            Dialog::EditAccount(account.clone()),
+            Dialog::DeleteAccount(account),
+            Dialog::Note(Box::new(draft)),
+            Dialog::ClearStats,
+            Dialog::Limit(false),
+            Dialog::Break(4000.0, true),
+            Dialog::Notes(vec!["Something happened".into()]),
+            Dialog::Password(crate::lock::PassDo::Set),
+            Dialog::Password(crate::lock::PassDo::Change),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let what = format!("window {i}");
+            r.ask(dialog);
+            look(&r, &what);
+            r.app.ask.dialog = None;
+            r.frames(4);
+        }
+        for button in [
+            "Notifications",
+            "Profile and settings",
+            "More for Invented video 2",
+        ] {
+            r.go(Route::Later);
+            r.press(button);
+            assert!(r.things.iter().any(|t| t.role == Role::MenuItem) || button == "Notifications");
+            look(&r, button);
+            r.key(Key::Escape, Modifiers::NONE);
+        }
+        r.go(Route::Watch(v.id.clone()));
+        r.until("the video's page is there", |r| r.find("Share").is_some());
+        for button in ["Share", "Save", "More", "Download"] {
+            r.press(button);
+            look(&r, button);
+            r.key(Key::Escape, Modifiers::NONE);
+        }
+        r.size = vec2(600.0, 700.0);
+        r.go(Route::Later);
+        r.press("Menu");
+        look(&r, "the menu as a drawer");
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn a_menu_says_what_is_chosen_in_it() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Settings);
+        let start = r
+            .find("Start page: Home")
+            .expect("the box of the menu")
+            .clone();
+        r.click(start.rect.center());
+        let home = r.find("Home").filter(|t| t.role == Role::RadioButton);
+        assert_eq!(home.and_then(|t| t.on), Some(true));
+        let shorts = r.find("Block Shorts").expect("a switch");
+        assert_eq!((shorts.role, shorts.on), (Role::CheckBox, Some(true)));
+    }
+}

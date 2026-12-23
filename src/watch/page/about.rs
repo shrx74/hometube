@@ -107,7 +107,8 @@ fn title(ui: &mut Ui, cx: &mut Cx, width: f32, w: &mut Watch) {
     );
     let hr = Rect::from_min_size(r.min + vec2(0.0, 4.0), g.size());
     ui.painter().galley(hr.min, g, pal.link);
-    if hit(ui, hr.expand(4.0), "dearrow-toggle").clicked() {
+    let other = hit(ui, hr.expand(4.0), "dearrow-toggle").button(label);
+    if other.clicked() {
         w.show_original_branding = !original;
     }
 }
@@ -226,7 +227,7 @@ fn channel_and_buttons(ui: &mut Ui, cx: &mut Cx, width: f32, w: &Watch, pos: Opt
     let r = pill(ui, at, Some(ic), "Save", Tone::Soft, &pal);
     save_to_menu(&r, cx, &kept.own);
     at.x += save_w + 8.0;
-    let r = pill(ui, at, Some(ICON_MORE_HORIZ), "", Tone::Soft, &pal);
+    let r = pill(ui, at, Some(ICON_MORE_HORIZ), "", Tone::Soft, &pal).button("More");
     more_menu(&r, cx, w, &kept, pos.unwrap_or(0.0));
 }
 
@@ -521,7 +522,8 @@ fn description(ui: &mut Ui, cx: &mut Cx, width: f32, w: &mut Watch, chapters: &[
     let id = ui.scope_id().with("desc-h");
     let last_h: f32 = ui.data(|m| m.get_temp(id)).unwrap_or(100.0);
     let whole = Rect::from_min_size(o, vec2(width, last_h));
-    let back = ui.interact(whole, ui.scope_id().with("desc"), Sense::click());
+    // The keyboard has the "more" below for it.
+    let back = ui.interact(whole, ui.scope_id().with("desc"), Sense::CLICK);
     let mut y = o.y + 12.0;
     y += text(
         ui.painter(),
@@ -554,7 +556,9 @@ fn description(ui: &mut Ui, cx: &mut Cx, width: f32, w: &mut Watch, chapters: &[
         );
         let r = Rect::from_min_size(pos2(o.x + 12.0, y), g.size());
         ui.painter().galley(r.min, g, pal.text);
-        toggle = hit(ui, r.expand(4.0), "desc-more").clicked();
+        toggle = hit(ui, r.expand(4.0), "desc-more")
+            .tick(open, "Show the whole description")
+            .clicked();
         y += 20.0;
     }
     let height = y + 12.0 - o.y;
@@ -587,7 +591,7 @@ fn chapter_list(ui: &Ui, cx: &mut Cx, o: Pos2, inner: f32, chapters: &[(f64, Str
     .y;
     for (i, (from, name)) in chapters.iter().enumerate() {
         let r = Rect::from_min_size(pos2(o.x + 4.0, y), vec2(inner + 16.0, 28.0));
-        let resp = hit(ui, r, ("chapter", i));
+        let resp = hit(ui, r, ("chapter", i)).button(name);
         let t = motion::hover(ui, resp.id, resp.hovered());
         ui.painter()
             .rect_filled(r, round(6.0), pal.fill_hover.gamma_multiply(t));
