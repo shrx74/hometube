@@ -24,7 +24,7 @@ const GOOD: Color32 = Color32::from_rgb(0x2b, 0xa6, 0x40);
 /// Under the title: which server answers, or what is being waited for.
 fn headline(conn: &Conn, progress: &Progress, url: &str, backup: bool) -> String {
     match conn {
-        Conn::Up(v) if backup => format!("Backup Invidious {v} at {url} (failover active)"),
+        Conn::Up(v) if backup => format!("A backup server answers: Invidious {v} at {url}"),
         Conn::Up(v) => format!("Invidious {v} at {url}"),
         Conn::Down(e) if says_why(e) => e.clone(),
         _ if progress.running => format!("{}…", progress.stage()),
@@ -235,10 +235,10 @@ impl App {
     /// Servers to ask when the usual one doesn't answer.
     fn backups_card(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        heading(ui, "Backup servers (failover)", &pal);
+        heading(ui, "Backup servers", &pal);
         note(
             ui,
-            "Optional backup Invidious addresses tried in order if your primary server is down or returns an error. Requests sent to remote backups leave your computer.",
+            "Asked in this order when the first server doesn't answer. A server that is asked learns what you look for and watch.",
             &pal,
         );
         ui.add_space(12.0);
@@ -766,7 +766,8 @@ mod tests {
         let says = |conn: &Conn, p: &Progress, backup| headline(conn, p, "http://a", backup);
         let up = Conn::Up("2.1".into());
         assert_eq!(says(&up, &idle, false), "Invidious 2.1 at http://a");
-        assert!(says(&up, &idle, true).starts_with("Backup Invidious 2.1 at http://a"));
+        assert!(says(&up, &idle, true)
+            .starts_with("A backup server answers: Invidious 2.1 at http://a"));
         let down = Conn::Down("No answer".into());
         assert_eq!(
             says(&down, &idle, false),
