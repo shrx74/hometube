@@ -75,6 +75,18 @@ fn lasting_popup<'a>(button: &Response, width: f32, pal: &Pal) -> egui::Popup<'a
     popup(button, width, pal).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
 }
 
+/// A menu that is higher than the window can be scrolled.
+fn scrolling(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    let room = ui.ctx().content_rect().height() - 40.0;
+    egui::ScrollArea::vertical()
+        .id_salt("menu")
+        .max_height(room.max(120.0))
+        .show(ui, |ui| {
+            crate::focus::follow(ui);
+            content(ui);
+        });
+}
+
 /// Opens a menu under a button.
 pub fn dropdown(button: &Response, width: f32, pal: &Pal, content: impl FnOnce(&mut Ui)) {
     popup(button, width, pal)
@@ -82,7 +94,7 @@ pub fn dropdown(button: &Response, width: f32, pal: &Pal, content: impl FnOnce(&
             let t = motion::appear(ui.ctx(), button.id.with("menu"), 0.14);
             ui.set_opacity(t);
             ui.set_width(width);
-            content(ui);
+            scrolling(ui, content);
             t
         })
         .inspect(|m| {

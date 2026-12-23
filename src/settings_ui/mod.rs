@@ -349,7 +349,7 @@ impl App {
         let find = Rect::from_min_size(bar.min + vec2(16.0, 10.0), vec2(168.0, 36.0));
         self.settings_search(ui, find);
         let mut bar = bar;
-        bar.min.x = find.right();
+        bar.min.x = find.right() + 8.0;
         let mut c = ui.new_child(UiBuilder::new().max_rect(bar).id_salt("settings-top-tabs"));
         c.set_clip_rect(bar.intersect(ui.clip_rect()));
         let out = egui::ScrollArea::horizontal()
@@ -362,9 +362,9 @@ impl App {
                     .iter()
                     .map(|t| pill_width(ui, true, t.label) + 8.0)
                     .sum::<f32>()
-                    + 24.0;
+                    + 8.0;
                 let (r, _) = ui.allocate_exact_size(vec2(total, 56.0), Sense::hover());
-                let mut x = r.left() + 16.0;
+                let mut x = r.left();
                 for tab in &TABS {
                     let on = tab.id == moved(self.prefs.tab);
                     let w = pill_width(ui, true, tab.label);

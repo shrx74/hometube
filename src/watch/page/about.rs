@@ -439,7 +439,7 @@ fn more_lines(
 fn more_menu(button: &Response, cx: &mut Cx, w: &Watch, kept: &Kept, pos: f64) {
     let pal = cx.pal;
     let v = &w.video;
-    dropdown(button, 270.0, &pal, |ui| {
+    dropdown(button, 310.0, &pal, |ui| {
         let lines = more_lines(
             !v.author_id.is_empty(),
             cx.store.is_blocked_channel(&v.author_id),

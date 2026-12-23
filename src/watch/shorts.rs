@@ -109,11 +109,14 @@ impl App {
         let at = Rect::from_min_size(pos2(rect.left() + 16.0, y), Vec2::splat(32.0));
         let known = face_of(cx, shown);
         face(ui, cx, at, &known, &shown.author);
+        // On a narrow picture the button has no room behind the name and goes above it.
+        let beside = rect.width() >= NARROW;
+        let room = rect.width() - if beside { 210.0 } else { 72.0 };
         let nw = text(
             ui.painter(),
             pos2(at.right() + 8.0, y + 6.0),
             &shown.author,
-            spec(medium(14.0), WHITE, rect.width() - 190.0, 1, 20.0),
+            spec(medium(14.0), WHITE, room, 1, 20.0),
         )
         .x;
         let by = hit(ui, at.expand2(vec2(nw, 0.0)), "short-by").link_to(&shown.author);
@@ -122,7 +125,12 @@ impl App {
                 .push(Act::Go(Route::Channel(shown.author_id.clone())));
         }
         if !shown.author_id.is_empty() {
-            subscribe_button(ui, cx, pos2(at.right() + nw + 20.0, y - 2.0), sub_of(shown));
+            let place = if beside {
+                pos2(at.right() + nw + 20.0, y - 2.0)
+            } else {
+                pos2(at.left(), y - 48.0)
+            };
+            subscribe_button(ui, cx, place, sub_of(shown));
         }
         text(
             ui.painter(),
@@ -204,6 +212,9 @@ impl App {
         step
     }
 }
+
+/// Pictures narrower than this have no room for a name and a button beside each other.
+const NARROW: f32 = 300.0;
 
 fn shorts_in(feed: &Feed) -> impl Iterator<Item = &Video> {
     feed.items.iter().filter_map(|i| match i {

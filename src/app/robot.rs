@@ -738,4 +738,31 @@ mod tests {
         let wrong: Vec<String> = wrong.map(|f| format!("{}: {}", f.label, f.about)).collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
+
+    #[test]
+    fn every_line_of_a_menu_can_be_reached_in_a_low_window() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Later);
+        r.press("More for Invented video 2");
+        r.size.y = 420.0;
+        r.frames(3);
+        let last = "Remove from playlist";
+        for _ in 0..40 {
+            if r.focused().is_some_and(|t| t.name == last) {
+                break;
+            }
+            r.key(Key::ArrowDown, Modifiers::NONE);
+        }
+        r.frames(20);
+        let drawn = r
+            .words
+            .iter()
+            .find(|(w, _)| w == last)
+            .expect("it is drawn");
+        assert!(
+            drawn.1.bottom() < 420.0 && drawn.1.top() > 0.0,
+            "{:?}",
+            drawn.1
+        );
+    }
 }
