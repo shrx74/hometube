@@ -116,8 +116,13 @@ pub fn face_key(avatar: &str, channel: &str) -> String {
 }
 
 pub fn face_of(cx: &Cx, v: &Video) -> String {
+    own_face(v, |channel| cx.store.known_avatar(channel))
+}
+
+/// Its own picture of the channel goes before the one that is known from the subscriptions.
+fn own_face(v: &Video, known: impl Fn(&str) -> String) -> String {
     if v.avatar.is_empty() {
-        face_key(&cx.store.known_avatar(&v.author_id), &v.author_id)
+        face_key(&known(&v.author_id), &v.author_id)
     } else {
         face_key(&v.avatar, &v.author_id)
     }
@@ -398,5 +403,24 @@ mod tests {
         assert_eq!(face_key("https://a/x.jpg", ""), "https://a/x.jpg");
         assert_eq!(face_key("", "UCa"), "@UCa");
         assert_eq!(face_key("https://a/x.jpg", "UCa"), "https://a/x.jpg|@UCa");
+    }
+
+    #[test]
+    fn a_video_without_a_face_takes_the_one_of_a_known_channel() {
+        let known = |channel: &str| format!("known-{channel}");
+        let mut v = Video {
+            author_id: "UC1".into(),
+            ..Default::default()
+        };
+        assert_eq!(own_face(&v, known), "known-UC1|@UC1");
+        assert_eq!(own_face(&v, |_| String::new()), "@UC1");
+        v.avatar = "own".into();
+        assert_eq!(own_face(&v, known), "own|@UC1");
+    }
+
+    #[test]
+    fn a_picture_is_nine_high_for_sixteen_wide() {
+        let at = screen_at(pos2(3.0, 4.0), 320.0);
+        assert_eq!((at.min, at.size()), (pos2(3.0, 4.0), vec2(320.0, 180.0)));
     }
 }

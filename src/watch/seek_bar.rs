@@ -2,6 +2,7 @@
 //! place under the pointer.
 
 use super::player::WHITE;
+use super::Watch;
 use crate::api::Preview;
 use crate::app::App;
 use crate::downloads;
@@ -42,25 +43,13 @@ impl Track {
 
 impl App {
     pub(super) fn effective_chapters(&self) -> Vec<(f64, String)> {
-        let Some(w) = &self.playing.watch else {
-            return Vec::new();
-        };
-        if let Some(d) = w.details.ready() {
-            if !d.chapters.is_empty() {
-                return d.chapters.clone();
-            }
-        }
-        if self.store.data.settings.sponsor_block {
-            if let Some(segs) = w.segments.ready() {
-                return community_chapters(segs);
-            }
-        }
-        Vec::new()
+        let community = self.store.data.settings.sponsor_block;
+        let watch = self.playing.watch.as_ref();
+        watch.map_or_else(Vec::new, |w| chapters_of(w, community))
     }
 
     pub(super) fn chapter_at(&self, pos: f64) -> Option<String> {
-        let chs = self.effective_chapters();
-        chs.iter().rev().find(|c| c.0 <= pos).map(|c| c.1.clone())
+        chapter_in(&self.effective_chapters(), pos)
     }
 
     pub(super) fn seek_bar(&mut self, ui: &mut Ui, screen: Rect, bar: Rect, s: &Status) {
@@ -187,6 +176,21 @@ impl App {
     }
 }
 
+/// The chapters of the video itself, else those that SponsorBlock's people wrote, if it may be asked.
+fn chapters_of(w: &Watch, community: bool) -> Vec<(f64, String)> {
+    let own = w.details.ready().map(|d| &d.chapters);
+    if let Some(own) = own.filter(|c| !c.is_empty()) {
+        return own.clone();
+    }
+    let theirs = w.segments.ready().filter(|_| community);
+    theirs.map_or_else(Vec::new, |s| community_chapters(s))
+}
+
+fn chapter_in(chapters: &[(f64, String)], pos: f64) -> Option<String> {
+    let begun = chapters.iter().rev().find(|c| c.0 <= pos);
+    begun.map(|c| c.1.clone())
+}
+
 /// The bar itself, with a gap after every chapter. Each of `layers` goes from the start to a time,
 /// the later ones over the earlier ones.
 fn paint_parts(
@@ -276,6 +280,8 @@ fn preview_middle(pointer: f32, wide: f32, screen: Rect) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::{Details, Load};
+    use crate::sponsor::Segment;
 
     /// 200 points wide, for a video or for what is left of a livestream.
     fn track(from: f64, to: f64) -> Track {
@@ -373,5 +379,41 @@ mod tests {
         // A preview list full of nonsense.
         preview_middle(400.0, f32::NAN, at(500.0));
         preview_middle(f32::NAN, 176.0, at(500.0));
+    }
+
+    #[test]
+    fn the_videos_own_chapters_go_before_those_of_others() {
+        let theirs = Segment {
+            from: 3.0,
+            to: 9.0,
+            action: Action::Chapter,
+            description: "theirs".into(),
+            kind: None,
+        };
+        let mut w = Watch {
+            segments: Load::Ready(vec![theirs]),
+            ..Default::default()
+        };
+        let names = |w: &Watch, community| {
+            let all = chapters_of(w, community);
+            all.into_iter().map(|c| c.1).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&w, true), ["theirs"]);
+        assert!(names(&w, false).is_empty(), "SponsorBlock is off");
+        w.details = Load::Ready(Details {
+            chapters: vec![(0.0, "own".into())],
+            ..Default::default()
+        });
+        assert_eq!(names(&w, true), ["own"]);
+        assert_eq!(names(&w, false), ["own"]);
+    }
+
+    #[test]
+    fn a_chapter_goes_on_until_the_next_one_begins() {
+        let all = [(5.0, "a".to_string()), (12.0, "b".to_string())];
+        assert_eq!(chapter_in(&all, 4.9), None);
+        assert_eq!(chapter_in(&all, 5.0).as_deref(), Some("a"));
+        assert_eq!(chapter_in(&all, 11.9).as_deref(), Some("a"));
+        assert_eq!(chapter_in(&all, 500.0).as_deref(), Some("b"));
     }
 }

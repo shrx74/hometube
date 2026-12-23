@@ -638,6 +638,9 @@ mod tests {
         assert_eq!(Place::At(601.0, 59.0).longest()[1], "10:01");
         assert_eq!(Place::Behind(75.0).words(), ["Live  -1:15", "Live"]);
         assert_eq!(Place::Live.longest(), Place::Live.words());
+        // The dot of a livestream needs its room.
+        assert!(Place::Live.around() > Place::At(1.0, 2.0).around());
+        assert_eq!(Place::Behind(75.0).around(), Place::Live.around());
     }
 
     #[test]

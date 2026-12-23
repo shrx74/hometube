@@ -643,4 +643,14 @@ mod tests {
         assert_eq!(sleep_name(None, 100.0), "Off");
         assert_eq!(sleep_name(Some(Sleep::EndOfVideo), 100.0), "End of video");
     }
+
+    #[test]
+    fn only_the_quality_that_plays_has_a_tick() {
+        let sort = |height| Quality::file("http://127.0.0.1/v", height);
+        let mut has = Choices::default();
+        assert!(!has.is_quality(&sort(360)));
+        has.quality = Some(sort(720));
+        assert!(has.is_quality(&sort(720)));
+        assert!(!has.is_quality(&sort(360)));
+    }
 }

@@ -1492,4 +1492,10 @@ mod tests {
         assert_eq!(shine(1.8), 0.0);
         assert_eq!(shine(60.0), 0.0);
     }
+
+    #[test]
+    fn words_beside_a_switch_leave_it_its_room() {
+        assert_eq!(beside_switch(400.0), 340.0);
+        assert_eq!(beside_switch(20.0), 80.0, "never too narrow to be read");
+    }
 }

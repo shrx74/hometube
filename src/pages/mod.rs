@@ -353,4 +353,10 @@ mod tests {
         });
         assert_eq!(faces, ["own.jpg", "channel.jpg"]);
     }
+
+    #[test]
+    fn pages_are_asked_for_by_their_number() {
+        assert_eq!(page_no(&Cursor::Page(7)), 7);
+        assert_eq!(page_no(&Cursor::Token("next".into())), 1);
+    }
 }

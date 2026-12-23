@@ -77,12 +77,8 @@ impl App {
     /// Whether there is anything to put beside the video.
     fn has_aside(&self) -> bool {
         let st = &self.store.data.settings;
-        !st.hide_related
-            || self
-                .playing
-                .watch
-                .as_ref()
-                .is_some_and(|w| w.queue.len() >= 2 || w.shows_chat(st.hide_chat))
+        let watch = self.playing.watch.as_ref();
+        !st.hide_related || watch.is_some_and(|w| w.has_company(st.hide_chat))
     }
 
     fn beside(&mut self, ui: &mut Ui) {
@@ -151,6 +147,11 @@ impl App {
 
 impl Watch {
     /// Only livestreams have a chat, and not every server gives it.
+    /// Whether something else than related videos is beside the video.
+    fn has_company(&self, chat_hidden: bool) -> bool {
+        self.queue.len() >= 2 || self.shows_chat(chat_hidden)
+    }
+
     fn shows_chat(&self, hidden: bool) -> bool {
         self.video.live && !hidden && self.chat.as_ref().is_some_and(|c| c.is_visible())
     }
@@ -335,5 +336,16 @@ mod tests {
         assert_eq!(like_label(48_213, true), "Like");
         assert_eq!(like_label(0, false), "Like");
         assert_eq!(like_label(-1, false), "Like");
+    }
+
+    #[test]
+    fn a_queue_of_one_is_no_company() {
+        let with = |n| Watch {
+            queue: vec![Video::default(); n],
+            ..Default::default()
+        };
+        assert!(!with(0).has_company(true));
+        assert!(!with(1).has_company(true));
+        assert!(with(2).has_company(true));
     }
 }

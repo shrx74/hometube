@@ -241,4 +241,13 @@ mod tests {
         assert_eq!(s.opts.data_dir, Some(PathBuf::from(odd())));
         assert_eq!(s.opts.open.as_deref(), Some("caf\u{fffd}"));
     }
+
+    #[test]
+    fn numbers_are_taken_as_they_are_given() {
+        let s = start(&["--frames", "120", "--scroll", "300.5", "--zoom", "1.5"]);
+        assert_eq!(
+            (s.opts.frames, s.opts.scroll, s.opts.zoom),
+            (120, 300.5, Some(1.5))
+        );
+    }
 }

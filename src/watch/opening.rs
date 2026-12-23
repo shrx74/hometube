@@ -9,6 +9,7 @@ use crate::downloads;
 use crate::live::Live;
 use crate::mpv::{Player, Status};
 use crate::net::{self, Beyond, Rule};
+use crate::store::Settings;
 use crate::util::*;
 use eframe::egui::{self};
 
@@ -179,11 +180,7 @@ impl App {
     /// What may be done when the server has nothing for the video on screen.
     fn beyond(&self) -> Beyond {
         let agreed = self.playing.watch.as_ref().is_some_and(|w| w.agreed);
-        if self.downloads.allowed {
-            Beyond::of(&self.store.data.settings, agreed)
-        } else {
-            Beyond::Never
-        }
+        beyond_for(&self.store.data.settings, agreed, self.downloads.allowed)
     }
 
     pub fn may_ask_youtube(&self) -> bool {
@@ -779,6 +776,15 @@ pub(super) fn goes_on_at(s: &Status, start: f64) -> f64 {
     }
 }
 
+/// What may be got from YouTube itself. Where nothing may be downloaded, nothing at all.
+fn beyond_for(s: &Settings, agreed: bool, downloads: bool) -> Beyond {
+    if downloads {
+        Beyond::of(s, agreed)
+    } else {
+        Beyond::Never
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1008,5 +1014,15 @@ mod tests {
             (Some(1080), Some(360), Some(360))
         );
         assert_eq!(fitting([].iter(), 720), None);
+    }
+
+    #[test]
+    fn where_nothing_may_be_downloaded_youtube_is_never_asked() {
+        let mut s = Settings::default();
+        (s.strict_server_only, s.through_server) = (false, false);
+        assert_eq!(beyond_for(&s, false, true), Beyond::Fetch);
+        assert_eq!(beyond_for(&s, true, false), Beyond::Never);
+        s.strict_server_only = true;
+        assert_eq!(beyond_for(&s, true, true), Beyond::Never);
     }
 }

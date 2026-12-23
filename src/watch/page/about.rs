@@ -713,4 +713,30 @@ mod tests {
         v.views = None;
         assert_eq!(facts(&v, false, false), "");
     }
+
+    #[test]
+    fn a_file_goes_before_its_copy_and_only_a_file_can_be_nameless() {
+        let kept = |file: Option<&str>, copy: Option<&str>| Kept {
+            file: file.map(Into::into),
+            copy: copy.map(|p| downloads::Item {
+                path: p.into(),
+                ..Default::default()
+            }),
+            job: None,
+            own: Video::default(),
+            online: true,
+        };
+        let path = |k: &Kept| k.path().map(|p| p.display().to_string());
+        assert_eq!(path(&kept(None, None)), None);
+        assert_eq!(path(&kept(None, Some("copy"))).as_deref(), Some("copy"));
+        assert_eq!(
+            path(&kept(Some("file"), Some("copy"))).as_deref(),
+            Some("file")
+        );
+        let mut v = Video::default();
+        assert!(kept(Some("file"), None).nameless(&v));
+        assert!(!kept(None, Some("copy")).nameless(&v));
+        v.author = "Somebody".into();
+        assert!(!kept(Some("file"), None).nameless(&v));
+    }
 }

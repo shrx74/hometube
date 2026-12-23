@@ -549,4 +549,12 @@ mod tests {
         assert_eq!(description_lines(100.0, 118.0), 1);
         assert_eq!(description_lines(100.0, 900.0), 2);
     }
+
+    #[test]
+    fn a_card_has_room_for_its_words_below_the_picture() {
+        for width in [160.0, 320.0, 500.0] {
+            let picture = screen_at(Pos2::ZERO, width).height();
+            assert_eq!(card_height(width) - picture, 100.0);
+        }
+    }
 }

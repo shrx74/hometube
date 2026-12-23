@@ -237,12 +237,8 @@ impl App {
 
     /// How fast the video goes right now.
     pub(super) fn speed_now(&self) -> f32 {
-        let usual = self.store.data.settings.speed.max(0.1);
-        if self.playing.held.is_some_and(|h| h.fast) {
-            usual.max(FAST)
-        } else {
-            usual
-        }
+        let fast = self.playing.held.is_some_and(|h| h.fast);
+        speed_of(self.store.data.settings.speed, fast)
     }
 
     /// Space goes down: let go soon, it is play or pause; held, the video goes faster meanwhile.
@@ -808,6 +804,16 @@ fn broke_off(s: &crate::mpv::Status, lost: impl Fn() -> bool) -> bool {
     s.loaded && s.dur - s.pos > 3.0 && lost()
 }
 
+/// The chosen speed, or a fast one while the picture is held. Never slower for being held.
+fn speed_of(chosen: f32, held: bool) -> f32 {
+    let usual = chosen.max(0.1);
+    if held {
+        usual.max(FAST)
+    } else {
+        usual
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1038,5 +1044,14 @@ mod tests {
         assert_eq!(speed_beside(0.25, -1), 0.25);
         assert_eq!(even_speed(1.03), 1.05);
         assert_eq!((even_speed(0.0), even_speed(99.0)), (0.25, 4.0));
+    }
+
+    #[test]
+    fn holding_the_picture_only_ever_makes_it_faster() {
+        assert_eq!(speed_of(1.25, false), 1.25);
+        assert_eq!(speed_of(1.25, true), FAST);
+        assert_eq!(speed_of(FAST + 1.0, true), FAST + 1.0);
+        // A library that was changed by hand can't stop the video.
+        assert_eq!(speed_of(0.0, false), 0.1);
     }
 }

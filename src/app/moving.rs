@@ -270,5 +270,8 @@ mod tests {
         assert_eq!(landing("later"), Route::Later);
         assert_eq!(settings_part("something new"), 0);
         assert_eq!(settings_part("proxy"), settings_part("advanced"));
+        let all = "appearance playback advanced profiles focus privacy sponsor downloads shortcuts";
+        let parts: Vec<usize> = all.split(' ').map(settings_part).collect();
+        assert_eq!(parts, [1, 2, 3, 4, 5, 6, 8, 9, 10]);
     }
 }

@@ -139,7 +139,11 @@ pub const SEEN: Duration = Duration::from_millis(700);
 
 impl Tried {
     pub fn outcome(&self) -> Option<&(Instant, Result<String, String>)> {
-        self.result.as_ref().filter(|_| self.since.elapsed() > SEEN)
+        self.outcome_after(self.since.elapsed())
+    }
+
+    fn outcome_after(&self, since: Duration) -> Option<&(Instant, Result<String, String>)> {
+        self.result.as_ref().filter(|_| since > SEEN)
     }
 }
 
@@ -708,5 +712,18 @@ mod tests {
         let left = o.after(40);
         assert_eq!((left.frames, left.steps), (60, vec![(20, "c".into())]));
         assert_eq!(o.after(500).frames, 0);
+    }
+
+    #[test]
+    fn an_answer_that_comes_at_once_is_shown_a_moment_later() {
+        let mut t = Tried {
+            address: String::new(),
+            since: Instant::now(),
+            result: None,
+        };
+        assert!(t.outcome_after(SEEN * 9).is_none());
+        t.result = Some((Instant::now(), Ok("2.0".into())));
+        assert!(t.outcome_after(SEEN / 2).is_none());
+        assert!(t.outcome_after(SEEN * 2).is_some());
     }
 }

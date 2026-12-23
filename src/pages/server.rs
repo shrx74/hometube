@@ -752,7 +752,7 @@ mod tests {
         for (i, e) in all.iter().enumerate() {
             let (title, about) = next_step(e).unwrap();
             assert!(!title.is_empty() && !about.is_empty());
-            assert!(docker_steps(e) < 3, "{e:?}");
+            assert_eq!(docker_steps(e), [0, 0, 1, 2, 2, 1][i], "{e:?}");
             for other in &all[..i] {
                 assert_ne!(next_step(other), next_step(e));
                 assert_ne!(still(other), still(e));

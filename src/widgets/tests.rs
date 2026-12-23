@@ -64,3 +64,16 @@ fn a_gliding_page_keeps_its_things_the_same() {
         assert_eq!(page(&ctx, by, &draw), before, "moved by {by}");
     }
 }
+
+#[test]
+fn hidden_view_counts_stay_hidden_except_for_files() {
+    let mut v = Video {
+        id: "dQw4w9WgXcQ".into(),
+        views: Some(1_200),
+        ..Default::default()
+    };
+    assert_eq!(shown_views(&v, false), "1.2K views");
+    assert_eq!(shown_views(&v, true), "");
+    v.id = format!("{}/tmp/a.mp4", crate::downloads::FILE);
+    assert_eq!(shown_views(&v, true), "1.2K views");
+}

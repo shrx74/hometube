@@ -177,11 +177,16 @@ impl Cx<'_> {
     }
 
     pub fn video_views(&self, v: &Video) -> String {
-        if self.store.data.settings.hide_views && !v.id.starts_with(crate::downloads::FILE) {
-            String::new()
-        } else {
-            views(v)
-        }
+        shown_views(v, self.store.data.settings.hide_views)
+    }
+}
+
+/// With view counts hidden, only files still say theirs.
+fn shown_views(v: &Video, hidden: bool) -> String {
+    if hidden && !v.id.starts_with(crate::downloads::FILE) {
+        String::new()
+    } else {
+        views(v)
     }
 }
 
