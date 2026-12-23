@@ -620,8 +620,7 @@ impl Player {
         let mut may = [Some(url), audio]
             .into_iter()
             .flatten()
-            .try_for_each(|u| rule.allows(u))
-            .and_then(|_| crate::net::read_proxy(&rule.proxy).map(|_| ()));
+            .try_for_each(|u| rule.reaches(u));
         if by_engine {
             may = may.and_then(|_| self.shared.pass.as_ref().map_err(String::clone)?.works());
         }
