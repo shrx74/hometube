@@ -75,8 +75,8 @@ pub fn read(mut args: impl Iterator<Item = OsString>) -> Result<Start, Stop> {
             "--data-dir" => opts.data_dir = args.next().map(Into::into),
             "--download-dir" => opts.download_dir = args.next().map(Into::into),
             "--frames" => opts.frames = number(args.next().map(text)).unwrap_or(FRAMES),
-            "--scroll" => opts.scroll = number(args.next().map(text)).unwrap_or(0.0),
-            "--zoom" => opts.zoom = number(args.next().map(text)),
+            "--scroll" => opts.scroll = real(args.next().map(text)).unwrap_or(0.0),
+            "--zoom" => opts.zoom = real(args.next().map(text)),
             "--steps" => opts
                 .steps
                 .extend(steps(&args.next().map(text).unwrap_or_default())),
@@ -106,10 +106,16 @@ fn number<T: std::str::FromStr>(text: Option<String>) -> Option<T> {
     text?.parse().ok()
 }
 
+/// "nan" and "inf" are numbers too, but nothing can be drawn with them.
+fn real(text: Option<String>) -> Option<f32> {
+    number(text).filter(|n: &f32| n.is_finite())
+}
+
 /// "1440x900".
 fn size(text: &str) -> Option<[f32; 2]> {
     let (w, h) = text.split_once('x')?;
-    Some([w.parse().ok()?, h.parse().ok()?])
+    Some([w, h].map(|n| real(Some(n.into())).filter(|n| *n > 0.0)))
+        .and_then(|[w, h]| Some([w?, h?]))
 }
 
 /// For checks: "40 click 200 300; 80 key F" presses at those frames. A click is the mouse coming,
@@ -249,5 +255,8 @@ mod tests {
             (s.opts.frames, s.opts.scroll, s.opts.zoom),
             (120, 300.5, Some(1.5))
         );
+        let s = start(&["--scroll", "inf", "--zoom", "nan", "--size", "infxinf"]);
+        assert_eq!((s.opts.scroll, s.opts.zoom, s.size), (0.0, None, None));
+        assert_eq!(start(&["--size", "0x-5"]).size, None);
     }
 }

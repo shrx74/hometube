@@ -62,7 +62,7 @@ pub fn maybe_clean_original_title(title: &str) -> Option<String> {
     }
     let uppers = letters.iter().filter(|c| c.is_uppercase()).count();
     if uppers * 100 / letters.len() >= 60 {
-        Some(format_title_case(title))
+        Some(title_case(title, true))
     } else {
         None
     }
@@ -125,6 +125,12 @@ pub fn parse_branding(v: &Value, video_id: &str) -> Option<Branding> {
 /// Formats a title into clean title case while preserving `>verbatim` words, acronyms (`API`, `4K`),
 /// and keeping short connector words lowercase in the middle of a title.
 pub fn format_title_case(s: &str) -> String {
+    title_case(s, false)
+}
+
+/// `shouted`: capitals say nothing about a word, as all of the title is in them. Only what can't
+/// be read aloud, like "TV" or "PS5", is taken for a short name then.
+fn title_case(s: &str, shouted: bool) -> String {
     const MINOR: [&str; 16] = [
         "a", "an", "and", "as", "at", "but", "by", "for", "in", "nor", "of", "on", "or", "the",
         "to", "with",
@@ -142,7 +148,8 @@ pub fn format_title_case(s: &str) -> String {
         let is_short_acronym = !letters.is_empty()
             && letters.len() <= 4
             && (letters.len() >= 2 || has_digit)
-            && letters.iter().all(|c| c.is_uppercase());
+            && letters.iter().all(|c| c.is_uppercase())
+            && (!shouted || has_digit || !letters.iter().any(|c| "AEIOUY".contains(*c)));
         let has_mixed_case =
             w.chars().any(|c| c.is_lowercase()) && w.chars().skip(1).any(|c| c.is_uppercase());
         if is_short_acronym || has_mixed_case {
@@ -400,6 +407,15 @@ mod tests {
             maybe_clean_original_title("ABSOLUTELY MASSIVE CABIN").as_deref(),
             Some("Absolutely Massive Cabin")
         );
+        for (from, to) in [
+            (
+                "THIS IS THE END OF OUR CABIN",
+                "This Is the End of Our Cabin",
+            ),
+            ("I BOUGHT A TV AND A PS5!", "I Bought a TV and a PS5!"),
+        ] {
+            assert_eq!(maybe_clean_original_title(from).as_deref(), Some(to));
+        }
     }
 
     /// A server that isn't there, in case something is asked after all.
