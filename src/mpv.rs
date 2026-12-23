@@ -247,8 +247,14 @@ unsafe extern "C" fn on_gl_render_update(data: *mut c_void) {
     let shared = unsafe { &*(data as *const Shared) };
     shared.gl_dirty.store(true, Ordering::Release);
     if shared.shown.load(Ordering::Relaxed) {
-        shared.ctx.request_repaint();
+        draw_once(&shared.ctx);
     }
+}
+
+/// Has the app drawn for a new picture. Asked without a delay, egui always draws a second time, so
+/// that a click settles; for every picture of a video that would be twice the work.
+fn draw_once(ctx: &Context) {
+    ctx.request_repaint_after(Duration::from_nanos(1));
 }
 
 /// # Safety
@@ -1425,7 +1431,7 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
         if shared.status.lock().loaded {
             *shared.frame.lock() = Some(ColorImage::new([w, h], pixels));
             shared.frame_no.fetch_add(1, Ordering::SeqCst);
-            ctx.request_repaint();
+            draw_once(ctx);
         }
     }
     // SAFETY: `render` as above, and it isn't used again. Without a callback mpv no longer looks at
@@ -1434,6 +1440,23 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
         (fns.render_callback)(render, None, std::ptr::null_mut());
         (fns.render_free)(render);
     }
+}
+
+#[test]
+fn a_picture_is_drawn_once() {
+    let ctx = Context::default();
+    let draw = || {
+        ctx.run_ui(Default::default(), |_| ())
+            .textures_delta
+            .clear()
+    };
+    while ctx.has_requested_repaint() {
+        draw();
+    }
+    draw_once(&ctx);
+    assert!(ctx.has_requested_repaint());
+    draw();
+    assert!(!ctx.has_requested_repaint());
 }
 
 #[test]
