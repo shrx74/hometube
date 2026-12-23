@@ -1,7 +1,8 @@
 //! Small helpers: times, numbers and links written the way video sites write them.
 
 use crate::api::{split_url, Video};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> u128 {
     SystemTime::now()
@@ -276,6 +277,30 @@ impl<T, E> MayFail for Result<T, E> {
     fn may_fail(self, _why: &'static str) {}
 }
 
+/// Gives memory that isn't used any more back to the computer, in a few seconds and beside the
+/// drawing. After a video the system's library keeps hundreds of megabytes of it, and a bit more
+/// with every one.
+pub fn give_back_memory() {
+    static SOON: AtomicBool = AtomicBool::new(false);
+    if SOON.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(5));
+        SOON.store(false, Ordering::Relaxed);
+        trim();
+    });
+}
+
+/// Only glibc has a way of asking for it.
+fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it takes no pointers, and glibc allows it at any time and from any thread.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// Best-effort Unix `0o600` permission hardening for files containing private user data or keys.
 #[cfg(unix)]
 pub fn restrict_private_file(path: &std::path::Path) {
@@ -359,6 +384,26 @@ pub fn count(n: usize, what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Small pieces that are freed below one that is still used stay with the program otherwise.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn freed_memory_goes_back_to_the_computer() {
+        let used = || {
+            let all = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = all.lines().find(|l| l.starts_with("RssAnon")).unwrap();
+            let kb = line.split_whitespace().nth(1).unwrap();
+            kb.parse::<i64>().unwrap() / 1024
+        };
+        let mut pieces: Vec<_> = (0..4000).map(|_| vec![1u8; 50_000]).collect();
+        let last = pieces.pop();
+        drop(pieces);
+        let kept = used();
+        trim();
+        let after = used();
+        assert!(after < kept - 100, "{kept} MB, then {after}");
+        drop(last);
+    }
 
     #[test]
     fn a_link_starts_at_a_real_moment() {

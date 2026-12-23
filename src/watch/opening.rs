@@ -35,6 +35,8 @@ impl App {
         self.hold_others();
         // The server takes a moment to answer as well.
         crate::mpv::get_ready();
+        // What the last video needed is free now.
+        crate::util::give_back_memory();
         self.playing.video_asked = self.opts.timings.then(std::time::Instant::now);
         if self.store.data.alerts.open(&video.id) {
             self.store.save_alerts();
