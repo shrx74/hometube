@@ -13,8 +13,9 @@ Privacy is the point of it: nothing about the person may leave the computer unas
 - Say something is faster only with a measurement from before and after.
 - **Never run checks on the real library** (`~/.local/share/hometube`) or the real downloads. Give
   `--data-dir` *and* `--download-dir`; one alone isn't enough.
-- A new connection to the internet has to respect the proxy, "Stream through your server" and
-  "Never contact YouTube directly", and belongs in the README if it tells anyone anything.
+- A new connection to the internet goes through `net::Client`, or through `bridge.rs` when another
+  program makes it, so that it respects the proxy, "Stream through your server" and "Never contact
+  YouTube directly". It gets a check in `tools/leaks.py` and a line in `PRIVACY.md`.
 
 ## Commands
 
@@ -35,6 +36,8 @@ installed no window shows.
 python3 tools/pages.py shoot target/before        # a picture of every page
 python3 tools/pages.py compare target/before target/after
 python3 tools/bench.py                            # speed and memory; needs a quiet computer
+python3 tools/leaks.py                            # does anything go around the proxy, or to YouTube?
+python3 tools/install_test.py                     # install.sh, with nothing really installed
 python3 tools/standin.py                          # only the server, to try things by hand
 ```
 
@@ -51,7 +54,9 @@ the program from before (`--app`).
 | Pages | `pages.rs`, `watch.rs`, `settings_ui.rs`, `downloads_ui.rs`, `stats_ui.rs` |
 | Pieces of pages | `widgets.rs`, `rows.rs`, `theme.rs`, `motion.rs`, `scroll.rs`, `notes.rs`, `chat.rs`, `alerts.rs` |
 | Playing | `mpv.rs` (the engine), `stream.rs` (feeds it), `live.rs`, `preview.rs`, `ahead.rs`, `subtitles.rs`, `substyle.rs`, `media.rs` |
+| Every connection | `net.rs` (the one rule for all), `bridge.rs` (keeps mpv, ffmpeg and other players to it) |
 | The internet | `api.rs` (Invidious), `rss.rs`, `images.rs`, `sponsor.rs`, `dearrow.rs`, `updates.rs`, `discord.rs` |
+| Random broken input | `fuzz.rs` (tests only; `FUZZ=5000 cargo test fuzz` tries harder) |
 | Other programs | `downloads.rs` (yt-dlp, ffmpeg), `server.rs` (Docker) |
 | Kept on disk | `store.rs` (what the app sees), `db.rs` (SQLite), `vault.rs` (encryption), `import.rs`, `stats.rs`, `profile.rs`, `window.rs` |
 

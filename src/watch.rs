@@ -7,6 +7,7 @@ use crate::downloads;
 use crate::live::Live;
 use crate::motion;
 use crate::mpv::{Player, Status};
+use crate::net::{self, Beyond, Rule};
 use crate::sponsor::{community_chapters, full_labels, highlight_time, Action, Segment, SKIP};
 use crate::theme::*;
 use crate::util::*;
@@ -132,6 +133,8 @@ pub struct Watch {
     met: bool,
     /// The answer was asked for before the video was opened, from the server alone.
     guessed: bool,
+    /// The person said that YouTube itself may be asked for this one.
+    agreed: bool,
     /// The addresses being played: the picture (or everything) and the sound.
     playing: Vec<String>,
     /// New addresses on their way because the old ones were turned away, the place to go on
@@ -165,6 +168,100 @@ fn fitting<'a>(all: impl Iterator<Item = &'a Quality>, limit: i64) -> Option<&'a
 
 /// A stream's address is used again for this long. YouTube's last about six hours.
 const ADDRESS_GOOD_FOR: i64 = 4 * 3600;
+
+/// The rule for what this video is fetched with.
+fn rule_for(w: Option<&Watch>, s: &crate::store::Settings) -> Rule {
+    if w.is_some_and(|w| w.agreed) {
+        Rule::agreed(s)
+    } else {
+        Rule::of(s)
+    }
+}
+
+/// Makes the best of the server's answer. `fetch` asks YouTube directly, so it is only called
+/// when that may be done without another word.
+fn settle(
+    answer: Result<Details, String>,
+    beyond: Beyond,
+    strict: bool,
+    proxy: bool,
+    fetch: impl FnOnce() -> Result<Details, String>,
+) -> Result<Details, String> {
+    let question = |live: bool, why: &str| {
+        let who = if proxy { "your proxy's" } else { "your" };
+        let what = if live { "livestream" } else { "video" };
+        format!(
+            "Your server can't give this {what}{}\nIt can come from YouTube directly. YouTube then sees {who} address and what you watch.",
+            if why.is_empty() { ".".into() } else { format!(": {why}") }
+        )
+    };
+    match answer {
+        Ok(mut d) => {
+            let empty = d.qualities.is_empty() && d.hls.is_none() && d.dash.is_none();
+            if d.video.upcoming || !(d.video.live || empty) {
+                return Ok(d);
+            }
+            match beyond {
+                Beyond::Fetch => match fetch() {
+                    Ok(yt) => {
+                        if yt.hls.is_some() {
+                            d.hls = yt.hls;
+                        }
+                        if !yt.qualities.is_empty() {
+                            d.qualities = yt.qualities;
+                        }
+                        if yt.audio.is_some() {
+                            d.audio = yt.audio;
+                        }
+                        if !yt.audio_tracks.is_empty() {
+                            d.audio_tracks = yt.audio_tracks;
+                        }
+                        if yt.video.live {
+                            d.video.live = true;
+                        }
+                        if d.hls.is_some() || !d.qualities.is_empty() || d.dash.is_some() {
+                            d.problem = None;
+                        }
+                    }
+                    Err(e) => {
+                        if d.video.live {
+                            d.problem = Some(format!("Couldn't open this livestream: {e}"));
+                        }
+                    }
+                },
+                // Without a list of pieces the server can't pass a livestream on.
+                Beyond::Ask if empty || d.hls.is_none() => {
+                    d.problem = Some(question(d.video.live, d.problem.as_deref().unwrap_or("")));
+                    d.ask = true;
+                    (d.qualities, d.dash) = (Vec::new(), None);
+                }
+                Beyond::Never if strict && empty => {
+                    d.problem = Some(NOT_FROM_YOUTUBE.into());
+                }
+                _ => {}
+            }
+            Ok(d)
+        }
+        Err(e) => match beyond {
+            Beyond::Fetch => fetch().map_err(|yt| {
+                if e.contains("no answer") {
+                    format!("Couldn't load this video from your server or yt-dlp: {yt}")
+                } else {
+                    e
+                }
+            }),
+            Beyond::Ask => Ok(Details {
+                problem: Some(question(false, &e)),
+                ask: true,
+                ..Default::default()
+            }),
+            Beyond::Never => Err(e),
+        },
+    }
+}
+
+const FROM_YOUTUBE: &str = "Get it from YouTube";
+const NOT_FROM_YOUTUBE: &str = "This stream isn't available from your server, and Privacy settings say never to contact YouTube directly.";
 
 impl Watch {
     /// Pauses for another tab. Something the person paused stays theirs to start again.
@@ -212,6 +309,11 @@ impl Watch {
 
     pub fn failed(&self) -> bool {
         self.problem.is_some()
+    }
+
+    /// Whether the way out is to get it from YouTube, and that wasn't tried yet.
+    fn asks(&self) -> bool {
+        !self.agreed && self.details.ready().is_some_and(|d| d.ask)
     }
 }
 
@@ -464,6 +566,11 @@ impl App {
         let queue_at = queue.iter().position(|v| v.id == id).unwrap_or(0);
         let start = start.unwrap_or_else(|| self.store.resume_at(&video));
         let mut guessed = false;
+        // Said once, it counts for as long as this video stays open.
+        let agreed = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.agreed && w.video.id == id);
         let (details, is_local) = if local {
             if !local_allowed {
                 (
@@ -495,7 +602,7 @@ impl App {
             guessed = true;
             (d, false)
         } else {
-            (self.look_up(ctx, &id, video.live), false)
+            (self.look_up(ctx, &id, video.live, agreed), false)
         };
         self.watch = Some(Watch {
             details,
@@ -508,96 +615,82 @@ impl App {
             segments,
             asked_at: now(),
             guessed,
+            agreed,
             ..Default::default()
         });
     }
 
     /// Asks the server about a video, and yt-dlp if the server has no stream and that is allowed.
-    fn look_up(&self, ctx: &egui::Context, id: &str, on_air: bool) -> Load<Details> {
-        let (api, id, via) = (
-            self.api.clone(),
-            id.to_string(),
-            self.store.data.settings.through_server,
-        );
+    fn look_up(&self, ctx: &egui::Context, id: &str, on_air: bool, agreed: bool) -> Load<Details> {
+        let s = &self.store.data.settings;
+        let (api, id, via) = (self.api.clone(), id.to_string(), net::via_server(s));
         let dl = self.downloads.clone();
-        let strict_server_only = self.store.data.settings.strict_server_only;
-        let allow_ytdlp = self.downloads.allowed && !strict_server_only;
+        let beyond = if self.downloads.allowed {
+            Beyond::of(s, agreed)
+        } else {
+            Beyond::Never
+        };
+        let (strict, proxy) = (s.strict_server_only, !s.proxy.trim().is_empty());
         Load::start(ctx, move || {
             // The server has no addresses for livestreams, so both are asked at once.
-            let early = (on_air && allow_ytdlp).then(|| {
+            let early = (on_air && beyond == Beyond::Fetch).then(|| {
                 let (dl, id) = (dl.clone(), id.clone());
                 std::thread::spawn(move || dl.fetch_ytdlp_details(&id))
             });
-            let ask = |early: Option<std::thread::JoinHandle<_>>| {
+            let answer = api.details(&id, via);
+            let mut d = settle(answer, beyond, strict, proxy, || {
                 early
                     .and_then(|t| t.join().ok())
                     .unwrap_or_else(|| dl.fetch_ytdlp_details(&id))
-            };
-            match api.details(&id, via) {
-                Ok(mut d) => {
-                    let empty = d.qualities.is_empty() && d.hls.is_none() && d.dash.is_none();
-                    if (d.video.live || empty) && !d.video.upcoming {
-                        if allow_ytdlp {
-                            match ask(early) {
-                                Ok(yt) => {
-                                    if yt.hls.is_some() {
-                                        d.hls = yt.hls;
-                                    }
-                                    if !yt.qualities.is_empty() {
-                                        d.qualities = yt.qualities;
-                                    }
-                                    if yt.audio.is_some() {
-                                        d.audio = yt.audio;
-                                    }
-                                    if !yt.audio_tracks.is_empty() {
-                                        d.audio_tracks = yt.audio_tracks;
-                                    }
-                                    if yt.video.live {
-                                        d.video.live = true;
-                                    }
-                                    if d.hls.is_some()
-                                        || !d.qualities.is_empty()
-                                        || d.dash.is_some()
-                                    {
-                                        d.problem = None;
-                                    }
-                                }
-                                Err(e) => {
-                                    if d.video.live {
-                                        d.problem =
-                                            Some(format!("Couldn't open this livestream: {e}"));
-                                    }
-                                }
-                            }
-                        } else if strict_server_only && empty {
-                            d.problem = Some(
-                                    "This stream isn't available from your server, and direct YouTube fallback is turned off in Privacy settings."
-                                        .into(),
-                                );
-                        }
-                    }
-                    Ok(d)
-                }
-                Err(server_err) => {
-                    if allow_ytdlp {
-                        match ask(early) {
-                            Ok(yt) => Ok(yt),
-                            Err(yt_err) => {
-                                if server_err.contains("no answer") {
-                                    Err(format!(
-                                            "Couldn't load this video from your server or yt-dlp: {yt_err}"
-                                        ))
-                                } else {
-                                    Err(server_err)
-                                }
-                            }
-                        }
-                    } else {
-                        Err(server_err)
-                    }
-                }
+            })?;
+            if d.ask && d.video.id.is_empty() {
+                (d.video.id, d.video.live) = (id, on_air);
             }
+            Ok(d)
         })
+    }
+
+    /// What may be done when the server has nothing for the video on screen.
+    fn beyond(&self) -> Beyond {
+        let agreed = self.watch.as_ref().is_some_and(|w| w.agreed);
+        if self.downloads.allowed {
+            Beyond::of(&self.store.data.settings, agreed)
+        } else {
+            Beyond::Never
+        }
+    }
+
+    pub fn may_ask_youtube(&self) -> bool {
+        self.beyond() == Beyond::Fetch
+    }
+
+    /// The person wants this one video from YouTube itself.
+    fn agree_to_youtube(&mut self, ctx: &egui::Context) {
+        let Some(w) = &mut self.watch else { return };
+        w.agreed = true;
+        (w.problem, w.met, w.started, w.guessed) = (None, false, false, false);
+        w.tried.clear();
+        let (id, on_air) = (w.video.id.clone(), w.video.live);
+        let details = self.look_up(ctx, &id, on_air, true);
+        if let Some(w) = &mut self.watch {
+            w.details = details;
+        }
+    }
+
+    /// Tells every player, and everything it is fetching, by which rule to do that.
+    pub fn follow_rules(&self) {
+        let s = &self.store.data.settings;
+        let behind = self
+            .tabs
+            .iter()
+            .filter_map(|t| Some((t.watch.as_ref(), t.engine.as_ref()?)));
+        let here = self.engine.iter().map(|e| (self.watch.as_ref(), e));
+        for (w, e) in here.chain(behind) {
+            e.set_rule(&rule_for(w, s));
+        }
+        for e in &self.spare {
+            e.set_rule(&Rule::of(s));
+        }
     }
 
     /// Goes on with this tab's video now that the tab is looked at again.
@@ -620,8 +713,9 @@ impl App {
             return;
         };
         if now() - w.asked_at > ADDRESS_GOOD_FOR && !w.is_local {
-            if let Some(w) = self.watch.take() {
-                self.open_video(ctx, w.video, w.queue, w.queue_title, Some(at));
+            if let Some(w) = &self.watch {
+                let (v, q, t) = (w.video.clone(), w.queue.clone(), w.queue_title.clone());
+                self.open_video(ctx, v, q, t, Some(at));
             }
             return;
         }
@@ -669,7 +763,7 @@ impl App {
         p.set_normalize(s.normalize_audio);
         p.set_subtitle_style(s.caption_size, s.caption_bg, &s.sub_style);
         p.set_sub_margin(22);
-        p.set_proxy(s.proxy.trim());
+        p.set_rule(&rule_for(self.watch.as_ref(), s));
     }
 
     fn ensure_engine(&mut self, ctx: &egui::Context) -> bool {
@@ -729,7 +823,8 @@ impl App {
         let auto_subs = self.store.data.settings.auto_subtitles;
         let limit = self.store.data.settings.quality;
         let strict_server_only = self.store.data.settings.strict_server_only;
-        let allow_ytdlp = self.downloads.allowed && !strict_server_only;
+        let allow_ytdlp = self.may_ask_youtube();
+        let rule = rule_for(self.watch.as_ref(), &self.store.data.settings);
         let speed = self.speed_now();
         let sub_cache = self.sub_cache_dir();
         let mut sub_request: Option<(String, bool)> = None;
@@ -743,6 +838,7 @@ impl App {
             w.ended_at = None;
             engine.set_loop(self.screen.looping && !d.video.live);
             engine.set_live(d.video.live);
+            engine.set_rule(&rule);
             engine.set_speed(if d.video.live { 1.0 } else { speed });
             w.live = Live::default();
             w.playing.clear();
@@ -811,7 +907,12 @@ impl App {
             }
 
             if !loaded_stream {
-                w.problem = Some(match &d.problem {
+                // Why the last address was refused says more than the guesses below.
+                let refusal = engine.status();
+                let refusal = refusal
+                    .error
+                    .filter(|_| refusal.refused && !w.tried.is_empty());
+                w.problem = Some(match d.problem.as_ref().or(refusal.as_ref()) {
                     Some(p) => p.clone(),
                     None if w.is_local => {
                         "This file couldn't be played. It may be damaged or still being copied."
@@ -819,7 +920,7 @@ impl App {
                     }
                     None if d.video.upcoming => "This video hasn't started yet.".into(),
                     None if strict_server_only => {
-                        "This stream isn't available from your server, and direct YouTube fallback is turned off in Privacy settings.".into()
+                        NOT_FROM_YOUTUBE.into()
                     }
                     None if d.video.live => {
                         "This livestream couldn't be opened. It may have ended, be private, or need a newer yt-dlp.".into()
@@ -888,7 +989,7 @@ impl App {
         self.ahead.poll();
         let (via, hover) = {
             let s = &self.store.data.settings;
-            (s.through_server, s.hover_previews)
+            (net::via_server(s), s.hover_previews)
         };
         let v = self
             .preview
@@ -935,13 +1036,13 @@ impl App {
             .into_iter()
             .chain(sound.filter(|_| !whole))
         {
-            crate::stream::early(url, s.proxy.trim());
+            crate::stream::early(url, &Rule::of(s));
         }
     }
 
     /// Asks for new addresses because these don't work (any more), to go on at `at`.
     fn renew(&mut self, ctx: &egui::Context, at: f64) {
-        let via = self.store.data.settings.through_server;
+        let via = net::via_server(&self.store.data.settings);
         let now = self.clock();
         let Some(w) = &mut self.watch else { return };
         self.ahead.forget(&w.video.id);
@@ -988,7 +1089,7 @@ impl App {
         let pref = crate::subtitles::clean_lang(&self.store.data.settings.caption_lang);
         let api = self.api.clone();
         let dl = self.downloads.clone();
-        let allow_ytdlp = self.downloads.allowed && !self.store.data.settings.strict_server_only;
+        let allow_ytdlp = self.may_ask_youtube();
         let cache = self.sub_cache_dir();
         let Some(w) = &mut self.watch else { return };
         if w.transcript.take().is_some() {
@@ -1223,7 +1324,7 @@ impl App {
     }
 
     pub fn request_subtitles(&mut self, ctx: &egui::Context, lang: &str) {
-        let allow_ytdlp = self.downloads.allowed && !self.store.data.settings.strict_server_only;
+        let allow_ytdlp = self.may_ask_youtube();
         self.request_subtitles_with(ctx, lang, allow_ytdlp);
     }
 
@@ -1823,7 +1924,7 @@ impl App {
             {
                 let (id, on_air) = (w.video.id.clone(), w.video.live);
                 w.guessed = false;
-                let again = self.look_up(ctx, &id, on_air);
+                let again = self.look_up(ctx, &id, on_air, false);
                 if let Some(w) = &mut self.watch {
                     w.details = again;
                 }
@@ -1989,7 +2090,10 @@ impl App {
                 } else if w.tried.len() < 4 || w.is_local {
                     retry = true;
                 } else {
-                    w.problem = Some(if w.video.live {
+                    let why = s.error.clone().filter(|_| s.refused);
+                    w.problem = Some(if let Some(why) = why {
+                        why
+                    } else if w.video.live {
                         "This livestream couldn't be played. It may have ended or lost its connection.".into()
                     } else {
                         "This video stream couldn't be played right now. Try again, or pick another quality.".into()
@@ -2397,19 +2501,31 @@ impl App {
             .galley(pos2(c.x - size.x / 2.0, c.y - 24.0), g, WHITE);
         let dark = Pal::new(true);
         let bw = pill_width(ui, false, "Try again");
-        if pill(
-            ui,
-            pos2(c.x - bw / 2.0, c.y - 8.0 + size.y),
-            None,
-            "Try again",
-            Tone::Strong,
-            &dark,
-        )
-        .clicked()
-        {
-            if let Some(w) = self.watch.take() {
+        let y = c.y - 8.0 + size.y;
+        let mut x = c.x - bw / 2.0;
+        if self.watch.as_ref().is_some_and(Watch::asks) {
+            let get = pill_width(ui, false, FROM_YOUTUBE);
+            x -= (get + 12.0) / 2.0;
+            if pill(
+                ui,
+                pos2(x + bw + 12.0, y),
+                None,
+                FROM_YOUTUBE,
+                Tone::Soft,
+                &dark,
+            )
+            .clicked()
+            {
                 let ctx = ui.ctx().clone();
-                self.open_video(&ctx, w.video, w.queue, w.queue_title, Some(w.start));
+                return self.agree_to_youtube(&ctx);
+            }
+        }
+        if pill(ui, pos2(x, y), None, "Try again", Tone::Strong, &dark).clicked() {
+            if let Some(w) = &self.watch {
+                let ctx = ui.ctx().clone();
+                let (v, q, t) = (w.video.clone(), w.queue.clone(), w.queue_title.clone());
+                let at = w.start;
+                self.open_video(&ctx, v, q, t, Some(at));
             }
         }
     }
@@ -5059,5 +5175,73 @@ mod tests {
         s.loaded = true;
         s.pos = 760.5;
         assert_eq!(goes_on_at(&s, 754.0), 760.5);
+    }
+
+    fn with(n: usize, live: bool) -> Result<Details, String> {
+        let mut d = Details {
+            qualities: vec![Quality::file("http://127.0.0.1/v", 360); n],
+            ..Default::default()
+        };
+        d.video.live = live;
+        Ok(d)
+    }
+
+    #[test]
+    fn youtube_is_only_asked_directly_when_that_was_said() {
+        let asked = std::cell::Cell::new(0);
+        let fetch = || {
+            asked.set(asked.get() + 1);
+            with(1, false)
+        };
+        // What the server has is played, whatever the switches say.
+        for beyond in [Beyond::Fetch, Beyond::Ask, Beyond::Never] {
+            assert!(
+                !settle(with(3, false), beyond, false, false, fetch)
+                    .unwrap()
+                    .ask
+            );
+        }
+        assert_eq!(asked.get(), 0);
+        // What it hasn't is asked about first: videos, livestreams and those it gives an error for.
+        for answer in [
+            with(0, false),
+            with(5, true),
+            Err("Sign in to confirm".into()),
+        ] {
+            let d = settle(answer, Beyond::Ask, false, false, fetch).unwrap();
+            assert!(d.ask && d.qualities.is_empty());
+            assert!(d.problem.unwrap().contains("your address"));
+        }
+        let e = settle(Err("gone".into()), Beyond::Never, true, false, fetch);
+        assert_eq!(e.unwrap_err(), "gone");
+        let d = settle(with(0, false), Beyond::Never, true, false, fetch).unwrap();
+        assert_eq!(
+            (d.ask, d.problem.as_deref()),
+            (false, Some(NOT_FROM_YOUTUBE))
+        );
+        assert_eq!(asked.get(), 0);
+        for answer in [
+            with(0, false),
+            with(5, true),
+            Err("Sign in to confirm".into()),
+        ] {
+            let d = settle(answer, Beyond::Fetch, false, false, fetch).unwrap();
+            assert_eq!((d.ask, d.qualities.len()), (false, 1));
+        }
+        assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn a_question_about_a_video_with_a_proxy_names_the_right_address() {
+        let d = settle(Err(String::new()), Beyond::Ask, false, true, || {
+            with(1, false)
+        })
+        .unwrap();
+        let said = d.problem.unwrap();
+        assert!(
+            said.starts_with("Your server can't give this video."),
+            "{said}"
+        );
+        assert!(said.contains("your proxy's address"), "{said}");
     }
 }

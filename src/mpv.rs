@@ -1,6 +1,9 @@
 //! The video engine: libmpv, loaded at run time with zero-copy OpenGL rendering on `Glow`
 //! (automatically falling back to software `"sw"` rendering on `wgpu` or if GL init fails).
 
+use crate::bridge::Pass;
+use crate::net::Rule;
+use crate::stream::Order;
 use eframe::egui::{Color32, ColorImage, Context, TextureId};
 use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
@@ -20,6 +23,9 @@ struct RenderParam {
 struct OpenglInitParams {
     get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
     get_proc_address_ctx: *mut c_void,
+    /// Only versions 0.32 to 0.34 read this, and they crash when it is missing. Later ones never
+    /// look at it.
+    extra_exts: *const c_char,
 }
 
 #[repr(C)]
@@ -157,6 +163,8 @@ pub struct Status {
     pub width: f64,
     pub height: f64,
     pub error: Option<String>,
+    /// `error` says why HomeTube itself refused this, in words for the person.
+    pub refused: bool,
 }
 
 impl Default for Status {
@@ -173,6 +181,7 @@ impl Default for Status {
             width: 16.0,
             height: 9.0,
             error: None,
+            refused: false,
         }
     }
 }
@@ -188,7 +197,9 @@ struct Shared {
     live: AtomicBool,
     /// Whether its tab is the one on screen. The others play on without drawing.
     shown: AtomicBool,
-    proxy: Mutex<String>,
+    rule: Mutex<Rule>,
+    /// The way for whatever the engine fetches by itself.
+    pass: Result<Pass, String>,
     ctx: Context,
     quit: AtomicBool,
 }
@@ -251,6 +262,7 @@ pub struct Player {
     threads: Vec<JoinHandle<()>>,
     gl_state: Option<GlState>,
     seen: u64,
+    order: Mutex<Order>,
 }
 
 fn c(s: &str) -> CString {
@@ -352,6 +364,13 @@ impl Player {
         }
         unsafe { crate::stream::teach(fns.add_stream, handle) };
 
+        // Until it is told otherwise, it stays away from YouTube.
+        let rule = Rule::default();
+        let pass = Pass::new(&rule);
+        if let Ok(p) = &pass {
+            let at = c(&p.address());
+            unsafe { (fns.set_property_string)(handle, c("http-proxy").as_ptr(), at.as_ptr()) };
+        }
         let shared = Arc::new(Shared {
             status: Mutex::new(Status::default()),
             frame: Mutex::new(None),
@@ -362,7 +381,8 @@ impl Player {
             gl_dirty: AtomicBool::new(false),
             live: AtomicBool::new(false),
             shown: AtomicBool::new(true),
-            proxy: Mutex::default(),
+            rule: Mutex::new(rule),
+            pass,
             ctx: ctx.clone(),
             quit: AtomicBool::new(false),
         });
@@ -437,6 +457,7 @@ impl Player {
             threads,
             gl_state,
             seen: 0,
+            order: Mutex::default(),
         })
     }
 
@@ -545,7 +566,14 @@ impl Player {
         };
     }
 
-    fn load_inner(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
+    fn load_inner(
+        &self,
+        url: &str,
+        audio: Option<&str>,
+        start: f64,
+        audio_only: bool,
+        order: Order,
+    ) {
         *self.shared.status.lock().unwrap() = Status::default();
         self.set("vid", if audio_only { "no" } else { "auto" });
         self.run(&["change-list", "audio-files", "clr", ""], true);
@@ -564,25 +592,52 @@ impl Player {
         self.set("sid", "no");
         self.set("pause", "no");
         self.run(&["loadfile", url, "replace"], false);
+        self.now_playing(order);
+    }
+
+    /// Ends what is still waiting for the video before. Only after the engine was told about the
+    /// new one, or it would take that for a fault of the new one.
+    fn now_playing(&self, order: Order) {
+        std::mem::replace(&mut *self.order.lock().unwrap(), order).give_up();
     }
 
     pub fn load(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
-        if !crate::api::is_http_url(url) || !audio.is_none_or(crate::api::is_http_url) {
+        let refuse = |why: String| {
+            self.stop();
             *self.shared.status.lock().unwrap() = Status {
-                error: Some("Refused to play an unsupported stream address.".into()),
+                error: Some(why),
+                refused: true,
                 ..Default::default()
             };
-            return;
+        };
+        if !crate::api::is_http_url(url) || !audio.is_none_or(crate::api::is_http_url) {
+            return refuse("Refused to play an unsupported stream address.".into());
         }
         // Lists of pieces have addresses of their own in them, which the engine follows itself.
         let plain = |u: &str| u.contains("/videoplayback") && !u.contains(".m3u8");
-        if plain(url) && audio.is_none_or(plain) {
-            let proxy = self.shared.proxy.lock().unwrap().clone();
-            let url = crate::stream::name(url, &proxy);
-            let audio = audio.map(|a| crate::stream::name(a, &proxy));
-            self.load_inner(&url, audio.as_deref(), start, audio_only);
+        let by_engine = !(plain(url) && audio.is_none_or(plain));
+        let rule = self.shared.rule.lock().unwrap().clone();
+        let mut may = [Some(url), audio]
+            .into_iter()
+            .flatten()
+            .try_for_each(|u| rule.reaches(u));
+        if by_engine {
+            may = may.and_then(|_| self.shared.pass.as_ref().map_err(String::clone)?.works());
+        }
+        if let Err(why) = may {
+            return refuse(why);
+        }
+        if let Ok(p) = &self.shared.pass {
+            // What was refused before has nothing to do with this one.
+            p.refusal();
+        }
+        let order = Order::default();
+        if !by_engine {
+            let url = order.name(url, &rule);
+            let audio = audio.map(|a| order.name(a, &rule));
+            self.load_inner(&url, audio.as_deref(), start, audio_only, order);
         } else {
-            self.load_inner(url, audio, start, audio_only);
+            self.load_inner(url, audio, start, audio_only, order);
         }
     }
 
@@ -594,16 +649,17 @@ impl Player {
             };
             return;
         };
-        self.load_inner(path_str, None, start, audio_only);
+        self.load_inner(path_str, None, start, audio_only, Order::default());
     }
 
     #[cfg(test)]
     fn load_raw(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
-        self.load_inner(url, audio, start, audio_only);
+        self.load_inner(url, audio, start, audio_only, Order::default());
     }
 
     pub fn stop(&self) {
         self.run(&["stop"], false);
+        self.now_playing(Order::default());
         *self.shared.status.lock().unwrap() = Status::default();
         *self.shared.frame.lock().unwrap() = None;
         self.shared.frame_no.fetch_add(1, Ordering::SeqCst);
@@ -659,10 +715,13 @@ impl Player {
         self.set("af", if on { "dynaudnorm" } else { "" });
     }
 
-    pub fn set_proxy(&self, proxy: &str) {
-        let normalized = crate::api::normalize_proxy_url(proxy);
-        self.set("http-proxy", &normalized);
-        *self.shared.proxy.lock().unwrap() = proxy.into();
+    /// Everything it fetches from now on goes by this rule, also the rest of what it plays.
+    pub fn set_rule(&self, rule: &Rule) {
+        *self.shared.rule.lock().unwrap() = rule.clone();
+        if let Ok(p) = &self.shared.pass {
+            p.set(rule);
+        }
+        self.order.lock().unwrap().follow(rule);
     }
 
     pub fn set_speed(&self, speed: f32) {
@@ -789,6 +848,7 @@ fn init_gl_render(
     let mut gl_params = OpenglInitParams {
         get_proc_address: gl_proc_trampoline,
         get_proc_address_ctx: (&mut *proc_box) as *mut GetProcAddress as *mut c_void,
+        extra_exts: std::ptr::null(),
     };
     let api = c("opengl");
     let mut params = [
@@ -899,6 +959,7 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.shared.quit.store(true, Ordering::SeqCst);
         self.shared.poke();
+        self.now_playing(Order::default());
         unsafe { (self.fns.wakeup)(self.handle.0) };
         if let Some(gs) = self.gl_state.take() {
             unsafe {
@@ -918,6 +979,14 @@ impl Drop for Player {
     }
 }
 
+/// How an external player is started.
+pub struct Start {
+    pub program: String,
+    pub args: Vec<String>,
+    /// The proxy it was given.
+    way: Option<String>,
+}
+
 /// Builds the validated program and argument list for launching an external video player.
 pub fn build_external_args(
     player_cmd: &str,
@@ -926,8 +995,8 @@ pub fn build_external_args(
     title: &str,
     start_pos: f64,
     allow_local_root: Option<&Path>,
-    proxy: &str,
-) -> Result<(String, Vec<String>), String> {
+    rule: &Rule,
+) -> Result<Start, String> {
     let cmd_str = player_cmd.trim();
     if cmd_str.is_empty() {
         return Err("Set an external player command in Settings first.".into());
@@ -960,43 +1029,48 @@ pub fn build_external_args(
         .and_then(|n| n.to_str())
         .unwrap_or(&program)
         .to_lowercase();
-    let p = if is_local_file {
-        String::new()
-    } else {
-        crate::api::normalize_proxy_url(proxy)
-    };
-    let p_is_http = p
-        .get(..7)
-        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
-        || p.get(..8)
-            .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
-    if lower.starts_with("mpv") {
+    let (mpv, vlc) = (lower.starts_with("mpv"), lower.starts_with("vlc"));
+    let mut way = None;
+    if !is_local_file {
+        rule.allows(&final_target).map_err(|_| {
+            "This video would come from YouTube directly, and Privacy settings say never to do that."
+        })?;
+        let proxy = crate::net::read_proxy(&rule.proxy)?.is_some();
+        if mpv || vlc {
+            if proxy || !rule.youtube {
+                way = Some(crate::bridge::shared(rule)?);
+            }
+        } else if proxy {
+            return Err("Only mpv and VLC can be told to use your proxy. Another player would go around it.".into());
+        }
+    }
+    if mpv {
         if !title.is_empty() {
             args.push(format!("--force-media-title={title}"));
         }
         if start_pos > 2.0 {
             args.push(format!("--start={start_pos:.0}"));
         }
-        if !p.is_empty() {
-            if p_is_http {
-                args.push(format!("--http-proxy={p}"));
-            }
+        if let Some(p) = &way {
+            args.push(format!("--http-proxy={p}"));
             args.push(format!("--ytdl-raw-options-append=proxy={p}"));
         }
-    } else if lower.starts_with("vlc") {
+    } else if vlc {
         if !title.is_empty() {
             args.push(format!("--meta-title={title}"));
         }
         if start_pos > 2.0 {
             args.push(format!("--start-time={start_pos:.0}"));
         }
-        if !p.is_empty() && p_is_http {
+        if let Some(p) = &way {
             args.push(format!("--http-proxy={p}"));
+            // One that is open already would play it without the proxy.
+            args.push("--no-one-instance".into());
         }
     }
     args.push("--".to_string());
     args.push(final_target);
-    Ok((program, args))
+    Ok(Start { program, args, way })
 }
 
 /// Launches an external video player (`mpv`, `vlc`, or a custom command) in the background.
@@ -1007,20 +1081,27 @@ pub fn launch_external(
     title: &str,
     start_pos: f64,
     allow_local_root: Option<&Path>,
-    proxy: &str,
+    rule: &Rule,
 ) -> Result<(), String> {
-    let (program, args) = build_external_args(
+    let start = build_external_args(
         player_cmd,
         custom_args,
         target,
         title,
         start_pos,
         allow_local_root,
-        proxy,
+        rule,
     )?;
 
-    std::process::Command::new(&program)
-        .args(&args)
+    let program = &start.program;
+    let mut c = std::process::Command::new(program);
+    if let Some(way) = &start.way {
+        // Newer parts of VLC only look here.
+        for name in ["http_proxy", "https_proxy", "all_proxy"] {
+            c.env(name, way);
+        }
+    }
+    c.args(&start.args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1083,7 +1164,10 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
                 let end = unsafe { &*(ev.data as *const EventEndFile) };
                 if end.reason == 4 {
                     let msg = unsafe { CStr::from_ptr((fns.error_string)(end.error)) };
-                    shared.status.lock().unwrap().error = Some(msg.to_string_lossy().into_owned());
+                    let why = shared.pass.as_ref().ok().and_then(Pass::refusal);
+                    let mut s = shared.status.lock().unwrap();
+                    s.refused = why.is_some();
+                    s.error = Some(why.unwrap_or_else(|| msg.to_string_lossy().into_owned()));
                 }
             }
             8 => shared.status.lock().unwrap().loaded = true,
@@ -1261,6 +1345,35 @@ fn renders_video() {
     panic!("No video frame arrived");
 }
 
+#[test]
+#[ignore = "Requires libmpv"]
+fn a_silent_server_holds_up_neither_the_next_video_nor_the_end() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/videoplayback", l.local_addr().unwrap());
+    std::thread::spawn(move || l.incoming().collect::<Vec<_>>());
+    let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+
+    let p = Player::new(&Context::default(), true, None, Path::new("")).unwrap();
+    p.load(&format!("{url}?a"), None, 0.0, false);
+    nap(700);
+    let began = std::time::Instant::now();
+    p.stop();
+    p.load_raw("av://lavfi:testsrc=size=320x180:rate=30", None, 0.0, false);
+    while !p.status().loaded && began.elapsed().as_secs() < 20 {
+        nap(10);
+    }
+    let next = began.elapsed();
+    let error = p.status().error;
+
+    p.load(&format!("{url}?b"), Some(&format!("{url}?c")), 0.0, false);
+    nap(700);
+    let began = std::time::Instant::now();
+    drop(p);
+    let end = began.elapsed();
+    println!("next video after {next:?}, end after {end:?}, error {error:?}");
+    assert!(next.as_secs_f32() < 2.0 && end.as_secs_f32() < 2.0 && error.is_none());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1274,11 +1387,42 @@ mod tests {
         assert_eq!(got("nonsense"), None);
     }
 
+    /// As in the header of mpv 0.32 to 0.34: three pointers, the last one for the extensions.
+    #[test]
+    fn older_engines_find_every_field_they_read() {
+        let one = size_of::<*const c_void>();
+        assert_eq!(size_of::<OpenglInitParams>(), 3 * one);
+        assert_eq!(
+            std::mem::offset_of!(OpenglInitParams, get_proc_address_ctx),
+            one
+        );
+        assert_eq!(std::mem::offset_of!(OpenglInitParams, extra_exts), 2 * one);
+    }
+
+    fn by(proxy: &str) -> Rule {
+        Rule {
+            proxy: proxy.into(),
+            youtube: true,
+        }
+    }
+
+    fn external(
+        player: &str,
+        custom: &str,
+        target: &str,
+        title: &str,
+        pos: f64,
+        root: Option<&Path>,
+        proxy: &str,
+    ) -> Result<(String, Vec<String>), String> {
+        build_external_args(player, custom, target, title, pos, root, &by(proxy))
+            .map(|s| (s.program, s.args))
+    }
+
     #[test]
     fn build_external_args_validates_target_and_separates_options() {
         let target = "https://youtu.be/dQw4w9WgXcQ";
-        let (prog, args) =
-            build_external_args("mpv", "--fs", target, "Title", 12.0, None, "").unwrap();
+        let (prog, args) = external("mpv", "--fs", target, "Title", 12.0, None, "").unwrap();
         assert_eq!(prog, "mpv");
         let n = args.len();
         assert!(n >= 2);
@@ -1292,7 +1436,7 @@ mod tests {
         let _ = std::fs::write(&inside_file, b"ok");
         let _ = std::fs::write(&outside, b"no");
 
-        let (_, local_args) = build_external_args(
+        let (_, local_args) = external(
             "mpv",
             "",
             inside_file.to_str().unwrap(),
@@ -1309,12 +1453,10 @@ mod tests {
             std::fs::canonicalize(&inside_file).unwrap()
         );
 
-        assert!(build_external_args("mpv", "", "file:///etc/passwd", "", 0.0, None, "").is_err());
-        assert!(build_external_args("mpv", "", "edl://foo", "", 0.0, None, "").is_err());
-        assert!(
-            build_external_args("mpv", "", "--script=/tmp/evil.lua", "", 0.0, None, "").is_err()
-        );
-        assert!(build_external_args(
+        assert!(external("mpv", "", "file:///etc/passwd", "", 0.0, None, "").is_err());
+        assert!(external("mpv", "", "edl://foo", "", 0.0, None, "").is_err());
+        assert!(external("mpv", "", "--script=/tmp/evil.lua", "", 0.0, None, "").is_err());
+        assert!(external(
             "mpv",
             "",
             outside.to_str().unwrap(),
@@ -1324,7 +1466,7 @@ mod tests {
             "",
         )
         .is_err());
-        assert!(build_external_args("\"\"", "", target, "", 0.0, None, "").is_err());
+        assert!(external("\"\"", "", target, "", 0.0, None, "").is_err());
 
         let _ = std::fs::remove_file(&inside_file);
         let _ = std::fs::remove_file(&outside);
@@ -1332,61 +1474,74 @@ mod tests {
     }
 
     #[test]
-    fn build_external_args_handles_proxy_flags() {
-        let target = "https://youtu.be/dQw4w9WgXcQ";
+    fn other_players_only_get_a_way_that_keeps_to_the_proxy() {
+        let url = "https://youtu.be/dQw4w9WgXcQ";
+        for proxy in [
+            "http://10.0.0.1:8080",
+            "socks5://10.0.0.1:9050",
+            "10.0.0.1:80",
+        ] {
+            for player in ["mpv", "vlc", "/usr/bin/vlc"] {
+                let (_, args) = external(player, "", url, "", 0.0, None, proxy).unwrap();
+                // The bridge, as neither knows every kind; and nobody can read the real one here.
+                let way = args
+                    .iter()
+                    .find_map(|a| a.strip_prefix("--http-proxy="))
+                    .unwrap();
+                assert!(way.contains("@127.0.0.1:"), "{way}");
+                assert!(!args.iter().any(|a| a.contains("10.0.0.1")));
+                if player == "mpv" {
+                    assert!(args.contains(&format!("--ytdl-raw-options-append=proxy={way}")));
+                }
+            }
+            assert!(external("celluloid", "", url, "", 0.0, None, proxy).is_err());
+        }
+        for proxy in ["https://10.0.0.1:8080", "nonsense://x"] {
+            for player in ["mpv", "vlc", "celluloid"] {
+                assert!(
+                    external(player, "", url, "", 0.0, None, proxy).is_err(),
+                    "{proxy}"
+                );
+            }
+        }
+        for player in ["mpv", "vlc", "celluloid"] {
+            let (_, args) = external(player, "", url, "", 0.0, None, "").unwrap();
+            assert_eq!(args, ["--", url]);
+        }
+    }
 
-        let (_, mpv_http) =
-            build_external_args("mpv", "", target, "", 0.0, None, "http://127.0.0.1:8080").unwrap();
-        assert!(mpv_http.contains(&"--http-proxy=http://127.0.0.1:8080".to_string()));
-        assert!(
-            mpv_http.contains(&"--ytdl-raw-options-append=proxy=http://127.0.0.1:8080".to_string())
-        );
+    #[test]
+    fn other_players_stay_away_from_youtube_when_that_is_switched_off() {
+        let open = |player: &str, url: &str| {
+            build_external_args(player, "", url, "", 0.0, None, &Rule::default())
+        };
+        for player in ["mpv", "vlc", "celluloid"] {
+            assert!(open(player, "https://youtu.be/dQw4w9WgXcQ").is_err());
+            assert!(open(player, "http://127.0.0.1:3000/latest_version?id=x").is_ok());
+        }
+    }
 
-        let (_, vlc_http) =
-            build_external_args("vlc", "", target, "", 0.0, None, "http://127.0.0.1:8080").unwrap();
-        assert!(vlc_http.contains(&"--http-proxy=http://127.0.0.1:8080".to_string()));
-
-        let (_, mpv_socks) =
-            build_external_args("mpv", "", target, "", 0.0, None, "socks5://127.0.0.1:9050")
-                .unwrap();
-        assert!(mpv_socks
-            .contains(&"--ytdl-raw-options-append=proxy=socks5h://127.0.0.1:9050".to_string()));
-        assert!(!mpv_socks.iter().any(|a| a.starts_with("--http-proxy=")));
-
+    #[test]
+    fn a_file_of_the_person_needs_no_proxy() {
         let root =
-            std::env::temp_dir().join(format!("hometube-mpv-proxy-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("hometube-own-file-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&root);
-        let inside_file = root.join("local.mp4");
-        let _ = std::fs::write(&inside_file, b"ok");
-
-        let (_, local_mpv) = build_external_args(
-            "mpv",
-            "",
-            inside_file.to_str().unwrap(),
-            "",
-            0.0,
-            Some(&root),
-            "http://127.0.0.1:8080",
-        )
-        .unwrap();
-        assert!(!local_mpv.iter().any(|a| a.starts_with("--http-proxy=")));
-        assert!(!local_mpv
-            .iter()
-            .any(|a| a.starts_with("--ytdl-raw-options-append=proxy=")));
-
-        let (_, local_vlc) = build_external_args(
-            "vlc",
-            "",
-            inside_file.to_str().unwrap(),
-            "",
-            0.0,
-            Some(&root),
-            "http://127.0.0.1:8080",
-        )
-        .unwrap();
-        assert!(!local_vlc.iter().any(|a| a.starts_with("--http-proxy=")));
-
-        let _ = std::fs::remove_file(&inside_file);
-        let _ = std::fs::remove_dir(&root);
+        let file = root.join("local.mp4");
+        std::fs::write(&file, b"ok").unwrap();
+        for player in ["mpv", "vlc", "celluloid"] {
+            let path = file.to_str().unwrap();
+            let (_, args) = external(
+                player,
+                "",
+                path,
+                "",
+                0.0,
+                Some(&root),
+                "http://127.0.0.1:8080",
+            )
+            .unwrap();
+            assert!(!args.iter().any(|a| a.contains("proxy")), "{args:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

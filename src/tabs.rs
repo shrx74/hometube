@@ -484,7 +484,7 @@ impl App {
             other => return self.acts.push(other),
         };
         if let Some(w) = &waiting {
-            let via = self.store.data.settings.through_server;
+            let via = crate::net::via_server(&self.store.data.settings);
             self.ahead.ask(ctx, &self.api, &w.video.id, via);
         }
         let query = match &route {
@@ -674,7 +674,7 @@ impl App {
             });
         }
         if let Some(w) = &t.waiting {
-            let via = self.store.data.settings.through_server;
+            let via = crate::net::via_server(&self.store.data.settings);
             self.ahead.forget(&w.video.id);
             self.ahead.ask(ctx, &self.api, &w.video.id, via);
         }
