@@ -751,6 +751,25 @@ echo x > "$dir/Talk.mp4"; says "$dir/Talk.mp4""#;
 }
 
 #[test]
+fn videos_of_a_playlist_that_cannot_be_read_are_still_shown() {
+    let data = empty("lost-playlist");
+    let file = data.join("downloads.json");
+    let o = DlOptions::default();
+    resting(&data)
+        .add_batch(some_videos(2), o, data.join("dl"), "List", false)
+        .unwrap();
+    let mut v: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    v["batches"][0]["total"] = "many".into();
+    fs::write(&file, v.to_string()).unwrap();
+    let d = resting(&data);
+    assert!(d.batches().is_empty());
+    // The page shows what belongs to no playlist one by one.
+    let seen = d.jobs().iter().filter(|j| j.batch_id.is_none()).count();
+    assert_eq!(seen, 2);
+    let _ = fs::remove_dir_all(&data);
+}
+
+#[test]
 fn odd_numbers_in_the_saved_list_do_no_harm() {
     let data = empty("odd-numbers");
     let file = data.join("downloads.json");
@@ -780,6 +799,10 @@ fn odd_numbers_in_the_saved_list_do_no_harm() {
     let mut ids: Vec<u64> = d.jobs().iter().map(|j| j.id).collect();
     ids.dedup();
     assert_eq!(ids.len(), 3);
+    // The same for the number of a playlist.
+    v["batches"][0]["id"] = u64::MAX.into();
+    fs::write(&file, v.to_string()).unwrap();
+    assert!(resting(&data).batches().is_empty());
     let _ = fs::remove_dir_all(&data);
 }
 

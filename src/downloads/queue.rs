@@ -154,6 +154,10 @@ impl SavedQueue {
         jobs.retain(|j| j.id < MOST_ID);
         batches.retain(|b| b.id < MOST_ID);
         whole &= jobs.len() + batches.len() == before;
+        // Without its playlist nobody would see a download, so it goes on by itself.
+        for j in &mut jobs {
+            j.batch_id = j.batch_id.filter(|id| batches.iter().any(|b| b.id == *id));
+        }
         (Self { jobs, batches }, whole)
     }
 }
@@ -922,4 +926,89 @@ fn reason(out: &Output) -> String {
 
 fn watch_url(id: &str) -> String {
     format!("https://www.youtube.com/watch?v={id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_is_counted_on_top_of_the_picture() {
+        let mut m = Meter {
+            expected: 1000,
+            ..Default::default()
+        };
+        let r = m.read("downloading 200 800 NA 100 1");
+        assert_eq!((r.got, r.total, r.eta), (200, 1000, 8));
+        m.read("finished 800 800 NA NA NA");
+        let r = m.read("downloading 50 300 NA 10 1");
+        // Together they are more than yt-dlp had thought.
+        assert_eq!((r.got, r.total, r.eta), (850, 1100, 25));
+    }
+
+    #[test]
+    fn nothing_is_made_up_about_a_size_nobody_knows() {
+        let r = Meter::default().read("downloading 200 NA NA NA NA");
+        let nothing = Reading {
+            got: 200,
+            total: 0,
+            speed: 0.0,
+            eta: 0,
+        };
+        assert_eq!(r, nothing);
+        assert_eq!(Meter::default().read("").got, 0);
+        // A guess is better than nothing.
+        let r = Meter::default().read("downloading 200 NA 900.5 NA 7");
+        assert_eq!((r.total, r.eta), (900, 7));
+    }
+
+    #[test]
+    fn huge_numbers_from_yt_dlp_stay_huge() {
+        let mut m = Meter::default();
+        for _ in 0..2 {
+            m.read("finished 1e30 1e30 NA NA NA");
+        }
+        assert_eq!(m.read("downloading 5 5 NA 1 1").got, u64::MAX);
+    }
+
+    #[test]
+    fn a_playlist_is_news_once_with_its_last_video() {
+        for (done, says) in [
+            (0, "List (2 videos)".to_string()),
+            (usize::MAX, {
+                // From a damaged list.
+                format!("List ({} videos)", usize::MAX)
+            }),
+        ] {
+            let job = |id| Job {
+                batch_id: Some(9),
+                ..Job::new(
+                    id,
+                    Video::default(),
+                    DlOptions::default(),
+                    PathBuf::new(),
+                    String::new(),
+                )
+            };
+            let mut q = Queue {
+                jobs: vec![job(1), job(2)],
+                batches: vec![Batch {
+                    id: 9,
+                    title: "List".into(),
+                    folder: String::new(),
+                    root: PathBuf::new(),
+                    total: 2,
+                    done,
+                    skipped: 0,
+                }],
+                ..Default::default()
+            };
+            q.finished(0, "One".into());
+            assert!(q.news.is_empty());
+            q.finished(0, "Two".into());
+            assert!(q.batches.is_empty());
+            let news: Vec<_> = q.news.drain(..).collect();
+            assert!(matches!(&news[..], [News::Done(n)] if *n == says),);
+        }
+    }
 }
