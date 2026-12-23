@@ -118,7 +118,7 @@ fn name_for(made: &str, title: &str) -> String {
 /// The folder for one video. In a playlist it begins with the video's number.
 fn folder_for(job: &Job, name: &str) -> String {
     match job.index {
-        Some(i) => format!("{i:0w$} - {name}", w = job.index_width.max(2)),
+        Some(i) => format!("{i:0w$} - {name}", w = job.index_width.clamp(2, 20)),
         None => name.to_string(),
     }
 }
@@ -315,7 +315,7 @@ fn came_along(root: &Path, video: &Path) -> Vec<PathBuf> {
     let names = r.beside.unwrap_or_else(|| {
         // From before the names were written down: only what is named the way the app does it
         // and was made while the video was downloading.
-        since = r.saved - 24 * 3600;
+        since = r.saved.saturating_sub(24 * 3600);
         // "Talk.mp4" must not take "Talk.part 2.en.srt" that belongs to "Talk.part 2.mp4".
         let others: Vec<String> = media
             .iter()
@@ -345,7 +345,7 @@ fn came_along(root: &Path, video: &Path) -> Vec<PathBuf> {
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map_or(i64::MAX, |d| d.as_secs() as i64);
-                m.is_file() && changed >= since && changed <= r.saved + 2
+                m.is_file() && changed >= since && changed <= r.saved.saturating_add(2)
             })
         })
         .collect()
@@ -592,6 +592,11 @@ mod tests {
         assert_eq!(came_along(&top, &video).len(), 2);
         // Put there or changed later, or there long before: not the app's.
         for saved in [r.saved - 3600, r.saved + 2 * 24 * 3600] {
+            let r = Record { saved, ..r.clone() };
+            r.save(&root);
+            assert!(came_along(&top, &video).is_empty());
+        }
+        for saved in [i64::MIN, i64::MAX] {
             let r = Record { saved, ..r.clone() };
             r.save(&root);
             assert!(came_along(&top, &video).is_empty());

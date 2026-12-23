@@ -121,6 +121,9 @@ pub(super) struct SavedQueue {
     batches: Vec<Batch>,
 }
 
+/// Far more than anybody will ever download.
+const MOST_ID: u64 = 1 << 50;
+
 impl SavedQueue {
     /// Reads a saved list. An entry that makes no sense doesn't take the others with it; the
     /// answer's second half says whether all of it could be read.
@@ -140,11 +143,16 @@ impl SavedQueue {
         };
         let mut whole = true;
         // The first versions wrote only the downloads, without playlists.
-        let jobs = each(if v.is_array() { &v } else { &v["jobs"] }, &mut whole);
-        let batches = match &v["batches"] {
+        let mut jobs: Vec<Job> = each(if v.is_array() { &v } else { &v["jobs"] }, &mut whole);
+        let mut batches: Vec<Batch> = match &v["batches"] {
             Value::Null => Vec::new(),
             b => each(b, &mut whole),
         };
+        // Numbers that were never given out. Counting on from them would go wrong.
+        let before = jobs.len() + batches.len();
+        jobs.retain(|j| j.id < MOST_ID);
+        batches.retain(|b| b.id < MOST_ID);
+        whole &= jobs.len() + batches.len() == before;
         (Self { jobs, batches }, whole)
     }
 }
@@ -180,7 +188,7 @@ impl Queue {
             self.news.push_back(News::Done(name));
             return;
         };
-        self.batches[b].done += 1;
+        self.batches[b].done = self.batches[b].done.saturating_add(1);
         if !self.jobs.iter().any(|j| j.batch_id == batch) {
             let b = self.batches.remove(b);
             let videos = crate::util::count(b.done, "video");
@@ -236,18 +244,18 @@ impl Meter {
         let here = n(1) as u64;
         let whole = if n(2) > 0.0 { n(2) } else { n(3) } as u64;
         let total = if whole > 0 || self.expected > 0 {
-            self.expected.max(self.before + whole)
+            self.expected.max(self.before.saturating_add(whole))
         } else {
             0
         };
-        let (got, speed) = (self.before + here, n(4));
+        let (got, speed) = (self.before.saturating_add(here), n(4));
         let eta = if speed > 0.0 && total > got {
             ((total - got) as f64 / speed) as i64
         } else {
             n(5) as i64
         };
         if words.first() == Some(&"finished") {
-            self.before += whole.max(here);
+            self.before = self.before.saturating_add(whole.max(here));
         }
         Reading {
             got,
@@ -854,9 +862,11 @@ impl Downloads {
                 let Some(rest) = line.strip_prefix(MARK) else {
                     continue;
                 };
-                let (kind, rest) = rest.split_at(rest.len().min(1));
+                // By letters: what follows the mark can be anything.
+                let mut said = rest.chars();
+                let (kind, rest) = (said.next(), said.as_str());
                 match kind {
-                    "I" => {
+                    Some('I') => {
                         let v: Value = serde_json::from_str(rest).unwrap_or_default();
                         meter.expected = v["filesize_approx"].as_f64().unwrap_or(0.0) as u64;
                         // A pasted link comes without a name.
@@ -868,15 +878,15 @@ impl Downloads {
                             }
                         });
                     }
-                    "M" => info = serde_json::from_str(rest).ok(),
-                    "F" => {
+                    Some('M') => info = serde_json::from_str(rest).ok(),
+                    Some('F') => {
                         let stage = stage_name(rest);
                         self.change(id, |j| {
                             j.stage = stage.into();
                             j.speed = 0.0;
                         });
                     }
-                    "P" => {
+                    Some('P') => {
                         let now = meter.read(rest);
                         // Subtitles and covers report too, but are over at once.
                         self.change(id, |j| {

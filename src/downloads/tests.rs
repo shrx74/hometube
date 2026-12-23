@@ -735,6 +735,54 @@ echo 'ERROR: fragment 6 not found, unable to continue' >&2; exit 1"#
     let _ = fs::remove_dir_all(&base);
 }
 
+#[cfg(unix)]
+#[test]
+fn odd_words_from_yt_dlp_do_not_stop_a_download() {
+    let base = empty("odd-words");
+    // Its own kind of line, but going on with a letter of two bytes, and with half of one.
+    let script = r#"printf '\001\303\251\n\001\303\n\001\n'
+printf '\001Pdownloading 1e30 1e30 NA -5 1e30\n\001Pfinished 1e30 NA NA NA NA\n'
+printf '\001Pdownloading 1e30 1e30 NA 1 NA\n'
+echo x > "$dir/Talk.mp4"; says "$dir/Talk.mp4""#;
+    let root = base.join("downloads");
+    let d = download_with(&base, &root, DlOptions::default(), script);
+    assert!(matches!(d.news(), Some(News::Done(_))), "{:?}", d.jobs());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn odd_numbers_in_the_saved_list_do_no_harm() {
+    let data = empty("odd-numbers");
+    let file = data.join("downloads.json");
+    let d = resting(&data);
+    let o = DlOptions::default();
+    d.add_batch(some_videos(3), o.clone(), data.join("dl"), "List", false)
+        .unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    v["jobs"][0]["index_width"] = 100_000.into();
+    v["jobs"][1]["id"] = u64::MAX.into();
+    v["batches"][0]["done"] = u64::MAX.into();
+    fs::write(&file, v.to_string()).unwrap();
+    let d = resting(&data);
+    let left: Vec<String> = d.jobs().into_iter().map(|j| j.video.title).collect();
+    assert_eq!(
+        left,
+        ["Video 0", "Video 2"],
+        "the one without a real number is left out"
+    );
+    assert!(data.join("downloads.json.damaged").exists());
+    let j = d.jobs().remove(0);
+    let info = made(&j, &[]);
+    finish(&j, &info, &work_dir(&j)).unwrap();
+    d.add(some_videos(1).remove(0), o, data.join("dl"), "")
+        .unwrap();
+    let mut ids: Vec<u64> = d.jobs().iter().map(|j| j.id).collect();
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
+    let _ = fs::remove_dir_all(&data);
+}
+
 #[test]
 fn a_file_in_another_place_is_not_a_finished_download() {
     let base = empty("elsewhere");
