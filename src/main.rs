@@ -32,6 +32,7 @@ mod mpv;
 mod net;
 mod notes;
 mod one;
+mod options;
 mod pages;
 mod preview;
 mod profile;
@@ -59,196 +60,135 @@ mod window;
 use app::{Options, NAME};
 use eframe::{egui, Renderer};
 use lock::Root;
-
-const HELP: &str = "HomeTube, a video front end for your own Invidious server
-
-  hometube [video address]
-
-  --open PAGE         open a page: home, history, settings, search:WORDS, or a video address
-  --server ADDRESS    use this server for this run only
-  --data-dir FOLDER   keep the library in another folder
-  --download-dir FOLDER  save and look for downloads there, for this run only
-  --screenshot FILE   save a picture of the window as a PNG and exit
-  --size WxH          window size
-  --frames N          how many frames to draw before the picture (default 120)
-  --scroll N          scroll the page down by N before the picture
-  --zoom N            draw everything N times as large
-  --light             use the light theme for this run
-  --theme ID          use a theme preset for this run (e.g. catppuccin-mocha, nord)
-  --renderer NAME     draw with gl or wgpu instead of choosing by itself
-  --timings           say how fast the window and a video came, and how evenly the frames
-  --visible           with --screenshot: keep the window visible (e.g. for scroll smoothness)
-  --controls          keep the player's buttons visible
-  --server-files      write the server's Docker setup file, say which folder it is in, and exit";
+use options::{Start, Stop, HELP};
+use std::path::Path;
+use util::MayFail;
 
 fn main() -> eframe::Result {
     net::drop_exceptions();
-    let _ = app::LAUNCHED.set(std::time::Instant::now());
-    let mut opts = Options {
-        frames: 120,
-        ..Default::default()
-    };
-    let mut size = [1440.0, 900.0];
-    let mut size_given = false;
-    let mut renderer: Option<String> = None;
-    let mut server_files = false;
-    let mut args = std::env::args().skip(1);
-    // Started only to open something, not to try another setting.
-    let mut plain = true;
-    while let Some(a) = args.next() {
-        plain &= matches!(a.as_str(), "--open" | "--data-dir") || !a.starts_with("--");
-        match a.as_str() {
-            "--help" | "-h" => {
-                println!("{HELP}");
-                return Ok(());
-            }
-            "--screenshot" => opts.screenshot = args.next().map(Into::into),
-            "--open" => opts.open = args.next(),
-            "--server" => opts.server = args.next(),
-            "--data-dir" => opts.data_dir = args.next().map(Into::into),
-            "--download-dir" => opts.download_dir = args.next().map(Into::into),
-            "--frames" => opts.frames = args.next().and_then(|n| n.parse().ok()).unwrap_or(120),
-            "--scroll" => opts.scroll = args.next().and_then(|n| n.parse().ok()).unwrap_or(0.0),
-            "--zoom" => opts.zoom = args.next().and_then(|n| n.parse().ok()),
-            // For checks: "40 click 200 300; 80 key F" presses at those frames.
-            "--steps" => {
-                for step in args.next().unwrap_or_default().split(';') {
-                    let Some((n, what)) = step.trim().split_once(' ') else {
-                        continue;
-                    };
-                    let Ok(n) = n.parse::<u64>() else { continue };
-                    match what.strip_prefix("click ") {
-                        Some(at) => opts.steps.extend([
-                            (n, format!("move {at}")),
-                            (n + 2, format!("down {at}")),
-                            (n + 4, format!("up {at}")),
-                        ]),
-                        // "middle-click 5 5", "ctrl-click 5 5", "drag 5 5 90 5".
-                        None => match what.split_once("click ") {
-                            Some((how, at)) => opts.steps.extend([
-                                (n, format!("move {at}")),
-                                (n + 2, format!("{how}down {at}")),
-                                (n + 4, format!("{how}up {at}")),
-                            ]),
-                            None => opts.steps.push((n, what.into())),
-                        },
-                    }
-                }
-            }
-            "--renderer" => renderer = args.next(),
-            "--timings" => opts.timings = true,
-            "--visible" => opts.visible = true,
-            // For checks: with a --data-dir of their own they may write to it.
-            "--writes" => opts.writes = true,
-            // For install.sh, which starts the server before the app is first opened.
-            "--server-files" => server_files = true,
-            // For checks: shows the server page as it looks at that step.
-            "--setup" => opts.setup = args.next(),
-            "--light" => opts.light = true,
-            "--theme" => opts.theme = args.next(),
-            "--controls" => opts.show_controls = true,
-            "--size" => {
-                if let Some((w, h)) = args.next().and_then(|s| {
-                    let (w, h) = s.split_once('x')?;
-                    Some((w.parse().ok()?, h.parse().ok()?))
-                }) {
-                    size = [w, h];
-                    size_given = true;
-                }
-            }
-            other if !other.starts_with("--") => opts.open = Some(other.into()),
-            other => {
-                eprintln!("Unknown option {other}\n\n{HELP}");
-                std::process::exit(2);
-            }
-        }
-    }
-    if server_files {
-        let dir = opts.data_dir.unwrap_or_else(store::default_dir);
-        let helper = server::Helper::new(&dir);
-        if let Err(e) = helper.write_files() {
-            eprintln!("The setup file couldn't be saved: {e}");
-            std::process::exit(1);
-        }
-        println!("{}", helper.dir.display());
-        return Ok(());
-    }
-    opts.steps.sort_by_key(|s| s.0);
-    let checking = opts.screenshot.is_some();
-    opts.silent = checking;
-    let dir = opts.data_dir.clone().unwrap_or_else(store::default_dir);
-    if plain {
-        if one::start(&dir, opts.open.as_deref()) {
+    app::LAUNCHED
+        .set(std::time::Instant::now())
+        .may_fail("nobody else sets it");
+    let start = match options::read(std::env::args().skip(1)) {
+        Ok(start) => start,
+        Err(Stop::Help) => {
+            println!("{HELP}");
             return Ok(());
         }
-    } else if !opts.read_only() {
+        Err(Stop::Unknown(what)) => {
+            eprintln!("Unknown option {what}\n\n{HELP}");
+            std::process::exit(2);
+        }
+    };
+    let dir = start.dir();
+    if start.server_files {
+        write_server_files(&dir);
+        return Ok(());
+    }
+    if start.plain {
+        if one::start(&dir, start.opts.open.as_deref()) {
+            return Ok(());
+        }
+    } else if !start.opts.read_only() {
         one::start_beside(&dir);
     }
 
-    // Open at the size it had last time, unless told otherwise.
-    let mut maximized = false;
-    if !size_given && !checking {
-        if let Some(g) = window::load(&dir) {
-            size = [g.w, g.h];
-            maximized = g.maximized;
+    let viewport = viewport(&start, &dir);
+    let first = first_renderer(start.renderer.as_deref(), cfg!(target_os = "linux"));
+    match open(&start.opts, viewport.clone(), first) {
+        Err(e) if start.renderer.is_none() => {
+            eprintln!("Couldn't draw with {first}: {e}. Trying another way.");
+            open(&start.opts, viewport, other_renderer(first))
         }
+        r => r,
     }
-    let mut viewport = egui::ViewportBuilder::default()
+}
+
+/// Writes the server's Docker setup and says where it is. Ends the program if that fails.
+fn write_server_files(dir: &Path) {
+    let helper = server::Helper::new(dir);
+    if let Err(e) = helper.write_files() {
+        eprintln!("The setup file couldn't be saved: {e}");
+        std::process::exit(1);
+    }
+    println!("{}", helper.dir.display());
+}
+
+/// How big the window is at first, and whether it fills the screen: as last time, unless this
+/// start said otherwise.
+fn first_size(given: Option<[f32; 2]>, last: Option<window::Geometry>) -> ([f32; 2], bool) {
+    match (given, last) {
+        (Some(size), _) => (size, false),
+        (None, Some(g)) => ([g.w, g.h], g.maximized),
+        (None, None) => ([1440.0, 900.0], false),
+    }
+}
+
+fn viewport(start: &Start, dir: &Path) -> egui::ViewportBuilder {
+    let checking = start.opts.screenshot.is_some();
+    // A check always gets the same size.
+    let last = (!checking).then(|| window::load(dir)).flatten();
+    let (size, maximized) = first_size(start.size, last);
+    let viewport = egui::ViewportBuilder::default()
         .with_title(NAME)
         .with_app_id("hometube")
         .with_inner_size(size)
         .with_min_inner_size([560f32.min(size[0]), 420f32.min(size[1])])
         .with_maximized(maximized)
         .with_icon(icon());
-    if checking && !opts.visible {
-        viewport = viewport.with_active(false);
-        if cfg!(windows) {
-            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
-        }
+    if !checking || start.opts.visible {
+        return viewport;
     }
-    let run = |renderer| {
-        #[cfg_attr(
-            not(target_os = "macos"),
-            expect(unused_mut, reason = "only macOS changes it")
-        )]
-        let mut native = eframe::NativeOptions {
-            viewport: viewport.clone(),
-            renderer,
-            ..Default::default()
-        };
-        #[cfg(target_os = "macos")]
-        if checking {
-            native.event_loop_builder = Some(Box::new(|b| {
-                use winit::platform::macos::EventLoopBuilderExtMacOS;
-                b.with_activate_ignoring_other_apps(false);
-            }));
-        }
-        let opts = opts.clone();
-        eframe::run_native(
-            NAME,
-            native,
-            Box::new(move |cc| Ok(Box::new(Root::new(cc, opts)))),
-        )
-    };
-    // On Linux, OpenGL runs on the graphics chip the desktop itself uses and never waits for a
-    // window that isn't on screen, such as one on another workspace.
-    let first = match renderer.as_deref() {
+    let viewport = viewport.with_active(false);
+    if cfg!(windows) {
+        viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom)
+    } else {
+        viewport
+    }
+}
+
+/// On Linux, OpenGL runs on the graphics chip the desktop itself uses and never waits for a
+/// window that isn't on screen, such as one on another workspace.
+fn first_renderer(wanted: Option<&str>, linux: bool) -> Renderer {
+    match wanted {
         Some("gl") => Renderer::Glow,
         Some("wgpu") => Renderer::Wgpu,
-        _ if cfg!(target_os = "linux") => Renderer::Glow,
+        _ if linux => Renderer::Glow,
         _ => Renderer::Wgpu,
-    };
-    let result = run(first);
-    match result {
-        Err(e) if renderer.is_none() => {
-            eprintln!("Couldn't draw with {first}: {e}. Trying another way.");
-            run(match first {
-                Renderer::Glow => Renderer::Wgpu,
-                Renderer::Wgpu => Renderer::Glow,
-            })
-        }
-        r => r,
     }
+}
+
+fn other_renderer(first: Renderer) -> Renderer {
+    match first {
+        Renderer::Glow => Renderer::Wgpu,
+        Renderer::Wgpu => Renderer::Glow,
+    }
+}
+
+/// Opens the window and stays until it is closed.
+fn open(opts: &Options, viewport: egui::ViewportBuilder, renderer: Renderer) -> eframe::Result {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_mut, reason = "only macOS changes it")
+    )]
+    let mut native = eframe::NativeOptions {
+        viewport,
+        renderer,
+        ..Default::default()
+    };
+    #[cfg(target_os = "macos")]
+    if opts.screenshot.is_some() {
+        native.event_loop_builder = Some(Box::new(|b| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            b.with_activate_ignoring_other_apps(false);
+        }));
+    }
+    let opts = opts.clone();
+    eframe::run_native(
+        NAME,
+        native,
+        Box::new(move |cc| Ok(Box::new(Root::new(cc, opts)))),
+    )
 }
 
 /// The window icon: the same little house as in the top bar.
@@ -279,6 +219,34 @@ fn icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_opens_as_it_was_left_unless_told_otherwise() {
+        let last = Some(window::Geometry {
+            w: 1200.0,
+            h: 800.0,
+            maximized: true,
+        });
+        assert_eq!(first_size(None, last), ([1200.0, 800.0], true));
+        assert_eq!(
+            first_size(Some([700.0, 500.0]), last),
+            ([700.0, 500.0], false)
+        );
+        assert_eq!(first_size(None, None), ([1440.0, 900.0], false));
+    }
+
+    #[test]
+    fn there_is_always_another_way_to_draw() {
+        assert_eq!(first_renderer(None, true), Renderer::Glow);
+        assert_eq!(first_renderer(None, false), Renderer::Wgpu);
+        assert_eq!(first_renderer(Some("wgpu"), true), Renderer::Wgpu);
+        assert_eq!(first_renderer(Some("nonsense"), true), Renderer::Glow);
+        for r in [Renderer::Glow, Renderer::Wgpu] {
+            assert_ne!(other_renderer(r), r);
+        }
+    }
+
     /// A tag can be moved to other code by whoever owns it, an exact commit can't.
     #[test]
     fn releases_are_built_with_exact_versions_and_few_rights() {
