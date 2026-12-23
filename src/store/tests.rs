@@ -1136,3 +1136,25 @@ fn a_profile_that_cannot_be_written_never_loses_the_proxy() {
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_damaged_list_of_profiles_stays_until_there_is_a_copy() {
+    let dir = tmp_dir("list-without-copy");
+    let mut s = Store::open(&dir, false, None);
+    s.create_account("Other", 1, "");
+    drop(s);
+    let list = dir.join("accounts.json");
+    std::fs::write(&list, "{ half a list").unwrap();
+    // Something is where the copy should go.
+    let copy = dir.join("accounts.json.unread");
+    std::fs::create_dir_all(copy.join("inside")).unwrap();
+    let s = Store::open(&dir, false, None);
+    assert_eq!(s.accounts.len(), 2, "they are found by their folders");
+    drop(s);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "{ half a list");
+    std::fs::remove_dir_all(&copy).unwrap();
+    drop(Store::open(&dir, false, None));
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "{ half a list");
+    assert_ne!(std::fs::read_to_string(&list).unwrap(), "{ half a list");
+    let _ = std::fs::remove_dir_all(&dir);
+}

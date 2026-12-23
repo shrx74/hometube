@@ -318,13 +318,17 @@ pub(super) fn load_accounts(
     if read_only || (bytes.is_none() && reg.accounts.len() <= 1) {
         return reg;
     }
-    if let Some(b) = bytes.filter(|b| !b.is_empty()) {
-        let _ = crate::vault::write_whole(&root_dir.join("accounts.json.unread"), &b);
-    }
+    let kept = match bytes.filter(|b| !b.is_empty()) {
+        Some(b) => crate::vault::write_whole(&root_dir.join("accounts.json.unread"), &b).is_ok(),
+        None => true,
+    };
     if reg.active.is_empty() {
         reg.active = reg.accounts.first().map_or(String::new(), |a| a.id.clone());
     }
-    let _ = write_accounts(root_dir, &reg);
+    // Without the copy the damaged list is all there is of the names in it.
+    if kept {
+        write_accounts(root_dir, &reg).may_fail("the next start finds them again in the same way");
+    }
     let back = reg.accounts.len() - before;
     notes.push(format!(
         "The list of profiles couldn't be read completely. {} found again by their folders. Check the names in Settings.",
