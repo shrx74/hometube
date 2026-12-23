@@ -268,6 +268,14 @@ impl App {
     }
 }
 
+/// For the test with broken input.
+#[cfg(test)]
+pub fn read_anything(text: &str) {
+    if let Some(k) = Kept::read(text) {
+        assert!(k.here < k.tabs.len());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

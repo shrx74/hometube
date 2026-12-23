@@ -3,6 +3,7 @@
 //! before the engine asks: the picture and the sound then come at the same time, where the
 //! engine by itself would only ask for the sound once it has the picture.
 
+use crate::net::{Client, Patience, Rule};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::Read;
@@ -55,7 +56,8 @@ struct State {
 struct Source {
     id: u64,
     url: String,
-    proxy: String,
+    /// Asks by the rule of the moment. The number goes up when that changes.
+    client: Mutex<(u64, Client)>,
     state: Mutex<State>,
     news: Condvar,
     /// The server said this address is no good (any more), so trying again is pointless.
@@ -75,8 +77,8 @@ pub struct Order(Arc<AtomicBool>);
 
 impl Order {
     /// The name under which the engine can open this address. Fetching begins at once.
-    pub fn name(&self, url: &str, proxy: &str) -> String {
-        let s = open(url, proxy);
+    pub fn name(&self, url: &str, rule: &Rule) -> String {
+        let s = open(url, rule);
         let _ = s.order.set(self.clone());
         s.taken.store(true, Ordering::SeqCst);
         format!("{}://{}", PROTOCOL.to_str().unwrap_or("hometube"), s.id)
@@ -96,6 +98,16 @@ impl Order {
         }
     }
 
+    /// The rest of what is playing comes by this rule. What is still on its way by the old one
+    /// is dropped and asked for again.
+    pub fn follow(&self, rule: &Rule) {
+        for s in known().lock().unwrap().iter() {
+            if s.order.get().is_some_and(|o| Arc::ptr_eq(&o.0, &self.0)) {
+                s.follow(rule);
+            }
+        }
+    }
+
     fn given_up(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
@@ -106,22 +118,25 @@ fn known() -> &'static Mutex<VecDeque<Arc<Source>>> {
     KNOWN.get_or_init(Default::default)
 }
 
-fn agent(proxy: &str) -> ureq::Agent {
-    static LAST: OnceLock<Mutex<BTreeMap<String, ureq::Agent>>> = OnceLock::new();
-    let mut all = LAST.get_or_init(Default::default).lock().unwrap();
-    all.entry(proxy.to_string())
-        .or_insert_with(|| {
-            let proxy = crate::api::validate_proxy(proxy).ok().flatten();
-            ureq::Agent::config_builder()
-                .timeout_connect(Some(Duration::from_secs(5)))
-                .timeout_recv_response(Some(Duration::from_secs(6)))
-                .timeout_recv_body(Some(Duration::from_secs(25)))
-                .http_status_as_error(false)
-                .proxy(proxy)
-                .build()
-                .into()
-        })
-        .clone()
+/// The same one for the same rule, so that its connections are used again.
+fn client(rule: &Rule) -> Client {
+    static LAST: Mutex<Vec<Client>> = Mutex::new(Vec::new());
+    let mut all = LAST.lock().unwrap();
+    if let Some(c) = all.iter().find(|c| c.rule() == rule) {
+        return c.clone();
+    }
+    let c = Client::new(
+        rule,
+        Patience {
+            connect: Duration::from_secs(5),
+            answer: Some(Duration::from_secs(6)),
+            body: Some(Duration::from_secs(25)),
+            whole: None,
+        },
+    );
+    all.truncate(3);
+    all.insert(0, c.clone());
+    c
 }
 
 /// The whole size out of "bytes 0-99/1234".
@@ -135,17 +150,12 @@ enum Trouble {
 }
 
 impl Source {
-    fn new(url: &str, proxy: &str) -> Arc<Self> {
+    fn new(url: &str, rule: &Rule) -> Arc<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let proxy = if crate::api::is_loopback_url(url) {
-            ""
-        } else {
-            proxy
-        };
         let s = Arc::new(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             url: url.into(),
-            proxy: proxy.into(),
+            client: Mutex::new((0, client(rule))),
             state: Default::default(),
             news: Condvar::new(),
             refused: AtomicBool::new(false),
@@ -173,6 +183,13 @@ impl Source {
             old.close();
         }
         s
+    }
+
+    fn follow(&self, rule: &Rule) {
+        let mut now = self.client.lock().unwrap();
+        if now.1.rule() != rule {
+            *now = (now.0 + 1, client(rule));
+        }
     }
 
     fn close(&self) {
@@ -282,11 +299,18 @@ impl Source {
         if from >= end {
             return Ok(());
         }
-        let resp = agent(&self.proxy)
-            .get(&self.url)
-            .header("Range", format!("bytes={from}-{}", end - 1))
-            .call()
+        let (turn, client) = self.client.lock().unwrap().clone();
+        let same_rule = || self.client.lock().unwrap().0 == turn;
+        if client.rule().allows(&self.url).is_err() {
+            return Err(Trouble::Refused);
+        }
+        let range = format!("bytes={from}-{}", end - 1);
+        let resp = client
+            .get(&self.url, &[("Range", &range)], None)
             .map_err(|_| Trouble::Again)?;
+        if !same_rule() {
+            return Err(Trouble::Again);
+        }
         let code = resp.status().as_u16();
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
         let size = match code {
@@ -329,6 +353,9 @@ impl Source {
             } else {
                 body.read(&mut buf[..most]).map_err(|_| Trouble::Again)?
             };
+            if !same_rule() {
+                return Err(Trouble::Again);
+            }
             if skip > 0 && got > 0 {
                 skip -= got as u64;
                 continue;
@@ -358,11 +385,11 @@ impl Source {
 }
 
 /// Begins to fetch a file, because it is about to be played.
-pub fn early(url: &str, proxy: &str) {
-    drop(open(url, proxy));
+pub fn early(url: &str, rule: &Rule) {
+    drop(open(url, rule));
 }
 
-fn open(url: &str, proxy: &str) -> Arc<Source> {
+fn open(url: &str, rule: &Rule) -> Arc<Source> {
     let found = known()
         .lock()
         .unwrap()
@@ -374,8 +401,11 @@ fn open(url: &str, proxy: &str) -> Arc<Source> {
             !st.closed && !st.failed
         })
         .cloned();
+    if let Some(s) = &found {
+        s.follow(rule);
+    }
     found.unwrap_or_else(|| {
-        let s = Source::new(url, proxy);
+        let s = Source::new(url, rule);
         s.want(&mut s.state.lock().unwrap(), 0, 1);
         s
     })
@@ -520,7 +550,8 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
     }
     if from.state.lock().unwrap().closed {
         // Opened before and let go, as when a video repeats.
-        from = Source::new(&from.url.clone(), &from.proxy.clone());
+        let rule = from.client.lock().unwrap().1.rule().clone();
+        from = Source::new(&from.url.clone(), &rule);
         let _ = from.order.set(order);
         from.taken.store(true, Ordering::SeqCst);
         from.want(&mut from.state.lock().unwrap(), 0, 1);
@@ -647,7 +678,7 @@ mod tests {
     }
 
     fn reader(url: &str) -> Reader {
-        let from = open(url, "");
+        let from = open(url, &anywhere());
         from.taken.store(true, Ordering::SeqCst);
         Reader {
             from,
@@ -663,6 +694,13 @@ mod tests {
             out.extend_from_slice(&buf[..n]);
         }
         out
+    }
+
+    fn anywhere() -> Rule {
+        Rule {
+            proxy: String::new(),
+            youtube: true,
+        }
     }
 
     fn sample() -> Vec<u8> {
@@ -778,14 +816,14 @@ mod tests {
         let base = silent();
         let (mine, other) = (Order::default(), Order::default());
         let wait = |o: &Order, what: &str| {
-            let name = o.name(&format!("{base}/{what}"), "");
+            let name = o.name(&format!("{base}/{what}"), &anywhere());
             std::thread::spawn(move || {
                 let began = Instant::now();
                 (engine_opens(&name).is_some(), began.elapsed())
             })
         };
         let (a, b) = (wait(&mine, "a"), wait(&other, "b"));
-        let late = mine.name(&format!("{base}/late"), "");
+        let late = mine.name(&format!("{base}/late"), &anywhere());
         std::thread::sleep(Duration::from_millis(300));
         mine.give_up();
         let (opened, took) = a.join().unwrap();
@@ -804,8 +842,8 @@ mod tests {
         let base = serve(sample(), 0, true);
         let (skipped, playing) = (Order::default(), Order::default());
         let url = |what: &str| format!("{base}/{what}");
-        skipped.name(&url("skipped"), "");
-        let f = engine_opens(&playing.name(&url("playing"), "")).unwrap();
+        skipped.name(&url("skipped"), &anywhere());
+        let f = engine_opens(&playing.name(&url("playing"), &anywhere())).unwrap();
         skipped.give_up();
         playing.give_up();
         assert!(last(&url("skipped")).unwrap().state.lock().unwrap().closed);
@@ -964,6 +1002,117 @@ mod tests {
         let began = Instant::now();
         assert_eq!(all(&reader(&url)), b"abc");
         assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    /// An HTTP proxy that has every file, and says which hosts were asked for.
+    fn proxy(data: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (notes, data) = (seen.clone(), Arc::new(data));
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let (mut c, data, notes) = (c.unwrap(), data.clone(), notes.clone());
+                std::thread::spawn(move || {
+                    let mut from = BufReader::new(c.try_clone().unwrap());
+                    let mut head = || -> Vec<String> {
+                        from.by_ref()
+                            .lines()
+                            .map_while(Result::ok)
+                            .take_while(|l| !l.is_empty())
+                            .collect()
+                    };
+                    let mut lines = head();
+                    notes.lock().unwrap().push(lines.concat());
+                    if lines.first().is_some_and(|l| l.starts_with("CONNECT")) {
+                        let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+                        lines = head();
+                    }
+                    let range = lines
+                        .iter()
+                        .find_map(|l| {
+                            l.to_lowercase()
+                                .strip_prefix("range: bytes=")
+                                .map(String::from)
+                        })
+                        .unwrap();
+                    let (from, to) = range.split_once('-').unwrap();
+                    let from: usize = from.parse().unwrap();
+                    let to = (to.parse::<usize>().unwrap() + 1).min(data.len());
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 206 P\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        to - 1,
+                        data.len(),
+                        to - from
+                    );
+                    // Slow enough that something is always on its way.
+                    for part in data[from..to].chunks(64 << 10) {
+                        if c.write_all(part).is_err() {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                });
+            }
+        });
+        (at, seen)
+    }
+
+    #[test]
+    fn a_new_proxy_also_counts_for_what_is_playing() {
+        let data = sample();
+        let ((old, before), (new, after)) = (proxy(data.clone()), proxy(data.clone()));
+        let by = |proxy: &str, youtube| Rule {
+            proxy: proxy.into(),
+            youtube,
+        };
+        let order = Order::default();
+        let name = order.name("http://video.invalid/videoplayback", &by(&old, true));
+        let f = engine_opens(&name).unwrap();
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 100_000];
+        let mut read = |out: &mut Vec<u8>| {
+            let n = unsafe { f.read.unwrap()(f.cookie, buf.as_mut_ptr() as *mut _, 100_000) };
+            out.extend_from_slice(&buf[..n.max(0) as usize]);
+            n
+        };
+        while out.len() < 300_000 {
+            assert!(read(&mut out) > 0);
+        }
+        order.follow(&by(&new, true));
+        let asked = before.lock().unwrap().len();
+        while read(&mut out) > 0 {}
+        assert!(out == data);
+        assert_eq!(before.lock().unwrap().len(), asked);
+        assert!(!after.lock().unwrap().is_empty());
+        unsafe { f.close.unwrap()(f.cookie) };
+    }
+
+    #[test]
+    fn youtube_is_left_alone_when_it_may_not_be_asked() {
+        let (at, seen) = proxy(sample());
+        let url = "http://r1.googlevideo.com/videoplayback";
+        let rule = Rule {
+            proxy: at,
+            youtube: false,
+        };
+        assert!(engine_opens(&Order::default().name(url, &rule)).is_none());
+        assert!(refused(url) && seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_proxy_that_cannot_be_read_stops_a_video() {
+        let l = TcpListener::bind("0.0.0.0:0").unwrap();
+        // An address of this computer that isn't 127.0.0.1, so it counts as another one.
+        let url = format!("http://0.0.0.0:{}/x", l.local_addr().unwrap().port());
+        let rule = Rule {
+            proxy: "nonsense://x".into(),
+            youtube: true,
+        };
+        assert!(engine_opens(&Order::default().name(&url, &rule)).is_none());
+        l.set_nonblocking(true).unwrap();
+        assert!(l.accept().is_err());
     }
 
     #[test]
