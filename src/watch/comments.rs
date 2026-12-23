@@ -17,13 +17,15 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         let api = self.api.clone();
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         if w.details.ready().is_none() || w.video.live {
             return;
         }
         // A downloaded video has its comments too, as long as there is a server to ask.
         let local = downloads::local_path(&w.video.id).is_some();
-        if local && !matches!(self.conn, crate::app::Conn::Up(_)) {
+        if local && !matches!(self.server.conn, crate::app::Conn::Up(_)) {
             return;
         }
         let Some(id) = self.downloads.library.yt_id_for(&w.video.id) else {
@@ -37,7 +39,11 @@ impl App {
                 Fetch::run(&ctx, move || api.comments(&id, newest, token.as_deref()))
             }
         };
-        let begun = self.engine.as_ref().is_none_or(|e| e.status().loaded);
+        let begun = self
+            .playing
+            .engine
+            .as_ref()
+            .is_none_or(|e| e.status().loaded);
         if !w.comments_asked && (begun || w.problem.is_some()) {
             w.comments_asked = true;
             w.comment_busy = Some(ask(None));

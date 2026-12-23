@@ -21,7 +21,9 @@ impl App {
         let pos = self.status().pos;
         let sb_on = self.store.data.settings.sponsor_block;
         let sb_quiet = self.store.data.settings.sponsor_quiet;
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         let Some(all) = w.segments.ready() else {
             return;
         };
@@ -87,7 +89,7 @@ impl App {
         };
         ui.painter()
             .rect_filled(rect, round(radius), Color32::BLACK);
-        let Some(w) = &self.watch else { return };
+        let Some(w) = &self.playing.watch else { return };
         let audio_only = self.store.data.settings.audio_only;
         if audio_only {
             let max_w = if ctx.pixels_per_point() > 1.25 {
@@ -119,9 +121,9 @@ impl App {
                 }
                 ctx.request_repaint();
             }
-        } else if let Some((tex_id, [tw, th])) = self.screen.gl_tex {
+        } else if let Some((tex_id, [tw, th])) = self.playing.screen.gl_tex {
             picture_id(ui, rect, tex_id, vec2(tw as f32, th as f32), round(radius));
-        } else if let Some(t) = &self.screen.tex {
+        } else if let Some(t) = &self.playing.screen.tex {
             picture(ui, rect, t, round(radius));
         } else if w.problem.is_none() {
             let max_w = if ctx.pixels_per_point() > 1.25 {
@@ -141,11 +143,11 @@ impl App {
 
         let surface = ui.interact(rect, ui.scope_id().with("video"), Sense::click());
         if surface.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
-            self.screen.moved = now;
+            self.playing.screen.moved = now;
         }
         if surface.clicked() {
-            if self.screen.menu.is_some() {
-                self.screen.menu = None;
+            if self.playing.screen.menu.is_some() {
+                self.playing.screen.menu = None;
             } else if mode == Mode::Mini {
                 self.acts.push(Act::Go(Route::Watch(w.video.id.clone())));
             } else {
@@ -156,16 +158,16 @@ impl App {
             self.toggle_fullscreen(&ctx);
         }
 
-        if let Some(problem) = self.watch.as_ref().and_then(|w| w.problem.clone()) {
+        if let Some(problem) = self.playing.watch.as_ref().and_then(|w| w.problem.clone()) {
             self.player_problem(ui, rect, &problem);
             return;
         }
-        let Some(w) = &self.watch else { return };
+        let Some(w) = &self.playing.watch else { return };
         let waiting = !s.loaded || s.buffering;
         if waiting {
             spinner(ui, rect.center(), 26.0, WHITE);
         }
-        if let Some((ic, at)) = self.screen.flash {
+        if let Some((ic, at)) = self.playing.screen.flash {
             let t = ((now - at) / 0.5) as f32;
             if t < 1.0 {
                 let a = 1.0 - t;
@@ -184,10 +186,10 @@ impl App {
                 );
                 ctx.request_repaint();
             } else {
-                self.screen.flash = None;
+                self.playing.screen.flash = None;
             }
         }
-        if self.held.is_some_and(|h| h.fast) && mode != Mode::Mini {
+        if self.playing.held.is_some_and(|h| h.fast) && mode != Mode::Mini {
             // Small and out of the way, for as long as the key is down.
             let note =
                 Rect::from_center_size(rect.center_top() + vec2(0.0, 32.0), vec2(62.0, 28.0));
@@ -220,10 +222,10 @@ impl App {
             .is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
         let show = self.opts.show_controls
             || s.paused
-            || self.screen.menu.is_some()
-            || self.screen.drag.is_some()
-            || (inside && now - self.screen.moved < 2.5);
-        if inside && now - self.screen.moved < 2.6 {
+            || self.playing.screen.menu.is_some()
+            || self.playing.screen.drag.is_some()
+            || (inside && now - self.playing.screen.moved < 2.5);
+        if inside && now - self.playing.screen.moved < 2.6 {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         if mode == Mode::Full && !show && inside {
@@ -235,10 +237,10 @@ impl App {
         } else {
             22
         };
-        if margin != self.screen.sub_margin {
-            if let Some(e) = &self.engine {
+        if margin != self.playing.screen.sub_margin {
+            if let Some(e) = &self.playing.engine {
                 e.set_sub_margin(margin);
-                self.screen.sub_margin = margin;
+                self.playing.screen.sub_margin = margin;
             }
         }
         let a = ctx.animate_bool(ui.scope_id().with("controls"), show);
@@ -273,7 +275,7 @@ impl App {
         let bw = pill_width(ui, false, "Try again");
         let y = c.y - 8.0 + size.y;
         let mut x = c.x - bw / 2.0;
-        if self.watch.as_ref().is_some_and(Watch::asks) {
+        if self.playing.watch.as_ref().is_some_and(Watch::asks) {
             let get = pill_width(ui, false, FROM_YOUTUBE);
             x -= (get + 12.0) / 2.0;
             if pill(
@@ -291,7 +293,7 @@ impl App {
             }
         }
         if pill(ui, pos2(x, y), None, "Try again", Tone::Strong, &dark).clicked() {
-            if let Some(w) = &self.watch {
+            if let Some(w) = &self.playing.watch {
                 let ctx = ui.ctx().clone();
                 let (v, q, t) = (w.video.clone(), w.queue.clone(), w.queue_title.clone());
                 let at = w.start;
@@ -347,7 +349,7 @@ impl App {
             }
             let x = pos2(rect.right() - 24.0, rect.top() + 24.0);
             if hit(ui, Rect::from_center_size(x, Vec2::splat(40.0)), "mini-x").clicked() {
-                if self.popout.is_some() {
+                if self.playing.popout.is_some() {
                     self.acts.push(Act::PopOut);
                 }
                 self.close_video();
@@ -361,9 +363,9 @@ impl App {
             )
             .clicked()
             {
-                if self.popout.is_some() {
+                if self.playing.popout.is_some() {
                     self.acts.push(Act::PopOut);
-                } else if let Some(w) = &self.watch {
+                } else if let Some(w) = &self.playing.watch {
                     self.acts.push(Act::Go(Route::Watch(w.video.id.clone())));
                 }
             }
@@ -386,7 +388,7 @@ impl App {
             view.right_bottom() - vec2(w + 24.0, h + 72.0 + 16.0),
             vec2(w, h + 72.0),
         );
-        self.no_swipe_rects.push(rect);
+        self.moves.no_swipe_rects.push(rect);
         egui::Area::new(egui::Id::unique("miniplayer"))
             .order(egui::Order::Middle)
             .fixed_pos(rect.min)
@@ -406,7 +408,9 @@ impl App {
                 ui.painter().rect_filled(rect, round(12.0), pal.menu);
                 let pic = Rect::from_min_size(rect.min, vec2(w, h));
                 self.player(ui, pic, Mode::Mini);
-                let Some(watch) = &self.watch else { return };
+                let Some(watch) = &self.playing.watch else {
+                    return;
+                };
                 let v = watch.video.clone();
                 text(
                     ui.painter(),

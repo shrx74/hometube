@@ -54,33 +54,42 @@ impl Shot {
 impl App {
     /// Remembers how long this frame took, and says when the first one and a video came.
     pub(super) fn note_timings(&mut self, began: Instant) {
-        if self.beats.is_empty() {
+        if self.trial.beats.is_empty() {
             if let Some(start) = LAUNCHED.get() {
                 let ms = start.elapsed().as_millis();
                 eprintln!("timings: first frame after {ms} ms");
             }
         }
-        self.beats.push((began, began.elapsed()));
-        if let Some(asked) = self.video_asked {
+        self.trial.beats.push((began, began.elapsed()));
+        if let Some(asked) = self.playing.video_asked {
             let s = self.status();
             if s.loaded && s.pos > 0.0 {
                 let ms = asked.elapsed().as_millis();
                 eprintln!("timings: video plays after {ms} ms");
-                self.video_asked = None;
+                self.playing.video_asked = None;
             }
         }
     }
 
     /// Prints how evenly the last frames came, leaving out the first second when enough remain.
     pub(super) fn say_timings(&self) {
-        let from = self.beats.first().map(|b| b.0 + Duration::from_secs(1));
+        let from = self
+            .trial
+            .beats
+            .first()
+            .map(|b| b.0 + Duration::from_secs(1));
         let warm: Vec<_> = self
+            .trial
             .beats
             .iter()
             .filter(|b| Some(b.0) >= from)
             .copied()
             .collect();
-        let beats: &[(Instant, Duration)] = if warm.len() >= 2 { &warm } else { &self.beats };
+        let beats: &[(Instant, Duration)] = if warm.len() >= 2 {
+            &warm
+        } else {
+            &self.trial.beats
+        };
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let intervals_ms: Vec<f64> = beats.windows(2).map(|w| ms(w[1].0 - w[0].0)).collect();
         let draw_ms: Vec<f64> = beats.iter().map(|b| ms(b.1)).collect();
@@ -102,12 +111,12 @@ impl App {
     }
 
     pub(super) fn take_shot(&mut self, ctx: &egui::Context) {
-        if self.shot.take(ctx, &self.opts, self.frame)
+        if self.trial.shot.take(ctx, &self.opts, self.frame)
             && self.opts.timings
-            && !self.beats.is_empty()
+            && !self.trial.beats.is_empty()
         {
             self.say_timings();
-            self.beats.clear();
+            self.trial.beats.clear();
         }
     }
 }

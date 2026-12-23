@@ -38,7 +38,7 @@ impl App {
             )
             .clicked()
             {
-                app.dialog = Some(Dialog::ClearHistory);
+                app.ask.dialog = Some(Dialog::ClearHistory);
             }
             let keeping = app.store.data.settings.keep_history;
             let label = if keeping { "Pause" } else { "Turn on" };

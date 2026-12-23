@@ -197,8 +197,8 @@ impl App {
             if first {
                 self.want_sub_feed(ctx);
             } else if !self.store.active_subs().is_empty()
-                && !matches!(self.sub_feed, Load::Busy(_))
-                && self.rss_refresh.is_none()
+                && !matches!(self.feed.videos, Load::Busy(_))
+                && self.feed.refresh.is_none()
             {
                 self.refresh_sub_feed(ctx);
             }
@@ -209,7 +209,7 @@ impl App {
             self.bell.others = None;
         }
         let others = others.and_then(Result::ok).unwrap_or_default();
-        let feed: &[Video] = match &self.sub_feed {
+        let feed: &[Video] = match &self.feed.videos {
             Load::Ready(l) => l,
             _ => &[],
         };

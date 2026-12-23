@@ -53,9 +53,9 @@ impl App {
             egui::StrokeKind::Inside,
         );
         icon(ui.painter(), button.center(), ICON_SEARCH, 22.0, pal.text);
-        let mut submit = r.clicked().then(|| self.query.clone());
+        let mut submit = r.clicked().then(|| self.search.query.clone());
 
-        let (up, down) = if self.search_open && focused {
+        let (up, down) = if self.search.open && focused {
             ctx.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
@@ -66,7 +66,7 @@ impl App {
             (false, false)
         };
 
-        let has_text = !self.query.is_empty();
+        let has_text = !self.search.query.is_empty();
         let inner = Rect::from_min_max(
             field.min + vec2(16.0, 8.0),
             field.max - vec2(if has_text { 44.0 } else { 8.0 }, 8.0),
@@ -74,7 +74,7 @@ impl App {
         let mut c = ui.new_child(UiBuilder::new().max_rect(inner).id_salt("search-ui"));
         let out = c.put(
             inner,
-            egui::TextEdit::singleline(&mut self.query)
+            egui::TextEdit::singleline(&mut self.search.query)
                 .id(id)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
@@ -84,44 +84,47 @@ impl App {
                 .desired_width(inner.width())
                 .align(Align2::LEFT_CENTER),
         );
-        if self.focus_search {
-            self.focus_search = false;
+        if self.search.focus {
+            self.search.focus = false;
             out.request_focus();
         }
         if has_text {
             let at = pos2(field.right() - 24.0, field.center().y);
             if icon_button(ui, at, ICON_CLOSE, &pal, "Clear").clicked() {
-                self.query.clear();
+                self.search.query.clear();
                 out.request_focus();
             }
         }
         if out.gained_focus() {
-            self.search_open = true;
+            self.search.open = true;
         }
         if out.changed() {
-            self.search_open = true;
-            self.picked = None;
+            self.search.open = true;
+            self.search.picked = None;
         }
 
         // Ask the server for suggestions, one question at a time.
-        if let Some(result) = self.suggesting.as_ref().and_then(|s| s.take()) {
-            self.suggesting = None;
-            self.suggestions = result.unwrap_or_default();
+        if let Some(result) = self.search.suggesting.as_ref().and_then(|s| s.take()) {
+            self.search.suggesting = None;
+            self.search.suggestions = result.unwrap_or_default();
         }
-        let q = self.query.trim().to_string();
+        let q = self.search.query.trim().to_string();
         if !self.store.data.settings.search_suggestions {
-            self.suggestions.clear();
-            self.suggesting = None;
-            self.asked_query = q.clone();
-        } else if self.search_open && focused && self.suggesting.is_none() && q != self.asked_query
+            self.search.suggestions.clear();
+            self.search.suggesting = None;
+            self.search.asked = q.clone();
+        } else if self.search.open
+            && focused
+            && self.search.suggesting.is_none()
+            && q != self.search.asked
         {
-            self.asked_query = q.clone();
+            self.search.asked = q.clone();
             if q.is_empty() || !self.up() {
-                self.suggestions.clear();
+                self.search.suggestions.clear();
             } else {
                 let api = self.api.clone();
                 let q = q.clone();
-                self.suggesting = Some(Fetch::run(&ctx, move || api.suggestions(&q)));
+                self.search.suggesting = Some(Fetch::run(&ctx, move || api.suggestions(&q)));
             }
         }
 
@@ -136,29 +139,30 @@ impl App {
             .collect();
         let mut rows: Vec<(String, bool)> = own.into_iter().map(|s| (s, true)).collect();
         if !q.is_empty() {
-            for s in &self.suggestions {
+            for s in &self.search.suggestions {
                 if rows.len() < 12 && !rows.iter().any(|r| &r.0 == s) {
                     rows.push((s.clone(), false));
                 }
             }
         }
         if down && !rows.is_empty() {
-            self.picked = Some(self.picked.map_or(0, |p| (p + 1) % rows.len()));
+            self.search.picked = Some(self.search.picked.map_or(0, |p| (p + 1) % rows.len()));
         }
         if up && !rows.is_empty() {
-            self.picked = Some(
-                self.picked
+            self.search.picked = Some(
+                self.search
+                    .picked
                     .map_or(rows.len() - 1, |p| (p + rows.len() - 1) % rows.len()),
             );
         }
         if out.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
-            submit = Some(match self.picked.and_then(|p| rows.get(p)) {
+            submit = Some(match self.search.picked.and_then(|p| rows.get(p)) {
                 Some(r) => r.0.clone(),
-                None => self.query.clone(),
+                None => self.search.query.clone(),
             });
         }
         let mut remove_search: Option<String> = None;
-        if self.search_open && !rows.is_empty() {
+        if self.search.open && !rows.is_empty() {
             let pop = Rect::from_min_size(
                 field.left_bottom() + vec2(0.0, 4.0),
                 vec2(field.width(), rows.len() as f32 * 36.0 + 24.0),
@@ -191,7 +195,7 @@ impl App {
                             r
                         };
                         let resp = hit(ui, click_r, ("sug", i));
-                        if row_hovered || resp.hovered() || self.picked == Some(i) {
+                        if row_hovered || resp.hovered() || self.search.picked == Some(i) {
                             ui.painter().rect_filled(r, 0, pal.fill_hover);
                         }
                         icon(
@@ -213,7 +217,7 @@ impl App {
                                 22.0,
                             ),
                         );
-                        if *past && (row_hovered || self.picked == Some(i)) {
+                        if *past && (row_hovered || self.search.picked == Some(i)) {
                             let xr = Rect::from_center_size(
                                 pos2(r.right() - 22.0, r.center().y),
                                 Vec2::splat(26.0),
@@ -251,22 +255,22 @@ impl App {
                         .is_some_and(|p| !pop.contains(p) && !area.contains(p))
             });
             if outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.search_open = false;
+                self.search.open = false;
             }
         }
         if let Some(q) = remove_search {
             self.store.remove_search(&q);
-            self.picked = None;
-            self.search_open = true;
+            self.search.picked = None;
+            self.search.open = true;
             out.request_focus();
         }
         if let Some(q) = submit {
             let q = q.trim().to_string();
-            self.search_open = false;
-            self.picked = None;
+            self.search.open = false;
+            self.search.picked = None;
             ctx.memory_mut(|m| m.surrender_focus(id));
             if parse_link(&q).is_some() {
-                self.query.clear();
+                self.search.query.clear();
                 self.acts.push(link_act(&q));
             } else if !q.is_empty() {
                 self.store.searched(&q);

@@ -5,34 +5,34 @@ use eframe::egui::{self, vec2};
 
 impl App {
     pub fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
-        if self.popout.is_some() {
+        if self.playing.popout.is_some() {
             // In the small window the full-screen button brings the big one back.
             self.toggle_popout(ctx);
             return;
         }
-        self.fullscreen = !self.fullscreen;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        self.playing.fullscreen = !self.playing.fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.playing.fullscreen));
     }
 
     /// Shrinks the window to just the video, kept above other windows, or brings it back.
     pub fn toggle_popout(&mut self, ctx: &egui::Context) {
         use egui::ViewportCommand as V;
-        if let Some(size) = self.popout.take() {
+        if let Some(size) = self.playing.popout.take() {
             ctx.send_viewport_cmd(V::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(V::MinInnerSize(vec2(560.0, 420.0)));
             ctx.send_viewport_cmd(V::InnerSize(size));
             return;
         }
-        if self.fullscreen {
-            self.fullscreen = false;
+        if self.playing.fullscreen {
+            self.playing.fullscreen = false;
             ctx.send_viewport_cmd(V::Fullscreen(false));
         }
-        self.screen.menu = None;
+        self.playing.screen.menu = None;
         let size = ctx
             .input(|i| i.viewport().inner_rect)
             .map(|r| r.size())
             .unwrap_or(vec2(1280.0, 800.0));
-        self.popout = Some(size);
+        self.playing.popout = Some(size);
         ctx.send_viewport_cmd(V::Maximized(false));
         ctx.send_viewport_cmd(V::MinInnerSize(vec2(256.0, 144.0)));
         ctx.send_viewport_cmd(V::InnerSize(vec2(480.0, 270.0)));
@@ -41,7 +41,7 @@ impl App {
 
     /// Leaves everything saved and stopped, for the end or for the password page.
     pub fn close(&mut self, ctx: &egui::Context) {
-        if self.fullscreen || self.popout.is_some() {
+        if self.playing.fullscreen || self.playing.popout.is_some() {
             self.toggle_fullscreen(ctx);
         }
         self.put_away();
@@ -77,6 +77,7 @@ impl App {
         let s = self.status();
         let playing = s.loaded && !s.paused && !s.ended;
         let now = self
+            .playing
             .watch
             .as_ref()
             .filter(|_| playing)
@@ -93,7 +94,7 @@ impl App {
     pub(super) fn media_keys(&mut self, ctx: &egui::Context) {
         use crate::media::Cmd;
         for cmd in self.media.commands() {
-            if self.watch.is_none() {
+            if self.playing.watch.is_none() {
                 continue;
             }
             let s = self.status();
@@ -114,7 +115,7 @@ impl App {
             }
         }
         let s = self.status();
-        let now = match &self.watch {
+        let now = match &self.playing.watch {
             Some(w) => crate::media::NowPlaying {
                 id: w.video.id.clone(),
                 title: w.video.title.clone(),
@@ -136,7 +137,7 @@ impl App {
 
     /// Notes the window's size, skipping the full-screen and small on-top states.
     pub(super) fn note_geometry(&mut self, ctx: &egui::Context) {
-        if self.fullscreen || self.popout.is_some() {
+        if self.playing.fullscreen || self.playing.popout.is_some() {
             return;
         }
         let (rect, maxed, full) = ctx.input(|i| {
@@ -177,23 +178,23 @@ impl App {
                 _ => None,
             })
             .or_else(|| ctx.pointer_hover_pos());
-        let swipe_allowed = self.dialog.is_none()
-            && self.sheet.is_none()
-            && !self.drawer
-            && !self.fullscreen
-            && self.popout.is_none()
-            && self.screen.drag.is_none()
-            && !ptr.is_some_and(|p| self.no_swipe_rects.iter().any(|r| r.contains(p)));
-        if let Some(dir) = self.swipe.frame(
+        let swipe_allowed = self.ask.dialog.is_none()
+            && self.saving.sheet.is_none()
+            && !self.menu.drawer
+            && !self.playing.fullscreen
+            && self.playing.popout.is_none()
+            && self.playing.screen.drag.is_none()
+            && !ptr.is_some_and(|p| self.moves.no_swipe_rects.iter().any(|r| r.contains(p)));
+        if let Some(dir) = self.moves.swipe.frame(
             now,
             &mut raw.events,
             swipe_allowed,
-            !self.past.is_empty(),
-            !self.future.is_empty(),
+            !self.tabs.past.is_empty(),
+            !self.tabs.future.is_empty(),
         ) {
-            self.pending_swipe = Some(dir);
+            self.moves.pending_swipe = Some(dir);
         }
-        self.scroller.pace = self.store.data.settings.scroll_pace();
-        self.scroller.frame(now, &mut raw.events);
+        self.moves.scroller.pace = self.store.data.settings.scroll_pace();
+        self.moves.scroller.frame(now, &mut raw.events);
     }
 }

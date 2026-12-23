@@ -24,7 +24,7 @@ impl App {
             pos2(rect.left(), rect.bottom() - 120.0),
             rect.right_bottom(),
         );
-        self.no_swipe_rects.push(shade);
+        self.moves.no_swipe_rects.push(shade);
         let mut mesh = egui::Mesh::default();
         let (top, low) = (Color32::TRANSPARENT, Color32::from_black_alpha(150));
         let a = ui.painter().opacity();
@@ -67,13 +67,18 @@ impl App {
         }
 
         // The time, or how far behind a livestream is; the short way for when there is no room.
-        let live = self.watch.as_ref().is_some_and(|w| w.video.live);
-        let is_behind = live && self.watch.as_ref().is_some_and(|w| !w.live.following);
+        let live = self.playing.watch.as_ref().is_some_and(|w| w.video.live);
+        let is_behind = live
+            && self
+                .playing
+                .watch
+                .as_ref()
+                .is_some_and(|w| !w.live.following);
         let times = if !live {
             let now = clock(s.pos);
             [format!("{now} / {}", clock(s.dur)), now]
         } else if is_behind {
-            let w = self.watch.as_ref();
+            let w = self.playing.watch.as_ref();
             let behind = w.map_or(0.0, |w| w.live.behind(self.clock(), s.pos));
             [format!("Live  -{}", clock(behind)), "Live".into()]
         } else {
@@ -91,15 +96,16 @@ impl App {
             [most(&format!("{end} / {}", clock(s.dur))), most(&end)]
         };
 
-        let is_local = self.watch.as_ref().is_some_and(|w| w.is_local);
+        let is_local = self.playing.watch.as_ref().is_some_and(|w| w.is_local);
         let has_cc = !is_local
             || self
+                .playing
                 .watch
                 .as_ref()
                 .and_then(|w| w.details.ready())
                 .is_some_and(|d| !d.captions.is_empty());
         let fits = Bar {
-            previous: !short && self.watch.as_ref().is_some_and(|w| w.queue_at > 0),
+            previous: !short && self.playing.watch.as_ref().is_some_and(|w| w.queue_at > 0),
             next: !short,
             volume: true,
             whole_time: true,
@@ -254,6 +260,7 @@ impl App {
 
         // The group on the right.
         let cc_on = self
+            .playing
             .watch
             .as_ref()
             .is_some_and(|w| w.caption.is_some() || w.sub_wanted);
@@ -369,7 +376,7 @@ impl App {
                     "shot" => self.take_video_screenshot(&ctx),
                     "cc" => self.toggle_captions(&ctx),
                     "gear" => {
-                        self.screen.menu = match self.screen.menu {
+                        self.playing.screen.menu = match self.playing.screen.menu {
                             Some(_) => None,
                             None => Some(Menu::Main),
                         }
@@ -385,13 +392,13 @@ impl App {
             }
             gx += 42.0;
         }
-        if self.screen.menu.is_some() {
+        if self.playing.screen.menu.is_some() {
             self.settings_menu(ui, rect, pos2(grect.right(), bar_y - 12.0), !fits.autoplay);
         }
     }
 
     pub(super) fn effective_chapters(&self) -> Vec<(f64, String)> {
-        let Some(w) = &self.watch else {
+        let Some(w) = &self.playing.watch else {
             return Vec::new();
         };
         if let Some(d) = w.details.ready() {
@@ -423,13 +430,13 @@ impl App {
         let at = |x: f32| lo + ((x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * (hi - lo);
         if r.is_pointer_button_down_on() {
             if let Some(p) = r.interact_pointer_pos() {
-                self.screen.drag = Some(at(p.x));
+                self.playing.screen.drag = Some(at(p.x));
             }
-        } else if let Some(to) = self.screen.drag.take() {
+        } else if let Some(to) = self.playing.screen.drag.take() {
             self.seek_to(to);
         }
-        let pos = self.screen.drag.unwrap_or(playing);
-        let hover = r.hover_pos().map(|p| at(p.x)).or(self.screen.drag);
+        let pos = self.playing.screen.drag.unwrap_or(playing);
+        let hover = r.hover_pos().map(|p| at(p.x)).or(self.playing.screen.drag);
         let grow = ui
             .ctx()
             .animate_bool(ui.scope_id().with("seek-grow"), hover.is_some());
@@ -479,6 +486,7 @@ impl App {
         }
         let st = &self.store.data.settings;
         let marked = self
+            .playing
             .watch
             .as_ref()
             .filter(|_| st.sponsor_block && !is_live)
@@ -511,6 +519,7 @@ impl App {
         }
         // Moments with a note.
         let notes = self
+            .playing
             .watch
             .as_ref()
             .filter(|_| !is_live)
@@ -524,7 +533,11 @@ impl App {
         }
         ui.painter().circle_filled(
             pos2(x_of(pos), bar.center().y),
-            6.5 * grow.max(if self.screen.drag.is_some() { 1.0 } else { 0.0 }),
+            6.5 * grow.max(if self.playing.screen.drag.is_some() {
+                1.0
+            } else {
+                0.0
+            }),
             self.pal.red,
         );
 
@@ -532,6 +545,7 @@ impl App {
         let Some(h) = hover else { return };
         let title = if is_live { None } else { self.chapter_at(h) };
         let shot = self
+            .playing
             .watch
             .as_ref()
             .and_then(|w| w.previews.ready())
@@ -560,7 +574,7 @@ impl App {
                 .rect_filled(r, round(4.0), Color32::from_black_alpha(170));
             ui.painter().galley(r.min + vec2(6.0, 2.0), g, WHITE);
         };
-        let lead = self.watch.as_ref().map_or(0.0, |w| w.live.home());
+        let lead = self.playing.watch.as_ref().map_or(0.0, |w| w.live.home());
         let time_label = if is_live {
             if hi - h <= lead {
                 "Live".to_string()

@@ -295,7 +295,7 @@ impl App {
         }
         let playing = s.loaded && !s.paused && !s.ended && !s.buffering && s.error.is_none();
         let mut kind = stats::VIDEO;
-        if let Some(w) = self.watch.as_ref().filter(|_| playing) {
+        if let Some(w) = self.playing.watch.as_ref().filter(|_| playing) {
             let v = &w.video;
             if u.video != v.id {
                 u.video = v.id.clone();
@@ -340,7 +340,7 @@ impl App {
         if now - u.flushed > Duration::from_secs(15) {
             self.keep_usage();
         }
-        if playing && self.dialog.is_none() && (limits || break_on) {
+        if playing && self.ask.dialog.is_none() && (limits || break_on) {
             self.look_at_limits(ctx, day, kind == stats::SHORT);
         }
     }
@@ -417,7 +417,7 @@ impl App {
         if pause || matches!(dialog, Dialog::Limit(_)) {
             self.toggle_pause();
         }
-        self.dialog = Some(dialog);
+        self.ask.dialog = Some(dialog);
         if !ctx.input(|i| i.focused) && self.opts.screenshot.is_none() {
             crate::updates::notify(summary, "Open HomeTube to go on watching.");
         }
@@ -546,7 +546,7 @@ impl App {
                 self.acts.push(Act::Go(Route::Stats));
             }
             if b[1].clicked() {
-                self.dialog = Some(Dialog::ClearStats);
+                self.ask.dialog = Some(Dialog::ClearStats);
             }
         });
     }
@@ -764,7 +764,7 @@ impl App {
                 &pal,
             );
             if b[0].clicked() {
-                self.dialog = Some(Dialog::ClearStats);
+                self.ask.dialog = Some(Dialog::ClearStats);
             }
         });
     }

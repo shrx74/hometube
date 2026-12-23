@@ -277,34 +277,34 @@ impl App {
     /// Swaps what is on screen with what is kept in place `i`.
     fn exchange(&mut self, i: usize) {
         use std::mem::swap;
-        let t = &mut self.tabs[i];
-        swap(&mut self.past, &mut t.past);
-        swap(&mut self.future, &mut t.future);
-        swap(&mut self.now, &mut t.now);
-        swap(&mut self.watch, &mut t.watch);
-        swap(&mut self.engine, &mut t.engine);
-        swap(&mut self.screen, &mut t.screen);
-        swap(&mut self.caption_due, &mut t.caption_due);
-        swap(&mut self.query, &mut t.query);
-        swap(&mut self.playlist_search, &mut t.playlist_search);
-        swap(&mut self.playlist_sort, &mut t.playlist_sort);
-        swap(&mut self.transcript_find, &mut t.transcript_find);
+        let t = &mut self.tabs.all[i];
+        swap(&mut self.tabs.past, &mut t.past);
+        swap(&mut self.tabs.future, &mut t.future);
+        swap(&mut self.tabs.now, &mut t.now);
+        swap(&mut self.playing.watch, &mut t.watch);
+        swap(&mut self.playing.engine, &mut t.engine);
+        swap(&mut self.playing.screen, &mut t.screen);
+        swap(&mut self.playing.caption_due, &mut t.caption_due);
+        swap(&mut self.search.query, &mut t.query);
+        swap(&mut self.list.search, &mut t.playlist_search);
+        swap(&mut self.list.sort, &mut t.playlist_sort);
+        swap(&mut self.playing.transcript_find, &mut t.transcript_find);
     }
 
     pub fn new_tab_id(&mut self) -> u64 {
-        self.tab_ids += 1;
-        self.tab_ids
+        self.tabs.ids += 1;
+        self.tabs.ids
     }
 
     /// The first tab, when the app starts.
     pub fn first_tab(&mut self) {
         let id = self.new_tab_id();
-        self.tabs = vec![Tab {
+        self.tabs.all = vec![Tab {
             id,
             ..Default::default()
         }];
-        self.here = 0;
-        self.stage = id;
+        self.tabs.here = 0;
+        self.tabs.stage = id;
     }
 
     /// Does something as if tab `i` were the one on screen, then puts everything back.
@@ -314,14 +314,14 @@ impl App {
         i: usize,
         work: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        if i == self.here || i >= self.tabs.len() {
+        if i == self.tabs.here || i >= self.tabs.all.len() {
             return work(self);
         }
         let mine = std::mem::take(&mut self.acts);
-        let (here, behind) = (self.here, self.behind);
+        let (here, behind) = (self.tabs.here, self.tabs.behind);
         self.exchange(here);
         self.exchange(i);
-        (self.here, self.behind) = (i, true);
+        (self.tabs.here, self.tabs.behind) = (i, true);
         let out = work(self);
         // Carrying one out can ask for another, such as opening the next video.
         while !self.acts.is_empty() {
@@ -329,7 +329,7 @@ impl App {
         }
         self.exchange(i);
         self.exchange(here);
-        (self.here, self.behind) = (here, behind);
+        (self.tabs.here, self.tabs.behind) = (here, behind);
         self.acts = mine;
         out
     }
@@ -337,13 +337,14 @@ impl App {
     /// The place of the tab whose video plays, or played last.
     pub fn stage_at(&self) -> usize {
         self.tabs
+            .all
             .iter()
-            .position(|t| t.id == self.stage)
-            .unwrap_or(self.here)
+            .position(|t| t.id == self.tabs.stage)
+            .unwrap_or(self.tabs.here)
     }
 
     pub fn on_stage(&self) -> bool {
-        self.stage_at() == self.here
+        self.stage_at() == self.tabs.here
     }
 
     /// Like `in_tab`, for the tab whose video plays.
@@ -353,8 +354,8 @@ impl App {
 
     /// Only one video plays at a time: this tab's from now on, so the others pause.
     pub fn hold_others(&mut self) {
-        self.stage = self.tabs[self.here].id;
-        for t in &mut self.tabs {
+        self.tabs.stage = self.tabs.all[self.tabs.here].id;
+        for t in &mut self.tabs.all {
             if let Some(w) = &mut t.watch {
                 w.hold(t.engine.as_ref());
             }
@@ -364,11 +365,12 @@ impl App {
     /// A player that is there already, once there are as many as there should be. Nothing means
     /// a new one can be made.
     pub fn free_player(&mut self) -> Option<Player> {
-        if let Some(p) = self.spare.pop() {
+        if let Some(p) = self.tabs.spare.pop() {
             return Some(p);
         }
         let busy: Vec<_> = self
             .tabs
+            .all
             .iter()
             .enumerate()
             .filter(|(_, t)| t.engine.is_some())
@@ -377,43 +379,43 @@ impl App {
         if busy.len() < PLAYERS {
             return None;
         }
-        self.tabs[least_needed(busy.into_iter())?].release()
+        self.tabs.all[least_needed(busy.into_iter())?].release()
     }
 
     // ------------------------------------------------------------ opening, changing, closing
 
     /// Shows the tab with this name-number.
     pub fn select_tab(&mut self, ctx: &egui::Context, id: u64) {
-        let Some(to) = self.tabs.iter().position(|t| t.id == id) else {
+        let Some(to) = self.tabs.all.iter().position(|t| t.id == id) else {
             return;
         };
-        if to == self.here {
+        if to == self.tabs.here {
             return;
         }
         self.look_away(ctx);
         // A short stops when you look away, as when leaving its page.
         if self.route() == Route::Shorts {
-            if let Some(w) = &mut self.watch {
-                w.hold(self.engine.as_ref());
+            if let Some(w) = &mut self.playing.watch {
+                w.hold(self.playing.engine.as_ref());
             }
         }
-        self.exchange(self.here);
+        self.exchange(self.tabs.here);
         self.look_at(ctx, to);
     }
 
     /// Before another tab comes on screen.
     fn look_away(&mut self, ctx: &egui::Context) {
-        if self.fullscreen || self.popout.is_some() {
+        if self.playing.fullscreen || self.playing.popout.is_some() {
             self.toggle_fullscreen(ctx);
         }
         self.preview.stop();
-        self.swipe.cancel();
-        self.playlist_drag = None;
-        self.drawer = false;
-        self.search_open = false;
-        self.screen.menu = None;
-        self.screen.drag = None;
-        if let Some(e) = &self.engine {
+        self.moves.swipe.cancel();
+        self.list.drag = None;
+        self.menu.drawer = false;
+        self.search.open = false;
+        self.playing.screen.menu = None;
+        self.playing.screen.drag = None;
+        if let Some(e) = &self.playing.engine {
             e.set_shown(false);
         }
         // Typing goes on in the new tab, not in a field of the old one.
@@ -426,21 +428,21 @@ impl App {
 
     /// Brings the tab in place `to` on screen, when nothing is there.
     pub fn look_at(&mut self, ctx: &egui::Context, to: usize) {
-        self.here = to;
+        self.tabs.here = to;
         self.exchange(to);
-        self.uses += 1;
-        self.tabs[to].used = self.uses;
-        self.asked_query = self.query.clone();
-        if let Some(e) = &self.engine {
+        self.tabs.uses += 1;
+        self.tabs.all[to].used = self.tabs.uses;
+        self.search.asked = self.search.query.clone();
+        if let Some(e) = &self.playing.engine {
             e.set_shown(true);
         }
-        if std::mem::take(&mut self.tabs[to].unread) {
-            self.now = self.entry_for(self.route());
+        if std::mem::take(&mut self.tabs.all[to].unread) {
+            self.tabs.now = self.entry_for(self.route());
         }
-        match self.tabs[to].waiting.take() {
+        match self.tabs.all[to].waiting.take() {
             Some(w) => {
                 self.open_video(ctx, w.video, w.queue, w.title, w.start);
-                if let Some(v) = self.watch.as_mut().filter(|_| w.quiet) {
+                if let Some(v) = self.playing.watch.as_mut().filter(|_| w.quiet) {
                     v.begin_paused = true;
                 }
             }
@@ -454,7 +456,7 @@ impl App {
     pub fn new_tab(&mut self, ctx: &egui::Context) {
         let route = self.landing();
         let (id, now) = (self.new_tab_id(), self.entry_for(route));
-        self.tabs.push(Tab {
+        self.tabs.all.push(Tab {
             id,
             now,
             ..Default::default()
@@ -485,15 +487,15 @@ impl App {
         };
         if let Some(w) = &waiting {
             let via = crate::net::via_server(&self.store.data.settings);
-            self.ahead.ask(ctx, &self.api, &w.video.id, via);
+            self.playing.ahead.ask(ctx, &self.api, &w.video.id, via);
         }
         let query = match &route {
             Route::Search(q) => q.clone(),
             _ => String::new(),
         };
         let (id, now) = (self.new_tab_id(), self.entry_for(route));
-        let me = self.tabs[self.here].id;
-        let openers: Vec<_> = self.tabs.iter().map(|t| t.from).collect();
+        let me = self.tabs.all[self.tabs.here].id;
+        let openers: Vec<_> = self.tabs.all.iter().map(|t| t.from).collect();
         let tab = Tab {
             id,
             from: Some(me),
@@ -504,51 +506,51 @@ impl App {
             ..Default::default()
         };
         // Never between the pinned ones.
-        let behind = self.here.max(self.pins().saturating_sub(1));
-        self.tabs.insert(place_after(behind, me, &openers), tab);
-        if self.fullscreen || self.popout.is_some() {
+        let behind = self.tabs.here.max(self.pins().saturating_sub(1));
+        self.tabs.all.insert(place_after(behind, me, &openers), tab);
+        if self.playing.fullscreen || self.playing.popout.is_some() {
             self.toast("Opened in a new tab");
         }
     }
 
     pub fn close_tab(&mut self, ctx: &egui::Context, id: u64) {
-        let Some(at) = self.tabs.iter().position(|t| t.id == id) else {
+        let Some(at) = self.tabs.all.iter().position(|t| t.id == id) else {
             return;
         };
-        if at == self.here {
+        if at == self.tabs.here {
             self.look_away(ctx);
             self.exchange(at);
-            if self.tabs.len() == 1 {
+            if self.tabs.all.len() == 1 {
                 // The window stays, with a fresh tab in it.
                 let route = self.landing();
                 let (id, now) = (self.new_tab_id(), self.entry_for(route));
-                self.tabs.push(Tab {
+                self.tabs.all.push(Tab {
                     id,
                     now,
                     ..Default::default()
                 });
             }
             self.put_aside(at);
-            let next = neighbour(at, self.tabs.len() + 1);
+            let next = neighbour(at, self.tabs.all.len() + 1);
             self.look_at(ctx, if next > at { next - 1 } else { next });
         } else {
             self.put_aside(at);
-            if at < self.here {
-                self.here -= 1;
+            if at < self.tabs.here {
+                self.tabs.here -= 1;
             }
         }
     }
 
     /// Moves a tab that isn't on screen to the closed ones.
     fn put_aside(&mut self, at: usize) {
-        let mut tab = self.tabs.remove(at);
+        let mut tab = self.tabs.all.remove(at);
         // Opened again, it goes on if it was playing.
-        if tab.id == self.stage {
+        if tab.id == self.tabs.stage {
             if let Some(w) = &mut tab.watch {
                 w.hold(tab.engine.as_ref());
             }
         }
-        self.spare.extend(tab.release());
+        self.tabs.spare.extend(tab.release());
         for e in tab
             .past
             .iter_mut()
@@ -559,43 +561,43 @@ impl App {
                 f.cancel();
             }
         }
-        self.closed.push((at, tab));
-        if self.closed.len() > CLOSED {
-            self.closed.remove(0);
+        self.tabs.closed.push((at, tab));
+        if self.tabs.closed.len() > CLOSED {
+            self.tabs.closed.remove(0);
         }
     }
 
     /// Brings back the tab that was closed last, where it was.
     pub fn reopen_tab(&mut self, ctx: &egui::Context) {
-        let Some((at, tab)) = self.closed.pop() else {
+        let Some((at, tab)) = self.tabs.closed.pop() else {
             return;
         };
         let (pins, id) = (self.pins(), tab.id);
         let at = if tab.pinned {
             at.min(pins)
         } else {
-            at.clamp(pins, self.tabs.len())
+            at.clamp(pins, self.tabs.all.len())
         };
-        self.tabs.insert(at, tab);
-        if at <= self.here {
-            self.here += 1;
+        self.tabs.all.insert(at, tab);
+        if at <= self.tabs.here {
+            self.tabs.here += 1;
         }
         self.select_tab(ctx, id);
     }
 
     /// The tab `by` places further, round and round.
     pub fn step_tab(&mut self, ctx: &egui::Context, by: isize) {
-        let n = self.tabs.len() as isize;
-        let to = (self.here as isize + by).rem_euclid(n) as usize;
-        self.select_tab(ctx, self.tabs[to].id);
+        let n = self.tabs.all.len() as isize;
+        let to = (self.tabs.here as isize + by).rem_euclid(n) as usize;
+        self.select_tab(ctx, self.tabs.all[to].id);
     }
 
     /// Ctrl+1 to Ctrl+8 are the first tabs, Ctrl+9 is the last, as in browsers.
     pub fn tab_number(&mut self, ctx: &egui::Context, n: usize) {
-        let to = if n == 9 { self.tabs.len() } else { n };
+        let to = if n == 9 { self.tabs.all.len() } else { n };
         if let Some(id) = to
             .checked_sub(1)
-            .and_then(|i| self.tabs.get(i))
+            .and_then(|i| self.tabs.all.get(i))
             .map(|t| t.id)
         {
             self.select_tab(ctx, id);
@@ -608,9 +610,9 @@ impl App {
     }
 
     fn tab_label(&self, i: usize) -> (MaterialIcon, String) {
-        let t = &self.tabs[i];
-        let (now, w) = if i == self.here {
-            (&self.now, &self.watch)
+        let t = &self.tabs.all[i];
+        let (now, w) = if i == self.tabs.here {
+            (&self.tabs.now, &self.playing.watch)
         } else {
             (&t.now, &t.watch)
         };
@@ -624,38 +626,43 @@ impl App {
     }
 
     fn pins(&self) -> usize {
-        self.tabs.iter().filter(|t| t.pinned).count()
+        self.tabs.all.iter().filter(|t| t.pinned).count()
     }
 
     /// Pins a tab to the start of the row, or lets it go again.
     pub fn pin_tab(&mut self, id: u64) {
-        let Some(at) = self.tabs.iter().position(|t| t.id == id) else {
+        let Some(at) = self.tabs.all.iter().position(|t| t.id == id) else {
             return;
         };
-        self.tabs[at].pinned ^= true;
+        self.tabs.all[at].pinned ^= true;
         // Behind the last pinned one, either way.
-        let to = self.tabs.iter().filter(|t| t.pinned && t.id != id).count();
+        let to = self
+            .tabs
+            .all
+            .iter()
+            .filter(|t| t.pinned && t.id != id)
+            .count();
         self.move_tab(at, to);
-        self.strip_seen.0 = usize::MAX;
+        self.tabs.strip_seen.0 = usize::MAX;
     }
 
     /// Loads a tab again, without going to it.
     pub fn refresh_tab(&mut self, ctx: &egui::Context, id: u64) {
-        let Some(at) = self.tabs.iter().position(|t| t.id == id) else {
+        let Some(at) = self.tabs.all.iter().position(|t| t.id == id) else {
             return;
         };
-        if at == self.here {
+        if at == self.tabs.here {
             self.refresh_page(ctx);
             return;
         }
-        let t = &mut self.tabs[at];
+        let t = &mut self.tabs.all[at];
         let plays = t
             .engine
             .as_ref()
             .map(|e| e.status())
             .is_some_and(|s| s.loaded && !s.paused);
         let shows = matches!(t.now.route, Some(Route::Watch(_)));
-        if !shows || (plays && t.id == self.stage) {
+        if !shows || (plays && t.id == self.tabs.stage) {
             if !t.unread {
                 self.in_tab(ctx, at, |app| app.refresh_page(ctx));
             }
@@ -675,44 +682,44 @@ impl App {
         }
         if let Some(w) = &t.waiting {
             let via = crate::net::via_server(&self.store.data.settings);
-            self.ahead.forget(&w.video.id);
-            self.ahead.ask(ctx, &self.api, &w.video.id, via);
+            self.playing.ahead.forget(&w.video.id);
+            self.playing.ahead.ask(ctx, &self.api, &w.video.id, via);
         }
     }
 
     fn move_tab(&mut self, from: usize, to: usize) {
-        let here = self.tabs[self.here].id;
-        let t = self.tabs.remove(from);
-        self.tabs.insert(to.min(self.tabs.len()), t);
-        self.here = self.tabs.iter().position(|t| t.id == here).unwrap_or(0);
+        let here = self.tabs.all[self.tabs.here].id;
+        let t = self.tabs.all.remove(from);
+        self.tabs.all.insert(to.min(self.tabs.all.len()), t);
+        self.tabs.here = self.tabs.all.iter().position(|t| t.id == here).unwrap_or(0);
     }
 
     /// Leaves only the tab on screen: another profile's tabs are nobody else's business.
     pub fn only_this_tab(&mut self) {
-        let mut i = self.tabs.len();
+        let mut i = self.tabs.all.len();
         while i > 0 {
             i -= 1;
-            if i != self.here {
-                let mut t = self.tabs.remove(i);
-                self.spare.extend(t.release());
-                if i < self.here {
-                    self.here -= 1;
+            if i != self.tabs.here {
+                let mut t = self.tabs.all.remove(i);
+                self.tabs.spare.extend(t.release());
+                if i < self.tabs.here {
+                    self.tabs.here -= 1;
                 }
             }
         }
-        self.closed.clear();
-        self.stage = self.tabs[self.here].id;
+        self.tabs.closed.clear();
+        self.tabs.stage = self.tabs.all[self.tabs.here].id;
     }
 
     /// Takes everything away, also what is on screen; other tabs have to come next.
     pub fn clear_tabs(&mut self, ctx: &egui::Context) {
         self.look_away(ctx);
-        self.exchange(self.here);
-        for mut t in std::mem::take(&mut self.tabs) {
-            self.spare.extend(t.release());
+        self.exchange(self.tabs.here);
+        for mut t in std::mem::take(&mut self.tabs.all) {
+            self.tabs.spare.extend(t.release());
         }
-        self.closed.clear();
-        self.here = 0;
+        self.tabs.closed.clear();
+        self.tabs.here = 0;
     }
 
     /// Goes through the pages of all tabs, except the one that is on screen now. The change
@@ -724,18 +731,18 @@ impl App {
             *list = kept;
         };
         let mut mine = (
-            std::mem::take(&mut self.past),
-            std::mem::take(&mut self.future),
+            std::mem::take(&mut self.tabs.past),
+            std::mem::take(&mut self.tabs.future),
         );
         all(self, &mut mine.0);
         all(self, &mut mine.1);
-        (self.past, self.future) = mine;
-        let mut tabs = std::mem::take(&mut self.tabs);
-        let mut closed = std::mem::take(&mut self.closed);
+        (self.tabs.past, self.tabs.future) = mine;
+        let mut tabs = std::mem::take(&mut self.tabs.all);
+        let mut closed = std::mem::take(&mut self.tabs.closed);
         let rest = tabs
             .iter_mut()
             .enumerate()
-            .filter(|(i, _)| *i != self.here)
+            .filter(|(i, _)| *i != self.tabs.here)
             .map(|(_, t)| t)
             .chain(closed.iter_mut().map(|(_, t)| t));
         let rest: Vec<_> = rest.collect();
@@ -747,42 +754,48 @@ impl App {
             t.now = match now.pop() {
                 Some(e) => e,
                 None => {
-                    self.spare.extend(t.release());
+                    self.tabs.spare.extend(t.release());
                     t.watch = None;
                     self.entry_for(Route::Home)
                 }
             };
         }
-        self.tabs = tabs;
-        self.closed = closed;
+        self.tabs.all = tabs;
+        self.tabs.closed = closed;
     }
 
     /// Lets go of every player, also those of tabs in the background.
     pub fn drop_players(&mut self) {
-        self.engine = None;
-        self.spare.clear();
-        for t in &mut self.tabs {
+        self.playing.engine = None;
+        self.tabs.spare.clear();
+        for t in &mut self.tabs.all {
             t.engine = None;
         }
     }
 
     /// Closes a video wherever it is open, before its file is deleted.
     pub fn close_everywhere(&mut self, ctx: &egui::Context, video: &str) {
-        for i in 0..self.tabs.len() {
+        for i in 0..self.tabs.all.len() {
             self.in_tab(ctx, i, |app| {
-                if app.watch.as_ref().is_some_and(|w| w.video.id == video) {
+                if app
+                    .playing
+                    .watch
+                    .as_ref()
+                    .is_some_and(|w| w.video.id == video)
+                {
                     app.close_video();
                     app.acts.push(Act::Go(Route::Downloads));
                 }
             });
             // Not looked at yet, so there is nothing to close in it.
-            let t = &mut self.tabs[i];
+            let t = &mut self.tabs.all[i];
             if t.waiting.as_ref().is_some_and(|w| w.video.id == video) {
                 t.waiting = None;
                 t.now.route = Some(Route::Downloads);
             }
         }
-        self.closed
+        self.tabs
+            .closed
             .retain(|(_, t)| t.watch.as_ref().is_none_or(|w| w.video.id != video));
     }
 
@@ -791,11 +804,11 @@ impl App {
     pub fn tab_strip(&mut self, ui: &mut Ui, bar: Rect) {
         let pal = self.pal;
         let ctx = ui.ctx().clone();
-        self.no_swipe_rects.push(bar);
+        self.moves.no_swipe_rects.push(bar);
         let back = mix(pal.bg, pal.text, 0.07);
         ui.painter().rect_filled(bar, 0, back);
 
-        let n = self.tabs.len();
+        let n = self.tabs.all.len();
         let row = Rect::from_min_max(
             pos2(bar.left() + 8.0, bar.top() + 5.0),
             pos2(bar.right() - 44.0, bar.bottom()),
@@ -805,24 +818,25 @@ impl App {
         // Many tabs: the wheel moves the row, and the tab on screen is always brought into view.
         if ui.rect_contains_pointer(bar) {
             let d = ui.input(|i| i.smooth_scroll_delta);
-            self.strip_at -= d.x + d.y;
+            self.tabs.strip_at -= d.x + d.y;
         }
-        let seen = (self.here, n);
-        if self.strip_seen != seen {
-            self.strip_seen = seen;
-            let (left, w) = (lay.left(self.here), lay.width(self.here));
-            self.strip_at = self
+        let seen = (self.tabs.here, n);
+        if self.tabs.strip_seen != seen {
+            self.tabs.strip_seen = seen;
+            let (left, w) = (lay.left(self.tabs.here), lay.width(self.tabs.here));
+            self.tabs.strip_at = self
+                .tabs
                 .strip_at
                 .clamp((left + w - row.width()).max(0.0).min(left), left);
         }
-        self.strip_at = self.strip_at.clamp(0.0, most);
+        self.tabs.strip_at = self.tabs.strip_at.clamp(0.0, most);
 
         let playing = {
             let i = self.stage_at();
-            let e = if i == self.here {
-                &self.engine
+            let e = if i == self.tabs.here {
+                &self.playing.engine
             } else {
-                &self.tabs[i].engine
+                &self.tabs.all[i].engine
             };
             let s = e.as_ref().map(|e| e.status()).unwrap_or_default();
             (s.loaded && !s.paused && !s.ended).then_some(i)
@@ -835,15 +849,15 @@ impl App {
         let mut acts = Vec::new();
         let mut moved = None;
         // The one being dragged is drawn last, above the others.
-        let held = self.tab_drag.map(|d| d.0);
+        let held = self.tabs.drag.map(|d| d.0);
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by_key(|i| Some(self.tabs[*i].id) == held);
+        order.sort_by_key(|i| Some(self.tabs.all[*i].id) == held);
         for i in order {
-            let id = self.tabs[i].id;
+            let id = self.tabs.all[i].id;
             let (w, pinned) = (lay.width(i), i < lay.pins);
-            let begin = row.left() - self.strip_at;
+            let begin = row.left() - self.tabs.strip_at;
             let key = Id::unique(("tab", id));
-            let left = match self.tab_drag.zip(pointer).filter(|(d, _)| d.0 == id) {
+            let left = match self.tabs.drag.zip(pointer).filter(|(d, _)| d.0 == id) {
                 Some(((_, grab), p)) => {
                     let x = between(p.x - grab, row.left(), row.right() - w);
                     let to = lay.place(i, x + w / 2.0 - begin);
@@ -858,8 +872,8 @@ impl App {
             };
             let r = Rect::from_min_size(pos2(left, row.top()), vec2(w, row.height()));
             let resp = c.interact(r, key, Sense::click_and_drag());
-            let on = i == self.here;
-            let over = c.rect_contains_pointer(r) && self.tab_drag.is_none();
+            let on = i == self.tabs.here;
+            let over = c.rect_contains_pointer(r) && self.tabs.drag.is_none();
             let lit = motion::hover(&c, key, over && !on);
             let shape = r.shrink2(vec2(1.0, 0.0));
             let top = CornerRadius {
@@ -879,7 +893,7 @@ impl App {
                 c.painter()
                     .rect_filled(shape.with_max_y(r.bottom() - 4.0), 10, ink);
                 // A thin line between two quiet tabs.
-                if i + 1 < n && i + 1 != self.here && lit == 0.0 {
+                if i + 1 < n && i + 1 != self.tabs.here && lit == 0.0 {
                     c.painter().vline(
                         r.right(),
                         (r.top() + 9.0)..=(r.bottom() - 11.0),
@@ -901,9 +915,9 @@ impl App {
             if pinned {
                 let at = pos2(r.center().x, mid);
                 let whose = {
-                    let t = &self.tabs[i];
+                    let t = &self.tabs.all[i];
                     let (now, w) = if on {
-                        (&self.now, &self.watch)
+                        (&self.tabs.now, &self.playing.watch)
                     } else {
                         (&t.now, &t.watch)
                     };
@@ -969,22 +983,22 @@ impl App {
                 acts.push(Act::ShowTab(id));
             }
             if resp.drag_started_by(egui::PointerButton::Primary) && !on_cross {
-                self.tab_drag = Some((id, from.unwrap_or(r.min).x - r.left()));
+                self.tabs.drag = Some((id, from.unwrap_or(r.min).x - r.left()));
             }
             if resp.drag_stopped() {
-                self.tab_drag = None;
+                self.tabs.drag = None;
             }
-            if self.tab_drag.is_none() {
+            if self.tabs.drag.is_none() {
                 resp.on_hover_text(name);
             }
         }
         if let Some((from, to)) = moved {
             self.move_tab(from, to);
-            self.strip_seen.0 = self.here;
+            self.tabs.strip_seen.0 = self.tabs.here;
             ctx.request_repaint();
         }
-        if self.tab_drag.is_some() && !ctx.input(|i| i.pointer.any_down()) {
-            self.tab_drag = None;
+        if self.tabs.drag.is_some() && !ctx.input(|i| i.pointer.any_down()) {
+            self.tabs.drag = None;
         }
 
         let at = pos2(

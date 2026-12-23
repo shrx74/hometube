@@ -16,13 +16,13 @@ impl App {
     pub fn want_sub_feed(&mut self, ctx: &egui::Context) {
         let subs = self.store.active_subs();
         let prof = self.store.data.settings.active_profile.clone();
-        let fresh = self.sub_feed_for == subs_mark(&subs)
-            && self.sub_feed_profile == prof
-            && !matches!(self.sub_feed, Load::Idle);
+        let fresh = self.feed.made_for == subs_mark(&subs)
+            && self.feed.profile == prof
+            && !matches!(self.feed.videos, Load::Idle);
         if fresh
             || subs.is_empty()
-            || matches!(self.sub_feed, Load::Busy(_))
-            || self.rss_refresh.is_some()
+            || matches!(self.feed.videos, Load::Busy(_))
+            || self.feed.refresh.is_some()
         {
             return;
         }
@@ -30,9 +30,9 @@ impl App {
     }
 
     pub fn poll_sub_feed(&mut self) {
-        self.sub_feed.poll();
-        if let Some(res) = self.rss_refresh.as_ref().and_then(|f| f.take()) {
-            self.rss_refresh = None;
+        self.feed.videos.poll();
+        if let Some(res) = self.feed.refresh.as_ref().and_then(|f| f.take()) {
+            self.feed.refresh = None;
             match res {
                 Ok((updates, err)) => {
                     let mut fresh_all = Vec::new();
@@ -44,22 +44,22 @@ impl App {
                         }
                     }
                     let merged = crate::rss::merge_videos(
-                        std::mem::take(&mut self.sub_feed_cached),
+                        std::mem::take(&mut self.feed.cached),
                         fresh_all,
                         300,
                     );
                     if merged.is_empty() {
                         if let Some(e) = err {
-                            self.sub_feed = Load::Failed(e);
+                            self.feed.videos = Load::Failed(e);
                             return;
                         }
                     }
-                    self.sub_feed_cached = merged.clone();
-                    self.sub_feed = Load::Ready(merged);
+                    self.feed.cached = merged.clone();
+                    self.feed.videos = Load::Ready(merged);
                 }
                 Err(e) => {
-                    if self.sub_feed_cached.is_empty() {
-                        self.sub_feed = Load::Failed(e);
+                    if self.feed.cached.is_empty() {
+                        self.feed.videos = Load::Failed(e);
                     }
                 }
             }
@@ -68,27 +68,27 @@ impl App {
 
     pub fn refresh_sub_feed(&mut self, ctx: &egui::Context) {
         let subs = self.store.active_subs();
-        self.sub_feed_for = subs_mark(&subs);
-        self.sub_feed_profile = self.store.data.settings.active_profile.clone();
+        self.feed.made_for = subs_mark(&subs);
+        self.feed.profile = self.store.data.settings.active_profile.clone();
         let ids: Vec<String> = subs.iter().map(|s| s.id.clone()).collect();
         let cached = self.store.load_feed_cache(&ids);
-        self.sub_feed_cached = cached.clone();
+        self.feed.cached = cached.clone();
         if !cached.is_empty() {
-            self.sub_feed = Load::Ready(cached);
+            self.feed.videos = Load::Ready(cached);
         }
 
         let api = self.api.clone();
         if self.store.data.settings.rss_feeds {
             let meta = self.store.load_feed_meta();
-            let cached = self.sub_feed_cached.clone();
-            self.rss_refresh = Some(Fetch::run_cancellable(ctx, move |cancel| {
+            let cached = self.feed.cached.clone();
+            self.feed.refresh = Some(Fetch::run_cancellable(ctx, move |cancel| {
                 Ok(crate::rss::fetch_all(&api, &subs, &meta, &cached, &cancel))
             }));
             return;
         }
 
         // Fallback: channel-API scraping mode.
-        self.sub_feed = Load::start_cancellable(ctx, move |cancel| {
+        self.feed.videos = Load::start_cancellable(ctx, move |cancel| {
             let jobs: Vec<Job> = subs
                 .into_iter()
                 .map(|s| {
@@ -180,8 +180,8 @@ impl App {
             )
             .clicked()
             {
-                app.dialog_text.clear();
-                app.dialog = Some(Dialog::NewProfile);
+                app.ask.text.clear();
+                app.ask.dialog = Some(Dialog::NewProfile);
             }
 
             // The row of channel faces for the active profile.
@@ -219,10 +219,10 @@ impl App {
                         }
                     });
                 });
-            app.no_swipe_rects.push(out.inner_rect);
+            app.moves.no_swipe_rects.push(out.inner_rect);
             let (r, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-            let title = if app.rss_refresh.is_some() {
+            let title = if app.feed.refresh.is_some() {
                 "Latest · Updating…"
             } else {
                 "Latest"
@@ -253,13 +253,13 @@ impl App {
                 ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
             let mut fx = fr.left();
             let hw_label = "Hide watched";
-            if chip(ui, pos2(fx, fr.top() + 6.0), hw_label, app.sub_hide_watched, &pal).clicked() {
-                app.sub_hide_watched = !app.sub_hide_watched;
+            if chip(ui, pos2(fx, fr.top() + 6.0), hw_label, app.feed.hide_watched, &pal).clicked() {
+                app.feed.hide_watched = !app.feed.hide_watched;
             }
             fx += chip_width(ui, hw_label) + 8.0;
             let hl_label = "Hide live & upcoming";
-            if chip(ui, pos2(fx, fr.top() + 6.0), hl_label, app.sub_hide_live, &pal).clicked() {
-                app.sub_hide_live = !app.sub_hide_live;
+            if chip(ui, pos2(fx, fr.top() + 6.0), hl_label, app.feed.hide_live, &pal).clicked() {
+                app.feed.hide_live = !app.feed.hide_live;
             }
             fx += chip_width(ui, hl_label) + 12.0;
             let sw = (fr.right() - fx).clamp(140.0, 280.0);
@@ -269,7 +269,7 @@ impl App {
                         .max_rect(Rect::from_min_size(pos2(fx, fr.top()), vec2(sw, 44.0)))
                         .id_salt("sub-search"),
                 );
-                text_field(&mut sc, &mut app.sub_search, "Filter subscriptions", sw, &pal);
+                text_field(&mut sc, &mut app.feed.search, "Filter subscriptions", sw, &pal);
             }
             ui.add_space(4.0);
 
@@ -284,15 +284,15 @@ impl App {
                 );
                 return;
             }
-            match &app.sub_feed {
+            match &app.feed.videos {
                 Load::Ready(list) => {
-                    let q = app.sub_search.trim().to_lowercase();
+                    let q = app.feed.search.trim().to_lowercase();
                     let items: Vec<Item> = list
                         .iter()
                         .filter(|v| !app.no_shorts() || !crate::api::is_short(v))
                         .filter(|v| !app.store.is_blocked_video(v))
-                        .filter(|v| !app.sub_hide_watched || !app.store.is_watched(&v.id))
-                        .filter(|v| !app.sub_hide_live || (!v.live && !v.upcoming))
+                        .filter(|v| !app.feed.hide_watched || !app.store.is_watched(&v.id))
+                        .filter(|v| !app.feed.hide_live || (!v.live && !v.upcoming))
                         .filter(|v| {
                             q.is_empty()
                                 || v.title.to_lowercase().contains(&q)

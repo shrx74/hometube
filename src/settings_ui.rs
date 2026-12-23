@@ -165,11 +165,11 @@ impl App {
         // Right after a size click the layout stays as it was (if it still fits),
         // so the buttons don't jump away from the pointer between clicks.
         let now = ui.input(|i| i.time);
-        let wide = match self.settings_hold {
+        let wide = match self.prefs.hold {
             Some((held, until)) if now < until && (!held || view.width() >= 560.0) => held,
             _ => view.width() >= 760.0,
         };
-        self.settings_wide = wide;
+        self.prefs.wide = wide;
 
         let body = if wide {
             let rail = Rect::from_min_size(view.min, vec2(236.0, view.height()));
@@ -189,7 +189,7 @@ impl App {
         c.set_clip_rect(body.intersect(ui.clip_rect()));
 
         let mut area = egui::ScrollArea::vertical()
-            .id_salt(("settings-scroll", self.settings_tab))
+            .id_salt(("settings-scroll", self.prefs.tab))
             .auto_shrink(false);
         if self.opts.scroll > 0.0 {
             area = area.vertical_scroll_offset(self.opts.scroll);
@@ -197,7 +197,7 @@ impl App {
         area.show(&mut c, |ui| {
             self.nudge_page(ui, body.height());
             crate::focus::follow(ui);
-            if !self.find.text.trim().is_empty() {
+            if !self.prefs.find.text.trim().is_empty() {
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(24, 24))
                     .show(ui, |ui| {
@@ -211,7 +211,7 @@ impl App {
                 .show(ui, |ui| {
                     let t = motion::appear(
                         ui.ctx(),
-                        egui::Id::unique(("settings-page", self.settings_tab)),
+                        egui::Id::unique(("settings-page", self.prefs.tab)),
                         0.18,
                     );
                     ui.set_opacity(t);
@@ -223,7 +223,7 @@ impl App {
                     let mut s = before.clone();
                     let mut speed_pick = None;
 
-                    self.settings_page(ui, self.settings_tab, &mut s, &mut speed_pick);
+                    self.settings_page(ui, self.prefs.tab, &mut s, &mut speed_pick);
 
                     if s != before {
                         let theme_changed = s.theme != before.theme
@@ -284,12 +284,12 @@ impl App {
                 self.settings_page(&mut c, tab.id, &mut trial, &mut None)
             }));
         }
-        self.find.rows = all;
+        self.prefs.find.rows = all;
     }
 
     fn settings_search(&mut self, ui: &mut Ui, r: Rect) {
         let pal = self.pal;
-        let mut typed = std::mem::take(&mut self.find.text);
+        let mut typed = std::mem::take(&mut self.prefs.find.text);
         let was_empty = typed.trim().is_empty();
         let mut field = r;
         let resp = field_at(
@@ -320,7 +320,7 @@ impl App {
         if was_empty && !typed.trim().is_empty() {
             self.learn_settings(ui);
         }
-        self.find.text = typed;
+        self.prefs.find.text = typed;
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             if let Some(f) = self.settings_found().into_iter().next() {
                 self.open_setting(ui, &f);
@@ -330,6 +330,7 @@ impl App {
 
     fn settings_found(&self) -> Vec<Found> {
         let words: Vec<String> = self
+            .prefs
             .find
             .text
             .to_lowercase()
@@ -340,6 +341,7 @@ impl App {
             return Vec::new();
         }
         let mut out: Vec<(u8, &Found)> = self
+            .prefs
             .find
             .rows
             .iter()
@@ -360,8 +362,8 @@ impl App {
     }
 
     fn open_setting(&mut self, ui: &Ui, f: &Found) {
-        self.find.text.clear();
-        self.settings_tab = f.tab;
+        self.prefs.find.text.clear();
+        self.prefs.tab = f.tab;
         if f.tab == 4 {
             self.refresh_account_counts();
         }
@@ -465,9 +467,7 @@ impl App {
                 );
                 let at = TABS
                     .iter()
-                    .position(|t| {
-                        t.id == self.settings_tab || (self.settings_tab == 7 && t.id == 3)
-                    })
+                    .position(|t| t.id == self.prefs.tab || (self.prefs.tab == 7 && t.id == 3))
                     .unwrap_or(0);
                 let y = motion::glide(ui.ctx(), ui.scope_id().with("rail"), at as f32);
                 let top = ui.cursor().min;
@@ -481,7 +481,7 @@ impl App {
                     pal.fill,
                 );
                 for tab in &TABS {
-                    let on = self.settings_tab == tab.id || (self.settings_tab == 7 && tab.id == 3);
+                    let on = self.prefs.tab == tab.id || (self.prefs.tab == 7 && tab.id == 3);
                     let (r, _) = ui.allocate_exact_size(vec2(rail.width(), 42.0), Sense::hover());
                     let hit_r = Rect::from_min_size(
                         r.min + vec2(10.0, 1.0),
@@ -516,8 +516,8 @@ impl App {
                         ),
                     );
                     if resp.clicked() {
-                        self.find.text.clear();
-                        self.settings_tab = tab.id;
+                        self.prefs.find.text.clear();
+                        self.prefs.tab = tab.id;
                         if tab.id == 4 {
                             self.refresh_account_counts();
                         }
@@ -549,7 +549,7 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(total, 56.0), Sense::hover());
                 let mut x = r.left() + 16.0;
                 for tab in &TABS {
-                    let on = self.settings_tab == tab.id || (self.settings_tab == 7 && tab.id == 3);
+                    let on = self.prefs.tab == tab.id || (self.prefs.tab == 7 && tab.id == 3);
                     let w = pill_width(ui, true, tab.label);
                     // Bring the chosen one into view, once per change.
                     let seen = ui.scope_id().with("tab-seen");
@@ -569,8 +569,8 @@ impl App {
                     )
                     .clicked()
                     {
-                        self.find.text.clear();
-                        self.settings_tab = tab.id;
+                        self.prefs.find.text.clear();
+                        self.prefs.tab = tab.id;
                         if tab.id == 4 {
                             self.refresh_account_counts();
                         }
@@ -578,7 +578,7 @@ impl App {
                     x += w + 8.0;
                 }
             });
-        self.no_swipe_rects.push(out.inner_rect);
+        self.moves.no_swipe_rects.push(out.inner_rect);
     }
 
     // ------------------------------------------------------------ tab 0: General
@@ -723,7 +723,7 @@ impl App {
             {
                 self.acts.push(Act::Browser(PORTAL.to_string()));
             }
-            let mut typed = std::mem::take(&mut self.discord_input);
+            let mut typed = std::mem::take(&mut self.prefs.discord_app);
             if saved_field_row(
                 ui,
                 "Application ID",
@@ -740,7 +740,7 @@ impl App {
                     self.toast("An application ID is a long number, 18 or 19 digits");
                 }
             }
-            self.discord_input = typed;
+            self.prefs.discord_app = typed;
         });
     }
 
@@ -826,7 +826,7 @@ impl App {
                 }
                 self.set_zoom(ui.ctx(), z, false);
                 let now = ui.input(|i| i.time);
-                self.settings_hold = Some((self.settings_wide, now + 4.0));
+                self.prefs.hold = Some((self.prefs.wide, now + 4.0));
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs_f32(4.1));
             }
@@ -1140,7 +1140,7 @@ impl App {
 
     fn tab_profiles(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        if self.account_counts_cache.is_empty() {
+        if self.faces.counts.is_empty() {
             self.refresh_account_counts();
         }
         panel_card(ui, &pal, "Profiles", "tab-accounts", |ui| {
@@ -1158,10 +1158,10 @@ impl App {
             )[0]
             .clicked()
             {
-                self.dialog_text.clear();
-                self.dialog_bio.clear();
-                self.dialog_tint = self.store.accounts.len() % crate::profile::TINTS.len();
-                self.dialog = Some(Dialog::NewAccount);
+                self.ask.text.clear();
+                self.ask.bio.clear();
+                self.ask.tint = self.store.accounts.len() % crate::profile::TINTS.len();
+                self.ask.dialog = Some(Dialog::NewAccount);
             }
             ui.add_space(8.0);
 
@@ -1176,7 +1176,8 @@ impl App {
             for acct in &accounts {
                 let is_active = acct.id == active_id;
                 let (subs_n, lists_n, hist_n) = self
-                    .account_counts_cache
+                    .faces
+                    .counts
                     .get(&acct.id)
                     .copied()
                     .unwrap_or((0, 0, 0));
@@ -1278,7 +1279,7 @@ impl App {
                     Tone::Soft,
                     &pal,
                 );
-                if b_pic.clicked() && self.choosing.is_none() {
+                if b_pic.clicked() && self.faces.choosing.is_none() {
                     do_pic = Some(acct.id.clone());
                 }
                 bx = b_pic.rect.right() + 8.0;
@@ -1315,26 +1316,27 @@ impl App {
                 self.acts.push(Act::SwitchAccount(id));
             }
             if let Some(acct) = do_edit {
-                self.dialog_text = acct.name;
-                self.dialog_bio = acct.bio;
-                self.dialog_tint = acct.tint;
-                self.dialog = Some(Dialog::EditAccount(acct.id));
+                self.ask.text = acct.name;
+                self.ask.bio = acct.bio;
+                self.ask.tint = acct.tint;
+                self.ask.dialog = Some(Dialog::EditAccount(acct.id));
             }
             if let Some(id) = do_pic {
                 let dir = self.store.account_dir_for(&id);
-                self.choosing_for = Some(id);
-                self.choosing = Some(Fetch::run(ui.ctx(), move || crate::profile::choose(&dir)));
+                self.faces.choosing_for = Some(id);
+                self.faces.choosing =
+                    Some(Fetch::run(ui.ctx(), move || crate::profile::choose(&dir)));
             }
             if let Some(id) = do_clear_pic {
                 let dir = self.store.account_dir_for(&id);
                 crate::profile::clear(&dir);
                 if id == self.store.active_account_id {
-                    self.me = None;
+                    self.faces.own = None;
                 }
-                self.account_avatars.remove(&id);
+                self.faces.others.remove(&id);
             }
             if let Some(id) = do_delete {
-                self.dialog = Some(Dialog::DeleteAccount(id));
+                self.ask.dialog = Some(Dialog::DeleteAccount(id));
             }
         });
 
@@ -1349,8 +1351,8 @@ impl App {
             )[0]
             .clicked()
             {
-                self.dialog_text.clear();
-                self.dialog = Some(Dialog::NewProfile);
+                self.ask.text.clear();
+                self.ask.dialog = Some(Dialog::NewProfile);
             }
             let profiles = self.store.data.profiles.clone();
             for p in &profiles {
@@ -1393,8 +1395,8 @@ impl App {
                 )
                 .clicked()
                 {
-                    self.dialog_text = p.name.clone();
-                    self.dialog = Some(Dialog::RenameProfile(p.id.clone()));
+                    self.ask.text = p.name.clone();
+                    self.ask.dialog = Some(Dialog::RenameProfile(p.id.clone()));
                 }
                 if pill(
                     ui,
@@ -1406,7 +1408,7 @@ impl App {
                 )
                 .clicked()
                 {
-                    self.dialog = Some(Dialog::DeleteGroup(p.id.clone()));
+                    self.ask.dialog = Some(Dialog::DeleteGroup(p.id.clone()));
                 }
             }
         });
@@ -1436,7 +1438,7 @@ impl App {
 
         ui.add_space(16.0);
         panel_card(ui, &pal, "Filters", "tab-filters", |ui| {
-            let mut words = std::mem::take(&mut self.keyword_input);
+            let mut words = std::mem::take(&mut self.prefs.keyword);
             let r = field_row(
                 ui,
                 "Blocked words",
@@ -1455,7 +1457,7 @@ impl App {
                 // Ready for the next word.
                 r.request_focus();
             }
-            self.keyword_input = words;
+            self.prefs.keyword = words;
             let kws = self.store.data.blocked_keywords.clone();
             if !kws.is_empty() {
                 ui.add_space(6.0);
@@ -1615,7 +1617,7 @@ impl App {
             )[0]
             .clicked()
             {
-                self.dialog = Some(Dialog::ClearHistory);
+                self.ask.dialog = Some(Dialog::ClearHistory);
             }
 
             if let Some((title, file, kind, ext, content, done)) = job.filter(|_| !busy) {
@@ -1660,10 +1662,10 @@ impl App {
             }
             if s.dearrow {
                 let (checked, improved) = self.dearrow.stats();
-                let status = self.dearrow_test_msg.clone().unwrap_or_else(|| {
+                let status = self.prefs.dearrow_said.clone().unwrap_or_else(|| {
                     format!("{checked} titles checked, {improved} improved since the start")
                 });
-                let testing = self.dearrow_test.is_some();
+                let testing = self.prefs.dearrow_test.is_some();
                 let b = action_row(
                     ui,
                     "Connection",
@@ -1680,13 +1682,13 @@ impl App {
                 );
                 if b[0].clicked() {
                     self.dearrow.clear();
-                    self.dearrow_test_msg = None;
+                    self.prefs.dearrow_said = None;
                     self.toast("DeArrow cache cleared");
                 }
                 if b[1].clicked() && !testing {
                     let api = self.api.clone();
                     let srv = s.dearrow_server.clone();
-                    self.dearrow_test = Some(Fetch::run(ui.ctx(), move || {
+                    self.prefs.dearrow_test = Some(Fetch::run(ui.ctx(), move || {
                         crate::dearrow::test_connection(&api, &srv)
                     }));
                 }
@@ -1800,6 +1802,7 @@ impl App {
                     let press = ui
                         .push_id(d.id, |ui| {
                             let waiting = self
+                                .prefs
                                 .recording
                                 .as_ref()
                                 .filter(|(id, _)| *id == d.id)
@@ -1809,8 +1812,10 @@ impl App {
                         })
                         .inner;
                     match press {
-                        Some(KeyPress::Change(old)) => self.recording = Some((d.id, Some(old))),
-                        Some(KeyPress::Add) => self.recording = Some((d.id, None)),
+                        Some(KeyPress::Change(old)) => {
+                            self.prefs.recording = Some((d.id, Some(old)))
+                        }
+                        Some(KeyPress::Add) => self.prefs.recording = Some((d.id, None)),
                         Some(KeyPress::Remove(k)) => keys::take_away(&mut s.keys, d.id, &k),
                         Some(KeyPress::Reset) => {
                             // Another thing may have been given these keys meanwhile.
@@ -1828,7 +1833,7 @@ impl App {
         }
         // A click anywhere else means "never mind".
         if !touched && ui.is_visible() && ui.input(|i| i.pointer.any_click()) {
-            self.recording = None;
+            self.prefs.recording = None;
         }
         panel_card(ui, &pal, "Always the same", "sc-fixed", |ui| {
             shortcut_row(ui, "Close a menu, leave full screen", &[&["Esc"]], &pal);
@@ -1904,21 +1909,21 @@ impl App {
                 ui,
                 "SponsorBlock server",
                 crate::sponsor::SERVER,
-                &mut self.sponsor_server_input,
+                &mut self.prefs.sponsor_server,
                 &mut s.sponsor_server,
             );
             server(
                 ui,
                 "DeArrow server",
                 "https://sponsor.ajay.app",
-                &mut self.dearrow_server_input,
+                &mut self.prefs.dearrow_server,
                 &mut s.dearrow_server,
             );
             if bad {
                 self.toast("A server address starts with https:// or http://");
             }
 
-            let mut typed = std::mem::take(&mut self.proxy_input);
+            let mut typed = std::mem::take(&mut self.prefs.proxy);
             let save = saved_field_row(
                 ui,
                 "Proxy",
@@ -1928,9 +1933,9 @@ impl App {
                 &s.proxy,
                 &pal,
             );
-            self.proxy_input = typed;
+            self.prefs.proxy = typed;
             if save {
-                let typed = self.proxy_input.trim().to_string();
+                let typed = self.prefs.proxy.trim().to_string();
                 match crate::net::validate_proxy(&typed) {
                     Ok(_) => {
                         self.toast(if typed.is_empty() {
@@ -1964,7 +1969,7 @@ impl App {
                 &pal,
             ) {
                 s.ext_player = known.get(i).copied().unwrap_or("").into();
-                self.ext_player_input = s.ext_player.clone();
+                self.prefs.player = s.ext_player.clone();
             }
             if on == 2 {
                 field_row(
@@ -1972,11 +1977,11 @@ impl App {
                     "Command",
                     "Its name, or the full path to it",
                     "celluloid",
-                    &mut self.ext_player_input,
+                    &mut self.prefs.player,
                     &pal,
                 );
                 // Typing "mpv" is not finished typing "mpvnet": only leave this choice by a press.
-                let typed = self.ext_player_input.trim();
+                let typed = self.prefs.player.trim();
                 if !known.contains(&typed) {
                     s.ext_player = typed.into();
                 }
@@ -1986,10 +1991,10 @@ impl App {
                 "Extra arguments",
                 "",
                 "--fs",
-                &mut self.ext_args_input,
+                &mut self.prefs.player_args,
                 &pal,
             );
-            s.ext_player_args = self.ext_args_input.clone();
+            s.ext_player_args = self.prefs.player_args.clone();
         });
 
         ui.add_space(16.0);
@@ -2025,10 +2030,10 @@ impl App {
                 "Screenshots folder",
                 "Empty is the usual one",
                 &usual.to_string_lossy(),
-                &mut self.screenshot_dir_input,
+                &mut self.prefs.screenshot_dir,
                 &pal,
             );
-            s.screenshot_dir = self.screenshot_dir_input.clone();
+            s.screenshot_dir = self.prefs.screenshot_dir.clone();
             toggle_row(
                 ui,
                 "Copy screenshot path",

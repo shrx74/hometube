@@ -62,12 +62,17 @@ impl App {
             }
             return;
         };
-        if self.watch.as_ref().is_none_or(|w| w.video.id != v.id) {
+        if self
+            .playing
+            .watch
+            .as_ref()
+            .is_none_or(|w| w.video.id != v.id)
+        {
             self.open_video(&ctx, v.clone(), Vec::new(), String::new(), Some(0.0));
         }
         if self.status().ended {
             self.seek_to(0.0);
-            if let Some(e) = &self.engine {
+            if let Some(e) = &self.playing.engine {
                 e.set_paused(false);
             }
         }
@@ -79,6 +84,7 @@ impl App {
 
         // Who made it, over the picture.
         let shown = self
+            .playing
             .watch
             .as_ref()
             .map(|w| w.video.clone())
@@ -121,6 +127,7 @@ impl App {
         let mut by = rect.bottom() - 28.0;
         let liked = self.store.is_liked(&shown.id);
         let likes = self
+            .playing
             .watch
             .as_ref()
             .and_then(|w| w.details.ready())
@@ -225,9 +232,12 @@ impl App {
         let wheel = ui.input(|i| i.smooth_scroll_delta().y);
         // One flick is one short: the roll has to die down before the next one counts.
         if wheel.abs() < 1.0 {
-            self.flip_armed = true;
-        } else if wheel.abs() > 3.0 && self.flip_armed && now - self.last_flip > 0.35 {
-            self.flip_armed = false;
+            self.playing.flip_armed = true;
+        } else if wheel.abs() > 3.0
+            && self.playing.flip_armed
+            && now - self.playing.last_flip > 0.35
+        {
+            self.playing.flip_armed = false;
             step = if wheel < 0.0 { 1 } else { -1 };
         }
         if !ctx.text_edit_focused() {
@@ -239,7 +249,7 @@ impl App {
             }
         }
         if step != 0 {
-            self.last_flip = now;
+            self.playing.last_flip = now;
             let to = at as i32 + step;
             if to >= 0 && (to as usize) < list.len() {
                 self.entry_mut().tab = to as usize;

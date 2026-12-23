@@ -21,20 +21,26 @@ const FAST: f32 = 2.0;
 
 impl App {
     pub fn status(&self) -> Status {
-        self.engine.as_ref().map(|e| e.status()).unwrap_or_default()
+        self.playing
+            .engine
+            .as_ref()
+            .map(|e| e.status())
+            .unwrap_or_default()
     }
 
     pub fn render_gl_frame(&mut self, frame: &mut eframe::Frame) {
-        if let Some(e) = &mut self.engine {
+        if let Some(e) = &mut self.playing.engine {
             if e.is_gl() {
-                self.screen.gl_tex = e.render_gl(frame);
+                self.playing.screen.gl_tex = e.render_gl(frame);
             }
         }
     }
 
     pub fn take_video_screenshot(&mut self, ctx: &egui::Context) {
-        let Some(w) = &self.watch else { return };
-        let Some(e) = &self.engine else { return };
+        let Some(w) = &self.playing.watch else { return };
+        let Some(e) = &self.playing.engine else {
+            return;
+        };
         let dir = {
             let custom = self.store.data.settings.screenshot_dir.trim();
             if custom.is_empty() {
@@ -65,7 +71,7 @@ impl App {
 
     pub fn jump_to_live(&mut self) {
         let now = self.clock();
-        let (Some(w), Some(e)) = (&mut self.watch, &self.engine) else {
+        let (Some(w), Some(e)) = (&mut self.playing.watch, &self.playing.engine) else {
             return;
         };
         match w.live.place(now) {
@@ -82,7 +88,7 @@ impl App {
     /// A livestream's bar: the oldest moment that is still there, the newest, and the one playing.
     /// Someone who follows is at the very end, although the player needs a few seconds' lead.
     pub(super) fn live_span(&self, s: &Status) -> Option<(f64, f64, f64)> {
-        let w = self.watch.as_ref().filter(|w| w.video.live)?;
+        let w = self.playing.watch.as_ref().filter(|w| w.video.live)?;
         let hi = w.live.edge(self.clock());
         let lo = s.cached_from.unwrap_or(s.pos).min(s.pos).min(hi - 1.0);
         Some((lo, hi, if w.live.following { hi } else { s.pos }))
@@ -91,7 +97,7 @@ impl App {
     /// Keeps a livestream live, and opens it again when it broke off.
     fn tend_live(&mut self, ctx: &egui::Context, s: &Status, now: f64) {
         let chosen = self.store.data.settings.speed;
-        let (Some(w), Some(e)) = (&mut self.watch, &self.engine) else {
+        let (Some(w), Some(e)) = (&mut self.playing.watch, &self.playing.engine) else {
             return;
         };
         if !w.video.live || !w.started || w.problem.is_some() {
@@ -99,9 +105,9 @@ impl App {
         }
         if (s.ended || s.error.is_some()) && w.live.age(now) > 30.0 {
             // The address runs out after some hours, or the connection was gone for long.
-            if let Some(w) = self.watch.take() {
+            if let Some(w) = self.playing.watch.take() {
                 self.open_video(ctx, w.video, w.queue, w.queue_title, Some(0.0));
-                if let Some(w) = &mut self.watch {
+                if let Some(w) = &mut self.playing.watch {
                     w.rejoined = true;
                 }
             }
@@ -127,21 +133,23 @@ impl App {
         if s.paused || s.ended {
             self.hold_others();
         }
-        let Some(e) = &self.engine else { return };
-        if s.ended && self.watch.as_ref().is_some_and(|w| w.video.live) {
-            if let Some(w) = &mut self.watch {
+        let Some(e) = &self.playing.engine else {
+            return;
+        };
+        if s.ended && self.playing.watch.as_ref().is_some_and(|w| w.video.live) {
+            if let Some(w) = &mut self.playing.watch {
                 w.live.reopen = true;
             }
         } else if s.ended {
             e.seek(0.0);
             e.set_paused(false);
-            if let Some(w) = &mut self.watch {
+            if let Some(w) = &mut self.playing.watch {
                 w.ended_at = None;
                 w.stay = false;
             }
         } else {
             e.set_paused(!s.paused);
-            self.screen.flash = Some((
+            self.playing.screen.flash = Some((
                 if s.paused {
                     ICON_PLAY_ARROW
                 } else {
@@ -154,12 +162,19 @@ impl App {
 
     pub fn seek_by(&mut self, by: f64) {
         let s = self.status();
-        let is_live = self.watch.as_ref().is_some_and(|w| w.video.live);
+        let is_live = self.playing.watch.as_ref().is_some_and(|w| w.video.live);
         // There is nothing after now.
-        if by > 0.0 && is_live && self.watch.as_ref().is_some_and(|w| w.live.following) {
+        if by > 0.0
+            && is_live
+            && self
+                .playing
+                .watch
+                .as_ref()
+                .is_some_and(|w| w.live.following)
+        {
             return;
         }
-        if self.engine.is_some() && s.dur > 0.0 {
+        if self.playing.engine.is_some() && s.dur > 0.0 {
             let to = s.pos + by;
             self.seek_to(if is_live {
                 to
@@ -167,14 +182,14 @@ impl App {
                 to.clamp(0.0, (s.dur - 0.2).max(0.0))
             });
             // With the pointer on the video, the bar comes up and shows where it went.
-            self.screen.moved = self.clock();
+            self.playing.screen.moved = self.clock();
         }
     }
 
     pub fn seek_to(&mut self, to: f64) {
         let now = self.clock();
         let span = self.live_span(&self.status());
-        let (Some(w), Some(e)) = (&mut self.watch, &self.engine) else {
+        let (Some(w), Some(e)) = (&mut self.playing.watch, &self.playing.engine) else {
             return;
         };
         let Some((lo, hi, _)) = span else {
@@ -206,10 +221,10 @@ impl App {
         s.volume = volume.clamp(0.0, s.max_volume());
         s.muted = muted;
         let (volume, muted) = (s.volume, s.muted);
-        if let Some(e) = &self.engine {
-            e.set_volume(volume, muted || self.screen.sponsor_muted);
+        if let Some(e) = &self.playing.engine {
+            e.set_volume(volume, muted || self.playing.screen.sponsor_muted);
         }
-        for t in &self.tabs {
+        for t in &self.tabs.all {
             if let Some(e) = &t.engine {
                 e.set_volume(volume, muted || t.screen.sponsor_muted);
             }
@@ -227,7 +242,7 @@ impl App {
     /// How fast the video goes right now.
     pub(super) fn speed_now(&self) -> f32 {
         let usual = self.store.data.settings.speed.max(0.1);
-        if self.held.is_some_and(|h| h.fast) {
+        if self.playing.held.is_some_and(|h| h.fast) {
             usual.max(FAST)
         } else {
             usual
@@ -236,8 +251,8 @@ impl App {
 
     /// Space goes down: let go soon, it is play or pause; held, the video goes faster meanwhile.
     pub fn hold_down(&mut self) {
-        if self.held.is_none() {
-            self.held = Some(Held {
+        if self.playing.held.is_none() {
+            self.playing.held = Some(Held {
                 since: self.clock(),
                 fast: false,
                 paused: false,
@@ -246,14 +261,14 @@ impl App {
     }
 
     pub fn tend_hold(&mut self, ctx: &egui::Context, elsewhere: bool) {
-        let Some(h) = self.held else { return };
+        let Some(h) = self.playing.held else { return };
         let (down, here) = ctx.input(|i| (i.key_down(egui::Key::Space), i.focused));
-        let gone = elsewhere || !here || self.watch.is_none();
+        let gone = elsewhere || !here || self.playing.watch.is_none();
         if gone || !down {
-            self.held = None;
+            self.playing.held = None;
             if h.fast {
                 self.usual_speed();
-                if let Some(e) = self.engine.as_ref().filter(|_| h.paused) {
+                if let Some(e) = self.playing.engine.as_ref().filter(|_| h.paused) {
                     e.set_paused(true);
                 }
             } else if !gone {
@@ -271,19 +286,19 @@ impl App {
         }
         let s = self.status();
         // There is nothing to hurry to in a livestream.
-        let live = self.watch.as_ref().is_some_and(|w| w.video.live);
+        let live = self.playing.watch.as_ref().is_some_and(|w| w.video.live);
         if live || !s.loaded || s.ended {
             return;
         }
         if s.paused {
             self.hold_others();
         }
-        self.held = Some(Held {
+        self.playing.held = Some(Held {
             fast: true,
             paused: s.paused,
             ..h
         });
-        if let Some(e) = &self.engine {
+        if let Some(e) = &self.playing.engine {
             e.set_speed(self.speed_now());
             e.set_paused(false);
         }
@@ -294,11 +309,11 @@ impl App {
     fn usual_speed(&self) {
         let clamped = self.store.data.settings.speed;
         // For a livestream, `tend_live` decides when it counts.
-        let live = self.watch.as_ref().is_some_and(|w| w.video.live);
-        if let Some(e) = self.engine.as_ref().filter(|_| !live) {
+        let live = self.playing.watch.as_ref().is_some_and(|w| w.video.live);
+        if let Some(e) = self.playing.engine.as_ref().filter(|_| !live) {
             e.set_speed(clamped);
         }
-        for t in &self.tabs {
+        for t in &self.tabs.all {
             let live = t.watch.as_ref().is_some_and(|w| w.video.live);
             if let Some(e) = t.engine.as_ref().filter(|_| !live) {
                 e.set_speed(clamped);
@@ -332,7 +347,7 @@ impl App {
         let mut apply_sub: Option<(std::path::PathBuf, String)> = None;
         let mut sub_err: Option<String> = None;
         // An answer from the server alone that is no use: ask the long way round.
-        if let Some(w) = &mut self.watch {
+        if let Some(w) = &mut self.playing.watch {
             if w.guessed
                 && w.details.poll()
                 && w.details.ready().is_none_or(|d| d.qualities.is_empty())
@@ -340,13 +355,13 @@ impl App {
                 let (id, on_air) = (w.video.id.clone(), w.video.live);
                 w.guessed = false;
                 let again = self.look_up(ctx, &id, on_air, false);
-                if let Some(w) = &mut self.watch {
+                if let Some(w) = &mut self.playing.watch {
                     w.details = again;
                 }
             }
         }
         self.take_renewal(ctx);
-        if let Some(w) = &mut self.watch {
+        if let Some(w) = &mut self.playing.watch {
             w.details.poll();
             // Also when the answer was there from the start.
             if !w.met && !matches!(w.details, Load::Idle | Load::Busy(_)) {
@@ -439,6 +454,7 @@ impl App {
         // The video comes first. What only goes with it waits until it plays, or can't.
         let mut subs = None;
         if let Some(w) = self
+            .playing
             .watch
             .as_mut()
             .filter(|w| s.loaded || w.problem.is_some())
@@ -456,11 +472,11 @@ impl App {
         let short = self.route() == Route::Shorts;
         if let Some((path, label)) = apply_sub {
             if s.loaded {
-                if let Some(e) = &self.engine {
+                if let Some(e) = &self.playing.engine {
                     show_subtitles(e, &self.store.data.settings, short, &path, &label);
                 }
             } else {
-                self.caption_due = Some(PendingCaption(path, label));
+                self.playing.caption_due = Some(PendingCaption(path, label));
             }
         }
         if let Some(e) = sub_err {
@@ -468,7 +484,7 @@ impl App {
         }
         if s.loaded {
             if let (Some(PendingCaption(path, label)), Some(e)) =
-                (self.caption_due.take(), &self.engine)
+                (self.playing.caption_due.take(), &self.playing.engine)
             {
                 show_subtitles(e, &self.store.data.settings, short, &path, &label);
             }
@@ -476,7 +492,7 @@ impl App {
         let mut retry = false;
         let mut next = false;
         let mut renew = false;
-        if let Some(w) = &mut self.watch {
+        if let Some(w) = &mut self.playing.watch {
             let lost = || w.playing.iter().any(|u| crate::stream::lost(u));
             let cut = !w.video.live && broke_off(&s, lost);
             let may = !w.is_local
@@ -513,7 +529,7 @@ impl App {
                 let pos = if s.ended { 0.0 } else { s.pos };
                 self.store.set_pos(&w.video.id, pos);
             }
-            if s.ended && !w.stay && !self.screen.looping && !cut {
+            if s.ended && !w.stay && !self.playing.screen.looping && !cut {
                 let began = *w.ended_at.get_or_insert(now);
                 if self.store.data.settings.autoplay || !w.queue.is_empty() {
                     ctx.request_repaint();
@@ -524,9 +540,9 @@ impl App {
             }
         }
         // The timer is for the video that is playing, whichever tab it is in.
-        match self.sleep.filter(|_| self.on_stage()) {
+        match self.playing.sleep.filter(|_| self.on_stage()) {
             Some(Sleep::At(at)) if now >= at => {
-                self.sleep = None;
+                self.playing.sleep = None;
                 if s.loaded && !s.paused && !s.ended {
                     self.toggle_pause();
                 }
@@ -535,10 +551,10 @@ impl App {
             Some(Sleep::At(at)) => {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.5)));
             }
-            Some(Sleep::EndOfVideo) if s.ended && !self.screen.looping => {
-                self.sleep = None;
+            Some(Sleep::EndOfVideo) if s.ended && !self.playing.screen.looping => {
+                self.playing.sleep = None;
                 next = false;
-                if let Some(w) = &mut self.watch {
+                if let Some(w) = &mut self.playing.watch {
                     w.stay = true;
                 }
                 self.toast("Sleep timer: stopped at the end");
@@ -546,7 +562,7 @@ impl App {
             _ => {}
         }
         if renew || retry {
-            let from = self.watch.as_ref().map_or(0.0, |w| w.start);
+            let from = self.playing.watch.as_ref().map_or(0.0, |w| w.start);
             let at = goes_on_at(&s, from);
             if renew {
                 self.renew(ctx, at);
@@ -556,7 +572,7 @@ impl App {
         }
         self.skip_segments(ctx, &s, now);
         if next {
-            if let Some(w) = &mut self.watch {
+            if let Some(w) = &mut self.playing.watch {
                 w.stay = true;
             }
             self.play_next();
@@ -566,18 +582,21 @@ impl App {
     /// Jumps over skipped segments and temporarily mutes `mute` segments (respecting channel allowlist).
     fn skip_segments(&mut self, ctx: &egui::Context, s: &Status, now: f64) {
         let allowlisted = self
+            .playing
             .watch
             .as_ref()
             .is_some_and(|w| self.store.is_sponsor_allowed(&w.video.author_id));
         let speed = self.speed_now() as f64;
         let st = &self.store.data.settings;
         let user_muted = st.muted;
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         if !st.sponsor_block || allowlisted || !s.loaded || s.ended || w.video.live || s.dur <= 0.0
         {
-            if self.screen.sponsor_muted {
-                self.screen.sponsor_muted = false;
-                if let Some(e) = &self.engine {
+            if self.playing.screen.sponsor_muted {
+                self.playing.screen.sponsor_muted = false;
+                if let Some(e) = &self.playing.engine {
                     e.set_mute_only(user_muted);
                 }
             }
@@ -596,14 +615,14 @@ impl App {
                 && s.pos >= seg.from
                 && s.pos < seg.to
         });
-        if should_mute != self.screen.sponsor_muted {
-            self.screen.sponsor_muted = should_mute;
-            if let Some(e) = &self.engine {
+        if should_mute != self.playing.screen.sponsor_muted {
+            self.playing.screen.sponsor_muted = should_mute;
+            if let Some(e) = &self.playing.engine {
                 e.set_mute_only(user_muted || should_mute);
             }
         }
 
-        if self.screen.drag.is_some() || w.skipped.is_some_and(|(_, at)| now - at < 0.7) {
+        if self.playing.screen.drag.is_some() || w.skipped.is_some_and(|(_, at)| now - at < 0.7) {
             return;
         }
         let wanted = |i: usize| {
@@ -636,7 +655,9 @@ impl App {
     }
 
     pub(super) fn take_picture(&mut self, ctx: &egui::Context, rect: Rect, s: &Status) {
-        let Some(e) = &mut self.engine else { return };
+        let Some(e) = &mut self.playing.engine else {
+            return;
+        };
         let px = rect.size() * ctx.pixels_per_point();
         // Never draw more lines than the video has, except that captions stay sharp at 720.
         let scale = ((s.height as f32).max(720.0) / px.y).min(1.0);
@@ -645,7 +666,7 @@ impl App {
             (px.y * scale).round() as usize,
         );
         if let Some(frame) = e.new_frame() {
-            match (frame, &mut self.screen.tex) {
+            match (frame, &mut self.playing.screen.tex) {
                 (Some(img), Some(t)) => t.set(img, TextureOptions::LINEAR),
                 (Some(img), none) => {
                     *none = Some(ctx.load_texture("video", img, TextureOptions::LINEAR))

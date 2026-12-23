@@ -41,13 +41,14 @@ impl App {
                 })
                 .collect()
         });
-        if self.recording.is_some() {
+        if self.prefs.recording.is_some() {
             if let Some((key, m)) = recorded(&pressed) {
                 self.record_key(key, m);
             }
             return;
         }
-        let typing = ctx.text_edit_focused() || self.dialog.is_some() || self.sheet.is_some();
+        let typing =
+            ctx.text_edit_focused() || self.ask.dialog.is_some() || self.saving.sheet.is_some();
         for (key, m, again) in pressed {
             // One of these could be saved as a shortcut of its own up to 0.2.0.
             if only_goes_along(key) || crate::focus::takes(ctx, key, m) {
@@ -61,7 +62,7 @@ impl App {
                 continue;
             }
             let what = keys::meaning(&self.store.data.settings.keys, key, m);
-            if what == Some(keys::Do::Pause) && self.watch.is_some() {
+            if what == Some(keys::Do::Pause) && self.playing.watch.is_some() {
                 // A held key repeats, which would pause and play in turns.
                 if key == Key::Space && !again {
                     self.hold_down();
@@ -80,7 +81,7 @@ impl App {
 
     /// Settings asked for a new key and this is it.
     fn record_key(&mut self, key: Key, m: egui::Modifiers) {
-        let Some((id, old)) = self.recording.take() else {
+        let Some((id, old)) = self.prefs.recording.take() else {
             return;
         };
         if key == Key::Escape {
@@ -103,12 +104,12 @@ impl App {
     /// Carries out a shortcut. False if it means nothing here, so the key can do something else.
     fn shortcut(&mut self, ctx: &egui::Context, what: keys::Do) -> bool {
         use keys::Do;
-        let playing = self.watch.is_some();
+        let playing = self.playing.watch.is_some();
         let on_page = matches!(self.route(), Route::Watch(_));
         let st = &self.store.data.settings;
         let (small, big) = (st.seek_small.max(1) as f64, st.seek_big.max(1) as f64);
         match what {
-            Do::Search => self.focus_search = true,
+            Do::Search => self.search.focus = true,
             Do::Back => self.step(ctx, true),
             Do::Forward => self.step(ctx, false),
             Do::Refresh => self.refresh_page(ctx),
@@ -117,10 +118,10 @@ impl App {
                 if !self.store.has_password() {
                     return false;
                 }
-                self.lock_now = true;
+                self.lock.now = true;
             }
             Do::NewTab => self.new_tab(ctx),
-            Do::CloseTab => self.close_tab(ctx, self.tabs[self.here].id),
+            Do::CloseTab => self.close_tab(ctx, self.tabs.all[self.tabs.here].id),
             Do::ReopenTab => self.reopen_tab(ctx),
             Do::NextTab => self.step_tab(ctx, 1),
             Do::PreviousTab => self.step_tab(ctx, -1),
@@ -131,7 +132,7 @@ impl App {
             Do::BackBig => self.seek_by(-big),
             Do::ForwardBig => self.seek_by(big),
             Do::Start => self.seek_to(0.0),
-            Do::Live if on_page && self.watch.as_ref().is_some_and(|w| w.video.live) => {
+            Do::Live if on_page && self.playing.watch.as_ref().is_some_and(|w| w.video.live) => {
                 self.jump_to_live()
             }
             Do::Louder | Do::Quieter if on_page => {
@@ -151,7 +152,7 @@ impl App {
             Do::Transcript if on_page => self.toggle_transcript(ctx),
             Do::Shot if on_page => self.take_video_screenshot(ctx),
             Do::Note => {
-                if let Some(w) = &self.watch {
+                if let Some(w) = &self.playing.watch {
                     let v = w.video.clone();
                     self.acts.push(Act::Note(v));
                 }
@@ -164,7 +165,7 @@ impl App {
             }
             Do::Mini if on_page => self.leave_watch(),
             Do::Mini => {
-                if let Some(w) = &self.watch {
+                if let Some(w) = &self.playing.watch {
                     self.acts.push(Act::Go(Route::Watch(w.video.id.clone())));
                 }
             }
@@ -175,7 +176,7 @@ impl App {
             Do::FineSlower => self.nudge_speed(-0.05),
             Do::FineFaster => self.nudge_speed(0.05),
             Do::FrameBack | Do::FrameForward if on_page && self.status().paused => {
-                if let Some(e) = &self.engine {
+                if let Some(e) = &self.playing.engine {
                     e.frame_step(what == Do::FrameForward);
                 }
             }
@@ -186,22 +187,24 @@ impl App {
 
     /// Keys that always mean the same: leaving things, scrolling, and jumping by tenths.
     fn fixed_key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
-        let playing = self.watch.is_some();
+        let playing = self.playing.watch.is_some();
         let on_page = matches!(self.route(), Route::Watch(_));
         match key {
-            Key::Escape if self.screen.menu.is_some() => self.screen.menu = None,
-            Key::Escape if self.fullscreen || self.popout.is_some() => self.toggle_fullscreen(ctx),
-            Key::Escape => self.drawer = false,
-            Key::PageDown => self.nudge = Some(Nudge::Screens(0.9)),
-            Key::PageUp => self.nudge = Some(Nudge::Screens(-0.9)),
-            Key::End => self.nudge = Some(Nudge::Screens(1e4)),
-            Key::Home if !playing => self.nudge = Some(Nudge::Screens(-1e4)),
+            Key::Escape if self.playing.screen.menu.is_some() => self.playing.screen.menu = None,
+            Key::Escape if self.playing.fullscreen || self.playing.popout.is_some() => {
+                self.toggle_fullscreen(ctx)
+            }
+            Key::Escape => self.menu.drawer = false,
+            Key::PageDown => self.moves.nudge = Some(Nudge::Screens(0.9)),
+            Key::PageUp => self.moves.nudge = Some(Nudge::Screens(-0.9)),
+            Key::End => self.moves.nudge = Some(Nudge::Screens(1e4)),
+            Key::Home if !playing => self.moves.nudge = Some(Nudge::Screens(-1e4)),
             Key::Space if !playing => {
-                self.nudge = Some(Nudge::Screens(if m.shift { -0.9 } else { 0.9 }));
+                self.moves.nudge = Some(Nudge::Screens(if m.shift { -0.9 } else { 0.9 }));
             }
             Key::ArrowDown | Key::ArrowUp if !on_page && self.route() != Route::Shorts => {
                 let by = if key == Key::ArrowDown { 120.0 } else { -120.0 };
-                self.nudge = Some(Nudge::Points(by));
+                self.moves.nudge = Some(Nudge::Points(by));
             }
             _ if playing && key as i32 >= Key::Num0 as i32 && key as i32 <= Key::Num9 as i32 => {
                 let n = key as i32 - Key::Num0 as i32;
@@ -213,8 +216,8 @@ impl App {
 
     /// Call inside the page's scroll area: carries out what the scrolling keys asked for.
     pub fn nudge_page(&mut self, ui: &Ui, height: f32) {
-        self.note_scroll(self.now.key, ui.clip_rect().top() - ui.cursor().top());
-        let by = match self.nudge.take() {
+        self.note_scroll(self.tabs.now.key, ui.clip_rect().top() - ui.cursor().top());
+        let by = match self.moves.nudge.take() {
             Some(Nudge::Points(n)) => n,
             Some(Nudge::Screens(n)) => n * height,
             None => return,

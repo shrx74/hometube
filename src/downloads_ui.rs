@@ -420,7 +420,7 @@ impl App {
         } else {
             Load::Idle
         };
-        self.sheet = Some(Sheet {
+        self.saving.sheet = Some(Sheet {
             videos,
             title,
             opts,
@@ -478,8 +478,8 @@ impl App {
     /// Once per frame: takes in what the background work has to say.
     pub fn tick_downloads(&mut self) {
         let rules = Rules::of(&self.store.data.settings);
-        if self.dl_rules != rules {
-            self.dl_rules = rules.clone();
+        if self.saving.rules != rules {
+            self.saving.rules = rules.clone();
             self.downloads.set_rules(rules);
         }
         let root = self.download_root();
@@ -495,8 +495,8 @@ impl App {
                 }
             }
         }
-        if let Some(r) = self.dl_pick.as_ref().and_then(|p| p.take()) {
-            self.dl_pick = None;
+        if let Some(r) = self.saving.pick.as_ref().and_then(|p| p.take()) {
+            self.saving.pick = None;
             match r {
                 Ok(p) => {
                     self.store.data.settings.download_dir = p.to_string_lossy().into_owned();
@@ -508,36 +508,36 @@ impl App {
                 Err(_) => {}
             }
         }
-        if let Some(r) = self.dl_update.as_ref().and_then(|p| p.take()) {
-            self.dl_update = None;
+        if let Some(r) = self.saving.update.as_ref().and_then(|p| p.take()) {
+            self.saving.update = None;
             match r {
                 Ok(v) => self.toast(&format!("The downloader is up to date ({v})")),
                 Err(e) => self.toast(&e),
             }
         }
-        if let Some(r) = self.dl_list.as_ref().and_then(|p| p.take()) {
-            self.dl_list = None;
+        if let Some(r) = self.saving.list.as_ref().and_then(|p| p.take()) {
+            self.saving.list = None;
             match r {
                 Ok(p) => self.acts.push(Act::Download(p.videos, p.title)),
                 Err(e) => self.toast(&e),
             }
         }
-        if let Some(s) = &mut self.sheet {
+        if let Some(s) = &mut self.saving.sheet {
             s.probe.poll();
         }
     }
 
     pub fn change_download_folder(&mut self, ctx: &egui::Context) {
-        if self.dl_pick.is_none() {
+        if self.saving.pick.is_none() {
             let now = self.download_root();
-            self.dl_pick = Some(Fetch::run(ctx, move || downloads::choose_folder(&now)));
+            self.saving.pick = Some(Fetch::run(ctx, move || downloads::choose_folder(&now)));
         }
     }
 
     // ------------------------------------------------------------ the window
 
     pub fn download_sheet(&mut self, ctx: &egui::Context) {
-        let Some(mut s) = self.sheet.take() else {
+        let Some(mut s) = self.saving.sheet.take() else {
             return;
         };
         // The window is as light as a chip on the page, so its own chips are a shade lighter.
@@ -744,7 +744,7 @@ impl App {
             return;
         }
         if keep && !shown.should_close() {
-            self.sheet = Some(s);
+            self.saving.sheet = Some(s);
         }
     }
 
@@ -892,7 +892,7 @@ impl App {
             );
             let f = text_field(
                 &mut c,
-                &mut app.dl_link,
+                &mut app.saving.link,
                 "Paste a video or playlist link",
                 fw,
                 &pal,
@@ -911,7 +911,7 @@ impl App {
             {
                 app.download_link(ui.ctx());
             }
-            if app.dl_list.is_some() {
+            if app.saving.list.is_some() {
                 spinner(ui, r.min + vec2(fw + button + 34.0, 22.0), 9.0, pal.sub);
             }
 
@@ -923,7 +923,7 @@ impl App {
     }
 
     fn download_link(&mut self, ctx: &egui::Context) {
-        let raw = self.dl_link.trim().to_string();
+        let raw = self.saving.link.trim().to_string();
         let link = parse_link(&raw).or(is_id(&raw).then(|| Link::Video(raw.clone(), 0.0)));
         match link {
             Some(Link::Video(id, _)) => {
@@ -932,12 +932,12 @@ impl App {
                     ..Default::default()
                 };
                 self.acts.push(Act::Download(vec![v], String::new()));
-                self.dl_link.clear();
+                self.saving.link.clear();
             }
             Some(Link::Playlist(id)) => {
                 let api = self.api.clone();
-                self.dl_list = Some(Fetch::run(ctx, move || api.playlist(&id)));
-                self.dl_link.clear();
+                self.saving.list = Some(Fetch::run(ctx, move || api.playlist(&id)));
+                self.saving.link.clear();
             }
             Some(_) => self.toast("Open the channel to download its videos one by one"),
             None if raw.is_empty() => {}
@@ -1398,7 +1398,7 @@ impl App {
                 Some(v) => format!("Version {v}. Automatic updates are off."),
                 None => "HomeTube fetches it with your first download.".into(),
             };
-            let label = match (&self.dl_update, &version) {
+            let label = match (&self.saving.update, &version) {
                 (Some(_), _) => "Working…",
                 (_, Some(_)) => "Check for an update",
                 _ => "Get it now",
@@ -1411,11 +1411,11 @@ impl App {
                 &pal,
             )[0]
             .clicked()
-                && self.dl_update.is_none()
+                && self.saving.update.is_none()
                 && self.downloads.allowed
             {
                 let d = self.downloads.clone();
-                self.dl_update = Some(Fetch::run(ui.ctx(), move || d.update_tool()));
+                self.saving.update = Some(Fetch::run(ui.ctx(), move || d.update_tool()));
             }
             ui.add_space(4.0);
             note(

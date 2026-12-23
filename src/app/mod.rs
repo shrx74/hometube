@@ -9,6 +9,7 @@ mod search;
 mod settings;
 mod shortcuts;
 mod side_menu;
+mod state;
 mod testing;
 mod top_bar;
 mod window;
@@ -17,7 +18,6 @@ use crate::api::*;
 use crate::db::Trouble;
 use crate::dearrow::DeArrowCache;
 use crate::downloads::{self, Downloads, Rules};
-use crate::downloads_ui::Sheet;
 use crate::images::Images;
 use crate::import::ImportOutcome;
 use crate::motion;
@@ -25,17 +25,16 @@ use crate::mpv::{GlInit, Player};
 use crate::net::Rule;
 use crate::pages::Filters;
 use crate::preview::HoverPreview;
-use crate::rss::ChannelRefresh;
 use crate::scroll::{Scroller, SwipeDir, SwipeNav};
 use crate::server::Helper;
 use crate::store::{Data, Store, Sub};
 use crate::theme::{self, *};
-use crate::watch::{Mode, Screen, Watch};
+use crate::watch::{Mode, Screen};
 use crate::widgets::*;
 pub use dialogs::{note, text_field};
 use eframe::egui::{self, pos2, vec2, Id, Rect, Ui, UiBuilder};
-use shortcuts::Nudge;
 pub use side_menu::GUIDE;
+pub use state::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -181,162 +180,39 @@ pub struct App {
     pub dearrow: DeArrowCache,
     pub store: Store,
     pub acts: Vec<Act>,
-    pub helper: Helper,
     pub downloads: Downloads,
-    pub dl_rules: Rules,
-    /// The window that asks how to save a video.
-    pub sheet: Option<Sheet>,
-    pub dl_link: String,
-    pub dl_list: Option<Fetch<Playlist>>,
-    pub dl_pick: Option<Fetch<PathBuf>>,
-    pub dl_update: Option<Fetch<String>>,
-    pub gl_init: Option<GlInit>,
-    pub engine: Option<Player>,
-    pub watch: Option<Watch>,
-    pub screen: Screen,
-    pub caption_due: Option<crate::watch::PendingCaption>,
     pub data_dir: PathBuf,
     pub custom_dir: bool,
-    pub last_flip: f64,
-    pub flip_armed: bool,
-    pub conn: Conn,
-    /// Checks in a row that failed while the server was thought to be up.
-    misses: u32,
-    pub tried: Option<Tried>,
-    /// When "Check again" was pressed.
-    pub look_asked: Option<Instant>,
-    started: Instant,
-    pub scroller: Scroller,
-    pub swipe: SwipeNav,
-    pub no_swipe_rects: Vec<Rect>,
-    pub pending_swipe: Option<SwipeDir>,
+    pub started: Instant,
     pub preview: HoverPreview,
-    pub ahead: crate::ahead::Ahead,
-    /// Keys that scroll: how far, in points or in screenfuls.
-    nudge: Option<Nudge>,
-    beats: Vec<(Instant, Duration)>,
-    /// With --timings: when a video was opened, until it plays.
-    pub video_asked: Option<Instant>,
-    checking: Option<Fetch<String>>,
-    checked_at: f64,
-    /// The pages of the tab on screen; see `tabs` for how it gets here.
-    pub past: Vec<Entry>,
-    pub future: Vec<Entry>,
-    pub now: Entry,
-    next_key: u64,
-    pub tabs: Vec<crate::tabs::Tab>,
-    /// The place in `tabs` of the one on screen.
-    pub here: usize,
-    /// The name-number of the tab whose video plays, or played last.
-    pub stage: u64,
-    /// At work for a tab that isn't on screen.
-    pub behind: bool,
-    /// Players without a tab, kept for the next video.
-    pub spare: Vec<Player>,
-    /// Tabs that were closed, and where they were.
-    pub closed: Vec<(usize, crate::tabs::Tab)>,
-    pub tab_ids: u64,
-    /// Counts the times a tab was looked at.
-    pub uses: u64,
-    /// The tab being dragged, and where in it the pointer took hold.
-    pub tab_drag: Option<(u64, f32)>,
-    pub strip_at: f32,
-    pub strip_seen: (usize, usize),
-    pub fullscreen: bool,
-    /// The small always-on-top player window: the size to go back to.
-    pub popout: Option<egui::Vec2>,
-    /// When the sleep timer pauses the video.
-    pub sleep: Option<crate::watch::Sleep>,
     /// The window's last ordinary size, saved when the app closes.
-    geometry: Option<crate::window::Geometry>,
+    pub geometry: Option<crate::window::Geometry>,
     /// Media keys and the desktop's playback controls.
-    media: crate::media::Media,
+    pub media: crate::media::Media,
     /// The look for a newer HomeTube, and what it found.
-    update_job: Option<Fetch<Option<String>>>,
+    pub update_job: Option<Fetch<Option<String>>>,
     pub new_version: Option<String>,
     pub bell: crate::alerts::Bell,
-    pub held: Option<crate::watch::Held>,
-    pub drawer: bool,
-    more_subs: bool,
-    pub query: String,
-    pub asked_query: String,
-    suggestions: Vec<String>,
-    suggesting: Option<Fetch<Vec<String>>>,
-    pub search_open: bool,
-    picked: Option<usize>,
-    focus_search: bool,
-    pub dialog: Option<Dialog>,
-    pub dialog_text: String,
-    pub dialog_bio: String,
-    pub dialog_tint: usize,
-    pub settings_tab: usize,
-    /// Settings layout held while the size buttons are being clicked: (wide, until).
-    pub settings_hold: Option<(bool, f64)>,
-    pub settings_wide: bool,
-    pub dearrow_test: Option<Fetch<String>>,
-    pub dearrow_test_msg: Option<String>,
-    pub account_avatars: HashMap<String, Option<egui::TextureHandle>>,
-    pub account_counts_cache: HashMap<String, (usize, usize, usize)>,
-    pub choosing_for: Option<String>,
-    toast: Option<(String, f64)>,
-    /// When the person was last told that saving doesn't work.
-    told_unsaved: Option<Instant>,
-    /// What the "Undo" on that toast puts back.
-    undo: Option<crate::store::Removed>,
-    /// The note being written belongs to a moment, not to the whole video.
-    pub note_timed: bool,
     pub usage: crate::stats_ui::Usage,
-    /// What is typed into the search in Settings, and what it found.
-    pub find: crate::settings_ui::Find,
-    pub transcript_find: String,
-    /// Go back to the password page.
-    pub lock_now: bool,
-    pub pass: crate::lock::PassForm,
-    /// Kept while this window has the library open.
-    pub alone: Option<crate::vault::Alone>,
-    /// When a key or the mouse was last used.
-    pub touched: crate::lock::Since,
-    /// The time of the input that was looked at last.
-    pub input_at: f64,
     pub discord: crate::discord::Discord,
-    pub discord_input: String,
     pub keeper: crate::kept::Keeper,
-    /// The shortcut being chosen in Settings: what for, and the keys it takes the place of.
-    pub recording: Option<(&'static str, Option<String>)>,
-    pub sub_feed: Load<Vec<Video>>,
-    pub sub_feed_for: u64,
-    pub sub_feed_profile: String,
-    pub sub_feed_cached: Vec<Video>,
-    pub rss_refresh: Option<Fetch<(Vec<ChannelRefresh>, Option<String>)>>,
-    pub sub_hide_watched: bool,
-    pub sub_hide_live: bool,
-    pub sub_search: String,
-    pub playlist_search: String,
-    pub playlist_sort: usize,
-    pub playlist_drag: Option<(String, usize)>,
-    saveto_creating: bool,
-    pub fallback_input: String,
-    pub proxy_input: String,
-    pub keyword_input: String,
-    pub ext_player_input: String,
-    pub ext_args_input: String,
-    pub sponsor_server_input: String,
-    pub dearrow_server_input: String,
-    pub screenshot_dir_input: String,
     pub import_job: Option<Fetch<ImportOutcome>>,
-    resolving: Option<Fetch<String>>,
-    pub address: String,
-    /// The miniplayer's button was pressed, so the video goes on after leaving its page.
-    keep_going: bool,
-    pub me: Option<egui::TextureHandle>,
-    pub choosing: Option<Fetch<egui::ColorImage>>,
     pub frame: u64,
-    /// When the last frame was drawn, for picture runs in a window that isn't on screen.
-    drawn: Instant,
-    steps_done: usize,
-    /// Rehearsed input that no drawn frame has taken in yet.
-    rehearsed: Vec<egui::Event>,
-    shot: Shot,
+    pub playing: Playing,
+    pub tabs: Tabs,
+    pub search: SearchBox,
+    pub ask: Asking,
+    pub server: Connection,
+    pub saving: Saving,
+    pub feed: NewVideos,
+    pub prefs: Prefs,
+    pub list: ListPage,
+    pub faces: Faces,
+    pub said: Said,
+    pub moves: Moves,
+    pub trial: Trial,
+    pub lock: Locking,
+    pub menu: SideMenu,
 }
 
 impl eframe::App for App {
@@ -351,17 +227,17 @@ impl eframe::App for App {
         // A hidden window draws about once a second, which would turn every click into a long press.
         ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
         // One step per drawn frame, so a press and its release never fall together.
-        if self.rehearsed.is_empty() {
-            if let Some((at, step)) = self.opts.steps.get(self.steps_done) {
+        if self.trial.rehearsed.is_empty() {
+            if let Some((at, step)) = self.opts.steps.get(self.trial.steps_done) {
                 if *at <= self.frame {
                     raw.events.extend(rehearse(step));
-                    self.steps_done += 1;
+                    self.trial.steps_done += 1;
                 }
             }
             self.smooth(ctx, raw);
-            self.rehearsed = std::mem::take(&mut raw.events);
+            self.trial.rehearsed = std::mem::take(&mut raw.events);
         }
-        raw.events = self.rehearsed.clone();
+        raw.events = self.trial.rehearsed.clone();
     }
 
     /// Runs before every frame, and by itself while the window is on another workspace or behind
@@ -371,7 +247,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
         }
-        if let Some(dir) = self.pending_swipe.take() {
+        if let Some(dir) = self.moves.pending_swipe.take() {
             self.step(ctx, dir == SwipeDir::Back);
         }
         self.watch_server(ctx);
@@ -388,8 +264,8 @@ impl eframe::App for App {
             self.import_job = None;
             match r {
                 Ok(ImportOutcome::Subs(subs)) => {
-                    self.dialog_text.clear();
-                    self.dialog = Some(Dialog::ImportSubs(subs));
+                    self.ask.text.clear();
+                    self.ask.dialog = Some(Dialog::ImportSubs(subs));
                 }
                 Ok(ImportOutcome::Backup(mut data)) => {
                     let sifted = crate::import::sanitize_backup(
@@ -397,51 +273,52 @@ impl eframe::App for App {
                         &self.store.data.settings,
                         &self.download_root(),
                     );
-                    self.dialog = Some(Dialog::Restore(data, sifted));
+                    self.ask.dialog = Some(Dialog::Restore(data, sifted));
                 }
                 Ok(ImportOutcome::Saved(msg)) => self.toast(&msg),
                 Err(e) if !e.is_empty() => self.toast(&e),
                 Err(_) => {}
             }
         }
-        if let Some(r) = self.resolving.as_ref().and_then(|r| r.take()) {
-            self.resolving = None;
+        if let Some(r) = self.search.resolving.as_ref().and_then(|r| r.take()) {
+            self.search.resolving = None;
             match r {
                 Ok(id) => self.acts.push(Act::Go(Route::Channel(id))),
                 Err(e) => self.toast(&e),
             }
         }
-        if let Some(r) = self.dearrow_test.as_ref().and_then(|t| t.take()) {
-            self.dearrow_test = None;
+        if let Some(r) = self.prefs.dearrow_test.as_ref().and_then(|t| t.take()) {
+            self.prefs.dearrow_test = None;
             match r {
                 Ok(msg) => {
-                    self.dearrow_test_msg = Some(msg.clone());
+                    self.prefs.dearrow_said = Some(msg.clone());
                     self.toast(&msg);
                 }
                 Err(e) => {
                     let msg = format!("DeArrow check failed: {e}");
-                    self.dearrow_test_msg = Some(msg.clone());
+                    self.prefs.dearrow_said = Some(msg.clone());
                     self.toast(&msg);
                 }
             }
         }
-        if let Some(r) = self.choosing.as_ref().and_then(|c| c.take()) {
-            self.choosing = None;
-            let target = self.choosing_for.take();
+        if let Some(r) = self.faces.choosing.as_ref().and_then(|c| c.take()) {
+            self.faces.choosing = None;
+            let target = self.faces.choosing_for.take();
             match r {
                 Ok(p) => {
                     let active = target
                         .as_deref()
                         .is_none_or(|id| id == self.store.active_account_id);
                     if active {
-                        self.me = Some(ctx.load_texture("me", p, egui::TextureOptions::LINEAR));
+                        self.faces.own =
+                            Some(ctx.load_texture("me", p, egui::TextureOptions::LINEAR));
                     } else if let Some(id) = target {
                         let tex = ctx.load_texture(
                             format!("acct-face-{id}"),
                             p,
                             egui::TextureOptions::LINEAR,
                         );
-                        self.account_avatars.insert(id, Some(tex));
+                        self.faces.others.insert(id, Some(tex));
                     }
                     self.toast("That's the new picture");
                 }
@@ -456,9 +333,9 @@ impl eframe::App for App {
             app.tell_discord();
         });
         self.poll_password(ctx);
-        if self.dialog.is_none() && !self.store.to_say.is_empty() {
+        if self.ask.dialog.is_none() && !self.store.to_say.is_empty() {
             let notes = std::mem::take(&mut self.store.to_say);
-            self.dialog = Some(Dialog::Notes(notes));
+            self.ask.dialog = Some(Dialog::Notes(notes));
         }
         self.store.save_if_needed(false);
         self.tell_saving();
@@ -476,9 +353,9 @@ impl eframe::App for App {
         self.render_gl_frame(frame);
         let began = Instant::now();
         // A hidden window gets a few frames a second; each then stands for the time it took.
-        let gap = (began - std::mem::replace(&mut self.drawn, began)).as_secs_f64();
+        let gap = (began - std::mem::replace(&mut self.trial.drawn, began)).as_secs_f64();
         self.frame += if gap > 0.15 { (gap * 60.0) as u64 } else { 1 };
-        self.no_swipe_rects.clear();
+        self.moves.no_swipe_rects.clear();
         self.note_geometry(&ctx);
         self.with_stage(&ctx, |app| app.media_keys(&ctx));
         self.watch_for_news(&ctx);
@@ -503,12 +380,12 @@ impl eframe::App for App {
         // Below the tabs, which make way for a video that fills the window.
         let mut all = window;
         let on_watch = matches!(self.route(), Route::Watch(_));
-        if self.popout.is_some() && !on_watch {
+        if self.playing.popout.is_some() && !on_watch {
             self.toggle_popout(&ctx);
         }
-        if (self.fullscreen || self.popout.is_some()) && on_watch {
+        if (self.playing.fullscreen || self.playing.popout.is_some()) && on_watch {
             // The small on-top window gets the compact mini-player buttons, which fit it.
-            let mode = if self.popout.is_some() {
+            let mode = if self.playing.popout.is_some() {
                 Mode::Mini
             } else {
                 Mode::Full
@@ -520,7 +397,7 @@ impl eframe::App for App {
             let gw = self.guide_width(all.width());
             let side = Rect::from_min_max(bar.left_bottom(), pos2(all.left() + gw, all.bottom()));
             let page = Rect::from_min_max(pos2(all.left() + gw, bar.bottom()), all.max);
-            let key = self.now.key;
+            let key = self.tabs.now.key;
             // Pages fade and rise into place, but never one with a playing video: that would blink.
             let t = if !on_watch && self.route() != Route::Shorts {
                 motion::appear(&ctx, Id::unique(("page-in", key)), 0.22)
@@ -540,34 +417,34 @@ impl eframe::App for App {
             self.masthead(ui, bar);
             self.tab_strip(ui, window.with_max_y(all.top()));
 
-            if self.watch.is_some() && !on_watch && self.route() != Route::Shorts {
+            if self.playing.watch.is_some() && !on_watch && self.route() != Route::Shorts {
                 self.miniplayer(&ctx, page);
             }
-            if self.drawer {
+            if self.menu.drawer {
                 self.show_drawer(&ctx, all);
             }
         }
         self.download_sheet(&ctx);
         self.dialogs(&ctx);
-        let blocked_by_ui = self.dialog.is_some()
-            || self.sheet.is_some()
-            || self.drawer
-            || self.fullscreen
-            || self.popout.is_some()
-            || self.scroller.moving()
-            || self.swipe.active()
+        let blocked_by_ui = self.ask.dialog.is_some()
+            || self.saving.sheet.is_some()
+            || self.menu.drawer
+            || self.playing.fullscreen
+            || self.playing.popout.is_some()
+            || self.moves.scroller.moving()
+            || self.moves.swipe.active()
             || !ctx.input(|i| i.focused);
         self.preview.tick(
             &ctx,
             self.store.data.settings.hover_previews,
             blocked_by_ui,
-            &self.ahead,
+            &self.playing.ahead,
             &self.api.base(),
             crate::net::via_server(&self.store.data.settings),
             &self.download_root(),
         );
         self.look_ahead(&ctx);
-        if self.scroller.moving() || self.swipe.moving() {
+        if self.moves.scroller.moving() || self.moves.swipe.moving() {
             ctx.request_repaint();
         }
         self.show_swipe(&ctx, all);
@@ -582,8 +459,8 @@ impl eframe::App for App {
             }
         }
         self.carry_out(&ctx);
-        self.nudge = None;
-        self.rehearsed.clear();
+        self.moves.nudge = None;
+        self.trial.rehearsed.clear();
         if self.opts.timings {
             self.note_timings(began);
         }
@@ -681,13 +558,131 @@ impl App {
             }
         });
         let mut app = Self {
+            playing: Playing {
+                gl_init,
+                engine: None,
+                watch: None,
+                screen: Screen::default(),
+                caption_due: None,
+                ahead: Default::default(),
+                video_asked: None,
+                sleep: None,
+                held: None,
+                popout: None,
+                fullscreen: false,
+                keep_going: false,
+                last_flip: 0.0,
+                flip_armed: true,
+                transcript_find: String::new(),
+            },
+            tabs: Tabs {
+                all: Vec::new(),
+                here: 0,
+                stage: 0,
+                behind: false,
+                spare: Vec::new(),
+                closed: Vec::new(),
+                ids: 0,
+                uses: 0,
+                drag: None,
+                strip_at: 0.0,
+                strip_seen: (0, 0),
+                past: Vec::new(),
+                future: Vec::new(),
+                now: Entry::default(),
+                next_key: 1,
+            },
+            search: SearchBox {
+                query: String::new(),
+                asked: String::new(),
+                suggestions: Vec::new(),
+                suggesting: None,
+                open: false,
+                picked: None,
+                focus: false,
+                resolving: None,
+            },
+            ask: Asking {
+                dialog: None,
+                text: String::new(),
+                bio: String::new(),
+                tint: 0,
+                new_list: false,
+                note_timed: false,
+            },
+            server: Connection {
+                helper,
+                conn: Conn::Checking,
+                misses: 0,
+                tried: None,
+                look_asked: None,
+                checking: None,
+                checked_at: -100.0,
+                address: api.base(),
+                fallback: String::new(),
+            },
+            saving: Saving {
+                rules: dl_rules,
+                sheet: None,
+                link: String::new(),
+                list: None,
+                pick: None,
+                update: None,
+            },
+            feed: NewVideos {
+                videos: Load::Idle,
+                made_for: 0,
+                profile: String::new(),
+                cached: Vec::new(),
+                refresh: None,
+                hide_watched: false,
+                hide_live: false,
+                search: String::new(),
+            },
+            list: ListPage {
+                search: String::new(),
+                sort: 0,
+                drag: None,
+            },
+            faces: Faces {
+                own: crate::profile::load(&active_dir)
+                    .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR)),
+                others: HashMap::new(),
+                counts: HashMap::new(),
+                choosing: None,
+                choosing_for: None,
+            },
+            said: Said {
+                toast: None,
+                undo: None,
+                told_unsaved: None,
+            },
+            moves: Moves {
+                scroller: Scroller::default(),
+                swipe: SwipeNav::default(),
+                no_swipe_rects: Vec::new(),
+                pending_swipe: None,
+                nudge: None,
+            },
+            trial: Trial {
+                beats: Vec::new(),
+                drawn: Instant::now(),
+                steps_done: 0,
+                rehearsed: Vec::new(),
+                shot: Shot::default(),
+            },
+            lock: Locking {
+                now: false,
+                pass: Default::default(),
+                alone,
+                touched: crate::lock::Since::now(),
+                input_at: 0.0,
+            },
+            menu: SideMenu {
+                drawer: false,
+                more_subs: false,
+            },
             downloads,
-            dl_rules,
-            sheet: None,
-            dl_link: String::new(),
-            dl_list: None,
-            dl_pick: None,
-            dl_update: None,
             img: Images::new(ctx, &api, cache_dir, initial_dl_root, read_only || locked),
             dearrow: DeArrowCache::default(),
             preview: {
@@ -696,53 +691,12 @@ impl App {
                 p
             },
             pal,
-            address: api.base(),
             api,
             store,
             acts: Vec::new(),
-            helper,
-            gl_init,
-            engine: None,
-            watch: None,
-            screen: Screen::default(),
-            caption_due: None,
             data_dir: dir.clone(),
             custom_dir,
-            last_flip: 0.0,
-            flip_armed: true,
-            conn: Conn::Checking,
-            misses: 0,
-            tried: None,
-            look_asked: None,
             started: Instant::now(),
-            scroller: Scroller::default(),
-            swipe: SwipeNav::default(),
-            no_swipe_rects: Vec::new(),
-            pending_swipe: None,
-            ahead: Default::default(),
-            nudge: None,
-            beats: Vec::new(),
-            video_asked: None,
-            checking: None,
-            checked_at: -100.0,
-            past: Vec::new(),
-            future: Vec::new(),
-            now: Entry::default(),
-            next_key: 1,
-            tabs: Vec::new(),
-            here: 0,
-            stage: 0,
-            behind: false,
-            spare: Vec::new(),
-            closed: Vec::new(),
-            tab_ids: 0,
-            uses: 0,
-            tab_drag: None,
-            strip_at: 0.0,
-            strip_seen: (0, 0),
-            fullscreen: false,
-            popout: None,
-            sleep: None,
             geometry: None,
             media: crate::media::Media::new(ctx, opts.screenshot.is_none()),
             update_job: (!read_only && st_init.update_check).then(|| {
@@ -751,76 +705,29 @@ impl App {
             }),
             new_version: None,
             bell: Default::default(),
-            held: None,
-            drawer: false,
-            more_subs: false,
-            query: String::new(),
-            asked_query: String::new(),
-            suggestions: Vec::new(),
-            suggesting: None,
-            search_open: false,
-            picked: None,
-            focus_search: false,
-            dialog: None,
-            dialog_text: String::new(),
-            dialog_bio: String::new(),
-            dialog_tint: 0,
-            settings_tab: 0,
-            settings_hold: None,
-            settings_wide: true,
-            dearrow_test: None,
-            dearrow_test_msg: None,
-            account_avatars: HashMap::new(),
-            account_counts_cache: HashMap::new(),
-            choosing_for: None,
-            toast: None,
-            undo: None,
-            told_unsaved: None,
-            note_timed: false,
             usage: Default::default(),
-            find: Default::default(),
-            transcript_find: String::new(),
-            lock_now: false,
-            pass: Default::default(),
-            alone,
-            touched: crate::lock::Since::now(),
-            input_at: 0.0,
             discord: Default::default(),
-            discord_input: st_init.discord_app.clone(),
             keeper: Default::default(),
-            recording: None,
-            sub_feed: Load::Idle,
-            sub_feed_for: 0,
-            sub_feed_profile: String::new(),
-            sub_feed_cached: Vec::new(),
-            rss_refresh: None,
-            sub_hide_watched: false,
-            sub_hide_live: false,
-            sub_search: String::new(),
-            playlist_search: String::new(),
-            playlist_sort: 0,
-            playlist_drag: None,
-            saveto_creating: false,
-            fallback_input: String::new(),
-            proxy_input: st_init.proxy,
-            keyword_input: String::new(),
-            ext_player_input: st_init.ext_player,
-            ext_args_input: st_init.ext_player_args,
-            sponsor_server_input: st_init.sponsor_server,
-            dearrow_server_input: st_init.dearrow_server,
-            screenshot_dir_input: st_init.screenshot_dir,
             import_job: None,
-            resolving: None,
-            keep_going: false,
-            me: crate::profile::load(&active_dir)
-                .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR)),
-            choosing: None,
             frame: 0,
-            drawn: Instant::now(),
-            steps_done: 0,
-            rehearsed: Vec::new(),
-            shot: Shot::default(),
             opts,
+            prefs: Prefs {
+                tab: 0,
+                hold: None,
+                wide: true,
+                find: Default::default(),
+                recording: None,
+                dearrow_test: None,
+                dearrow_said: None,
+                proxy: st_init.proxy,
+                keyword: String::new(),
+                player: st_init.ext_player,
+                player_args: st_init.ext_player_args,
+                sponsor_server: st_init.sponsor_server,
+                dearrow_server: st_init.dearrow_server,
+                screenshot_dir: st_init.screenshot_dir,
+                discord_app: st_init.discord_app.clone(),
+            },
         };
         if locked && !read_only {
             // Usually long gone, unless HomeTube was cut off while the password was being set.
@@ -846,8 +753,12 @@ impl App {
 
     /// Every player there is, whichever tab has it.
     fn players(&self) -> impl Iterator<Item = &Player> {
-        let behind = self.tabs.iter().filter_map(|t| t.engine.as_ref());
-        self.engine.iter().chain(behind).chain(&self.spare)
+        let behind = self.tabs.all.iter().filter_map(|t| t.engine.as_ref());
+        self.playing
+            .engine
+            .iter()
+            .chain(behind)
+            .chain(&self.tabs.spare)
     }
 
     /// Seconds since the start. Unlike the drawing clock, it runs on while the window is hidden.

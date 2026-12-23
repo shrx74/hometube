@@ -23,19 +23,19 @@ const GOOD: Color32 = Color32::from_rgb(0x2b, 0xa6, 0x40);
 
 impl App {
     pub(super) fn server_page(&mut self, ui: &mut Ui) {
-        let up = match &self.conn {
+        let up = match &self.server.conn {
             Conn::Up(v) => Some(v.clone()),
             _ => None,
         };
-        let engine = self.helper.engine();
-        let progress = self.helper.progress();
+        let engine = self.server.helper.engine();
+        let progress = self.server.helper.progress();
         // While this page is open it keeps looking by itself, so a finished step shows up
         // without pressing anything.
         let due = Duration::from_secs(4);
         if up.is_none() && !engine.ready() {
-            let since = self.helper.looked().map(|t| t.elapsed());
+            let since = self.server.helper.looked().map(|t| t.elapsed());
             if since.is_some_and(|s| s > due) {
-                self.helper.check(ui.ctx());
+                self.server.helper.check(ui.ctx());
             }
         }
         // Keeps the times on this page counting.
@@ -79,7 +79,7 @@ impl App {
                         spec(bold(24.0), pal.text, width - 80.0, 1, 32.0),
                     );
                     let (active_url, using_fallback) = app.api.active_server();
-                    let sub = match (&up, &app.conn) {
+                    let sub = match (&up, &app.server.conn) {
                         (Some(v), _) if using_fallback => {
                             format!("Backup Invidious {v} at {active_url} (failover active)")
                         }
@@ -115,7 +115,7 @@ impl App {
                         ui.add_space(12.0);
                         let w = ui.available_width();
                         let bw = pill_width(ui, false, "Connect");
-                        let mut address = std::mem::take(&mut app.address);
+                        let mut address = std::mem::take(&mut app.server.address);
                         let f = text_field(
                             ui,
                             &mut address,
@@ -124,7 +124,7 @@ impl App {
                             &pal,
                         );
                         let at = f.rect.right_center();
-                        app.address = address;
+                        app.server.address = address;
                         let enter = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         if pill(
                             ui,
@@ -137,7 +137,7 @@ impl App {
                         .clicked()
                             || enter
                         {
-                            let a = app.address.clone();
+                            let a = app.server.address.clone();
                             app.use_server(&a);
                         }
                         ui.add_space(4.0);
@@ -187,7 +187,7 @@ impl App {
                         ui.add_space(8.0);
                         let w = ui.available_width();
                         let bw = pill_width(ui, false, "Add backup");
-                        let mut fb = std::mem::take(&mut app.fallback_input);
+                        let mut fb = std::mem::take(&mut app.server.fallback);
                         let f = text_field(
                             ui,
                             &mut fb,
@@ -196,7 +196,7 @@ impl App {
                             &pal,
                         );
                         let at = f.rect.right_center();
-                        app.fallback_input = fb;
+                        app.server.fallback = fb;
                         let enter = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         if pill(
                             ui,
@@ -209,7 +209,7 @@ impl App {
                         .clicked()
                             || enter
                         {
-                            let raw = std::mem::take(&mut app.fallback_input);
+                            let raw = std::mem::take(&mut app.server.fallback);
                             let trimmed = raw.trim();
                             if !trimmed.is_empty() {
                                 let clean = clean_address(trimmed);
@@ -238,7 +238,7 @@ impl App {
     /// Under the address: what came of the last "Connect". Always takes the same room.
     fn tried_line(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        let Some(t) = &self.tried else {
+        let Some(t) = &self.server.tried else {
             return;
         };
         match t.outcome() {
@@ -277,7 +277,7 @@ impl App {
         let podman = matches!(engine, Engine::Ready(r) if !r.is_docker());
 
         if up {
-            let own = self.helper.set_up();
+            let own = self.server.helper.set_up();
             heading(ui, "Everything is ready", &pal);
             note(
                 ui,
@@ -293,7 +293,7 @@ impl App {
                 status(ui, Mark::Busy, &format!("{}…", progress.stage()), &pal);
             } else if engine.ready() && own {
                 if button(ui, "Stop the server", Tone::Soft, &pal) {
-                    self.helper.stop(&ctx);
+                    self.server.helper.stop(&ctx);
                 }
                 if progress.failed {
                     self.trouble(ui, progress);
@@ -425,13 +425,13 @@ impl App {
         }
 
         if button(ui, "Check again", Tone::Strong, &pal) {
-            self.look_asked = Some(Instant::now());
-            self.helper.check(&ctx);
+            self.server.look_asked = Some(Instant::now());
+            self.server.helper.check(&ctx);
             self.check_now();
         }
         ui.add_space(4.0);
-        let looked = self.helper.looked();
-        let asked = self.look_asked;
+        let looked = self.server.helper.looked();
+        let asked = self.server.look_asked;
         let working =
             asked.is_some_and(|a| a.elapsed() < crate::app::SEEN || looked.is_none_or(|l| l < a));
         if working {
@@ -500,7 +500,7 @@ impl App {
             if slow {
                 ui.add_space(8.0);
                 if button(ui, "Show the server's messages", Tone::Soft, &pal) {
-                    self.helper.logs(&ctx);
+                    self.server.helper.logs(&ctx);
                 }
             }
         } else if progress.finished && progress.job == Task::Logs {

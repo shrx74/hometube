@@ -27,25 +27,25 @@ impl App {
         title: String,
         start: Option<f64>,
     ) {
-        if !self.behind {
+        if !self.tabs.behind {
             self.preview.stop();
         }
         self.hold_others();
-        self.video_asked = self.opts.timings.then(std::time::Instant::now);
+        self.playing.video_asked = self.opts.timings.then(std::time::Instant::now);
         if self.store.data.alerts.open(&video.id) {
             self.store.save_alerts();
         }
-        if let Some(e) = &self.engine {
+        if let Some(e) = &self.playing.engine {
             e.stop();
         }
-        self.screen.tex = None;
-        self.screen.gl_tex = None;
-        self.screen.menu = None;
-        self.screen.drag = None;
-        self.caption_due = None;
-        if self.screen.sponsor_muted {
-            self.screen.sponsor_muted = false;
-            if let Some(e) = &self.engine {
+        self.playing.screen.tex = None;
+        self.playing.screen.gl_tex = None;
+        self.playing.screen.menu = None;
+        self.playing.screen.drag = None;
+        self.playing.caption_due = None;
+        if self.playing.screen.sponsor_muted {
+            self.playing.screen.sponsor_muted = false;
+            if let Some(e) = &self.playing.engine {
                 e.set_mute_only(self.store.data.settings.muted);
             }
         }
@@ -86,6 +86,7 @@ impl App {
         let mut guessed = false;
         // Said once, it counts for as long as this video stays open.
         let agreed = self
+            .playing
             .watch
             .as_ref()
             .is_some_and(|w| w.agreed && w.video.id == id);
@@ -116,13 +117,13 @@ impl App {
                     true,
                 )
             }
-        } else if let Some(d) = self.ahead.take(&id) {
+        } else if let Some(d) = self.playing.ahead.take(&id) {
             guessed = true;
             (d, false)
         } else {
             (self.look_up(ctx, &id, video.live, agreed), false)
         };
-        self.watch = Some(Watch {
+        self.playing.watch = Some(Watch {
             details,
             is_local,
             video,
@@ -176,7 +177,7 @@ impl App {
 
     /// What may be done when the server has nothing for the video on screen.
     fn beyond(&self) -> Beyond {
-        let agreed = self.watch.as_ref().is_some_and(|w| w.agreed);
+        let agreed = self.playing.watch.as_ref().is_some_and(|w| w.agreed);
         if self.downloads.allowed {
             Beyond::of(&self.store.data.settings, agreed)
         } else {
@@ -190,13 +191,15 @@ impl App {
 
     /// The person wants this one video from YouTube itself.
     pub(super) fn agree_to_youtube(&mut self, ctx: &egui::Context) {
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         w.agreed = true;
         (w.problem, w.met, w.started, w.guessed) = (None, false, false, false);
         w.tried.clear();
         let (id, on_air) = (w.video.id.clone(), w.video.live);
         let details = self.look_up(ctx, &id, on_air, true);
-        if let Some(w) = &mut self.watch {
+        if let Some(w) = &mut self.playing.watch {
             w.details = details;
         }
     }
@@ -206,24 +209,31 @@ impl App {
         let s = &self.store.data.settings;
         let behind = self
             .tabs
+            .all
             .iter()
             .filter_map(|t| Some((t.watch.as_ref(), t.engine.as_ref()?)));
-        let here = self.engine.iter().map(|e| (self.watch.as_ref(), e));
+        let here = self
+            .playing
+            .engine
+            .iter()
+            .map(|e| (self.playing.watch.as_ref(), e));
         for (w, e) in here.chain(behind) {
             e.set_rule(&rule_for(w, s));
         }
-        for e in &self.spare {
+        for e in &self.tabs.spare {
             e.set_rule(&Rule::of(s));
         }
     }
 
     /// Goes on with this tab's video now that the tab is looked at again.
     pub fn pick_up_video(&mut self, ctx: &egui::Context) {
-        if self.watch.as_ref().is_none_or(Watch::failed) {
+        if self.playing.watch.as_ref().is_none_or(Watch::failed) {
             return;
         }
         self.hold_others();
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         let held = std::mem::take(&mut w.held);
         if held {
             // The countdown to the next video starts over.
@@ -231,13 +241,13 @@ impl App {
         }
         let Some((at, go_on)) = w.asleep.take() else {
             let s = self.status();
-            if let Some(e) = self.engine.as_ref().filter(|_| held && !s.ended) {
+            if let Some(e) = self.playing.engine.as_ref().filter(|_| held && !s.ended) {
                 e.set_paused(false);
             }
             return;
         };
         if now() - w.asked_at > ADDRESS_GOOD_FOR && !w.is_local {
-            if let Some(w) = &self.watch {
+            if let Some(w) = &self.playing.watch {
                 let (v, q, t) = (w.video.clone(), w.queue.clone(), w.queue_title.clone());
                 self.open_video(ctx, v, q, t, Some(at));
             }
@@ -245,23 +255,23 @@ impl App {
         }
         w.tried.clear();
         self.start_stream(ctx, at);
-        if let Some(e) = self.engine.as_ref().filter(|_| !go_on) {
+        if let Some(e) = self.playing.engine.as_ref().filter(|_| !go_on) {
             e.set_paused(true);
         }
     }
 
     pub fn close_video(&mut self) {
-        if !self.behind {
+        if !self.tabs.behind {
             self.preview.stop();
         }
-        if let Some(e) = &self.engine {
+        if let Some(e) = &self.playing.engine {
             e.stop();
             e.set_sub_margin(22);
         }
-        self.caption_due = None;
-        self.watch = None;
-        self.screen = Screen {
-            looping: self.screen.looping,
+        self.playing.caption_due = None;
+        self.playing.watch = None;
+        self.playing.screen = Screen {
+            looping: self.playing.screen.looping,
             ..Default::default()
         };
     }
@@ -275,30 +285,30 @@ impl App {
         p.set_normalize(s.normalize_audio);
         p.set_subtitle_style(s.caption_size, s.caption_bg, &s.sub_style);
         p.set_sub_margin(22);
-        p.set_rule(&rule_for(self.watch.as_ref(), s));
+        p.set_rule(&rule_for(self.playing.watch.as_ref(), s));
     }
 
     fn ensure_engine(&mut self, ctx: &egui::Context) -> bool {
-        if self.engine.is_none() {
+        if self.playing.engine.is_none() {
             if let Some(p) = self.free_player() {
                 self.tune(&p);
-                p.set_shown(!self.behind);
-                self.screen.blank();
-                self.engine = Some(p);
+                p.set_shown(!self.tabs.behind);
+                self.playing.screen.blank();
+                self.playing.engine = Some(p);
                 return true;
             }
             let fonts = self.sub_cache_dir().with_file_name("fonts");
             // Without it, subtitles still show, in a font the computer has.
             let _ = crate::theme::share_fonts(&fonts);
-            match Player::new(ctx, self.opts.silent, self.gl_init.as_ref(), &fonts) {
+            match Player::new(ctx, self.opts.silent, self.playing.gl_init.as_ref(), &fonts) {
                 Ok(p) => {
                     self.tune(&p);
-                    p.set_shown(!self.behind);
-                    self.screen.sub_margin = 22;
-                    self.engine = Some(p);
+                    p.set_shown(!self.tabs.behind);
+                    self.playing.screen.sub_margin = 22;
+                    self.playing.engine = Some(p);
                 }
                 Err(e) => {
-                    if let Some(w) = &mut self.watch {
+                    if let Some(w) = &mut self.playing.watch {
                         w.problem = Some(e);
                     }
                     return false;
@@ -312,12 +322,19 @@ impl App {
     /// paused if it was.
     fn start_stream_again(&mut self, ctx: &egui::Context) {
         let s = self.status();
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         w.tried.clear();
         w.problem = None;
         let at = goes_on_at(&s, w.start);
         self.start_stream(ctx, at);
-        if let Some(e) = self.engine.as_ref().filter(|_| s.paused && !s.ended) {
+        if let Some(e) = self
+            .playing
+            .engine
+            .as_ref()
+            .filter(|_| s.paused && !s.ended)
+        {
             e.set_paused(true);
         }
     }
@@ -336,19 +353,19 @@ impl App {
         let limit = self.store.data.settings.quality;
         let strict_server_only = self.store.data.settings.strict_server_only;
         let allow_ytdlp = self.may_ask_youtube();
-        let rule = rule_for(self.watch.as_ref(), &self.store.data.settings);
+        let rule = rule_for(self.playing.watch.as_ref(), &self.store.data.settings);
         let speed = self.speed_now();
         let sub_cache = self.sub_cache_dir();
         let mut sub_request: Option<(String, bool)> = None;
         {
-            let (Some(w), Some(engine)) = (&mut self.watch, &self.engine) else {
+            let (Some(w), Some(engine)) = (&mut self.playing.watch, &self.playing.engine) else {
                 return;
             };
             let Some(d) = w.details.ready() else { return };
             w.started = true;
             w.start = at;
             w.ended_at = None;
-            engine.set_loop(self.screen.looping && !d.video.live);
+            engine.set_loop(self.playing.screen.looping && !d.video.live);
             engine.set_live(d.video.live);
             engine.set_rule(&rule);
             engine.set_speed(if d.video.live { 1.0 } else { speed });
@@ -457,7 +474,7 @@ impl App {
                     w.sub_wanted = true;
                 }
                 if let Some(c) = w.caption.and_then(|i| d.captions.get(i)) {
-                    self.caption_due = Some(PendingCaption(
+                    self.playing.caption_due = Some(PendingCaption(
                         std::path::PathBuf::from(&c.url),
                         c.label.clone(),
                     ));
@@ -483,13 +500,14 @@ impl App {
         if let Some((lang, allow_ytdlp)) = sub_request {
             // Those already here cost nothing. Others wait, so the video has the line to itself.
             let id = self
+                .playing
                 .watch
                 .as_ref()
                 .map(|w| w.video.id.clone())
                 .unwrap_or_default();
             if crate::subtitles::cached_path(&sub_cache, &id, &lang).is_some() {
                 self.request_subtitles_with(ctx, &lang, allow_ytdlp);
-            } else if let Some(w) = &mut self.watch {
+            } else if let Some(w) = &mut self.playing.watch {
                 w.sub_later = Some((lang, allow_ytdlp));
             }
         }
@@ -498,7 +516,7 @@ impl App {
     /// What will be useful in a moment is fetched now: the video under the pointer, and the one
     /// that plays after this.
     pub fn look_ahead(&mut self, ctx: &egui::Context) {
-        self.ahead.poll();
+        self.playing.ahead.poll();
         let (via, hover) = {
             let s = &self.store.data.settings;
             (net::via_server(s), s.hover_previews)
@@ -506,12 +524,16 @@ impl App {
         let v = self
             .preview
             .pointed_at()
-            .filter(|_| !self.scroller.moving() && !self.swipe.active() && self.dialog.is_none())
+            .filter(|_| {
+                !self.moves.scroller.moving()
+                    && !self.moves.swipe.active()
+                    && self.ask.dialog.is_none()
+            })
             .map(|v| v.id.clone());
         let pressed = ctx.input(|i| i.pointer.primary_down());
-        if self.ahead.over(ctx, v.as_deref(), pressed) {
+        if self.playing.ahead.over(ctx, v.as_deref(), pressed) {
             if let Some(id) = v {
-                self.ahead.ask(ctx, &self.api, &id, via);
+                self.playing.ahead.ask(ctx, &self.api, &id, via);
                 if pressed || hover {
                     self.open_early(&id);
                 }
@@ -520,10 +542,14 @@ impl App {
         let s = self.status();
         let ending = s.loaded && !s.paused && s.dur > 0.0 && s.dur - s.pos < LOOK_AHEAD;
         let plays_on = self.store.data.settings.autoplay
-            || self.watch.as_ref().is_some_and(|w| !w.queue.is_empty());
-        if ending && plays_on && self.watch.as_ref().is_some_and(|w| !w.video.live) {
+            || self
+                .playing
+                .watch
+                .as_ref()
+                .is_some_and(|w| !w.queue.is_empty());
+        if ending && plays_on && self.playing.watch.as_ref().is_some_and(|w| !w.video.live) {
             if let Some(next) = self.up_next() {
-                self.ahead.ask(ctx, &self.api, &next.id, via);
+                self.playing.ahead.ask(ctx, &self.api, &next.id, via);
                 if s.dur - s.pos < 8.0 {
                     self.open_early(&next.id);
                 }
@@ -534,7 +560,7 @@ impl App {
     /// Fetches the beginning of the streams that would be played if this video were opened.
     fn open_early(&self, id: &str) {
         let s = &self.store.data.settings;
-        let Some(d) = self.ahead.known(id).filter(|d| !d.video.live) else {
+        let Some(d) = self.playing.ahead.known(id).filter(|d| !d.video.live) else {
             return;
         };
         let sound = select_audio_track(&d.audio_tracks, &s.audio_lang)
@@ -556,8 +582,10 @@ impl App {
     pub(super) fn renew(&mut self, ctx: &egui::Context, at: f64) {
         let via = net::via_server(&self.store.data.settings);
         let now = self.clock();
-        let Some(w) = &mut self.watch else { return };
-        self.ahead.forget(&w.video.id);
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
+        self.playing.ahead.forget(&w.video.id);
         let (api, id) = (self.api.clone(), w.video.id.clone());
         w.renewed = Some(now);
         w.renewal = Some((Fetch::run(ctx, move || api.details_anew(&id, via)), at));
@@ -565,7 +593,9 @@ impl App {
 
     /// Puts new addresses in place of the old ones, once they are here.
     pub(super) fn take_renewal(&mut self, ctx: &egui::Context) {
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         let Some((got, at)) = w
             .renewal
             .as_ref()
@@ -596,7 +626,7 @@ impl App {
     }
 
     pub fn choose_audio_track(&mut self, ctx: &egui::Context, idx: usize) {
-        if let Some(w) = &mut self.watch {
+        if let Some(w) = &mut self.playing.watch {
             w.audio_track = Some(idx);
         }
         self.start_stream_again(ctx);
@@ -615,7 +645,7 @@ impl App {
     }
 
     pub fn choose_quality(&mut self, ctx: &egui::Context, q: Quality) {
-        if let Some(w) = &mut self.watch {
+        if let Some(w) = &mut self.playing.watch {
             w.current = Some(q);
         }
         self.start_stream_again(ctx);

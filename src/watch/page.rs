@@ -18,7 +18,7 @@ impl App {
         let view = ui.max_rect();
         let theater = self.store.data.settings.theater;
         let has_aside = !self.store.data.settings.hide_related
-            || self.watch.as_ref().is_some_and(|w| {
+            || self.playing.watch.as_ref().is_some_and(|w| {
                 w.queue.len() >= 2
                     || (w.video.live
                         && !self.store.data.settings.hide_chat
@@ -26,6 +26,7 @@ impl App {
             });
         let wide = view.width() >= 1000.0 && has_aside;
         let key = self
+            .playing
             .watch
             .as_ref()
             .map(|w| w.video.id.clone())
@@ -104,13 +105,16 @@ impl App {
     fn about(&mut self, ui: &mut Ui) {
         let chapters = self.effective_chapters();
         let full_badges = self
+            .playing
             .watch
             .as_ref()
             .filter(|_| self.store.data.settings.sponsor_block)
             .and_then(|w| w.segments.ready())
             .map(|s| full_labels(s))
             .unwrap_or_default();
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         let cx = &mut cx!(self);
         let pal = cx.pal;
         let width = ui.available_width();
@@ -335,6 +339,7 @@ impl App {
             &pal,
         );
         let at = self
+            .playing
             .engine
             .as_ref()
             .filter(|_| !v.live)
@@ -394,7 +399,12 @@ impl App {
         crate::widgets::save_to_menu(&r, cx, &own);
         x += save_w + 8.0;
         let r = pill(ui, pos2(x, y), Some(ICON_MORE_HORIZ), "", Tone::Soft, &pal);
-        let cur_pos = self.engine.as_ref().map(|e| e.status().pos).unwrap_or(0.0);
+        let cur_pos = self
+            .playing
+            .engine
+            .as_ref()
+            .map(|e| e.status().pos)
+            .unwrap_or(0.0);
         let stream_url = w
             .current
             .as_ref()
@@ -630,17 +640,17 @@ impl App {
 
     fn beside(&mut self, ui: &mut Ui) {
         // Collapsible Live Chat panel on live streams.
-        let show_chat = self.watch.as_ref().is_some_and(|w| {
+        let show_chat = self.playing.watch.as_ref().is_some_and(|w| {
             w.video.live
                 && !self.store.data.settings.hide_chat
                 && w.chat.as_ref().is_some_and(|c| c.is_visible())
         });
         if show_chat {
-            let mut chat = self.watch.as_mut().and_then(|w| w.chat.take());
+            let mut chat = self.playing.watch.as_mut().and_then(|w| w.chat.take());
             if let Some(c) = &mut chat {
                 c.ui(ui, &mut cx!(self), 460.0);
             }
-            if let Some(w) = &mut self.watch {
+            if let Some(w) = &mut self.playing.watch {
                 w.chat = chat;
             }
         }
@@ -649,7 +659,9 @@ impl App {
         if self.store.data.settings.hide_related {
             return;
         }
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         let cx = &mut cx!(self);
         let width = ui.available_width();
         let Some(d) = w.details.ready() else {

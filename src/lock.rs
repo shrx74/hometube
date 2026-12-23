@@ -451,7 +451,7 @@ impl eframe::App for Root {
             State::Open(app) => {
                 app.logic(ctx, frame);
                 // Here and not only where it is drawn, or a covered window would stay open.
-                if app.lock_now && app.store.has_password() {
+                if app.lock.now && app.store.has_password() {
                     self.lock(ctx);
                     ctx.request_repaint();
                 }
@@ -473,7 +473,7 @@ impl eframe::App for Root {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         // Before anything is drawn, so not even one more picture of the library shows.
-        if matches!(&self.state, State::Open(a) if a.lock_now && a.store.has_password()) {
+        if matches!(&self.state, State::Open(a) if a.lock.now && a.store.has_password()) {
             let ctx = ui.ctx().clone();
             self.lock(&ctx);
         }
@@ -713,12 +713,12 @@ impl App {
                 )[0]
                 .clicked()
                 {
-                    self.lock_now = true;
+                    self.lock.now = true;
                 }
             }
             if let Some(what) = ask {
-                self.pass.wipe();
-                self.dialog = Some(Dialog::Password(what));
+                self.lock.pass.wipe();
+                self.ask.dialog = Some(Dialog::Password(what));
             }
         });
     }
@@ -748,8 +748,8 @@ impl App {
             &pal,
         );
         ui.add_space(14.0);
-        let busy = self.pass.job.is_some();
-        let f = &mut self.pass;
+        let busy = self.lock.pass.job.is_some();
+        let f = &mut self.lock.pass;
         let mut fields: Vec<(&str, &str, &mut String)> = Vec::new();
         if what != PassDo::Set {
             fields.push(("pass-old", "Current password", &mut f.old));
@@ -808,7 +808,7 @@ impl App {
         let c = pill_width(ui, false, "Cancel");
         let at = pos2(r.right() - w - 8.0 - c, r.top());
         if pill(ui, at, None, "Cancel", Tone::Plain, &pal).clicked() && !busy {
-            self.pass.wipe();
+            self.lock.pass.wipe();
             return false;
         }
         let tone = match (ready, what) {
@@ -824,23 +824,23 @@ impl App {
     }
 
     fn start_password(&mut self, ctx: &egui::Context, what: PassDo) {
-        self.pass.error.clear();
+        self.lock.pass.error.clear();
         if what == PassDo::Set {
             // Another window would go on writing the library without a password.
-            drop(self.alone.take());
-            self.alone = vault::Alone::take(&self.data_dir);
-            if self.alone.is_none() {
-                self.alone = vault::Alone::share(&self.data_dir);
-                self.pass.error = "Close the other HomeTube window first".into();
+            drop(self.lock.alone.take());
+            self.lock.alone = vault::Alone::take(&self.data_dir);
+            if self.lock.alone.is_none() {
+                self.lock.alone = vault::Alone::share(&self.data_dir);
+                self.lock.pass.error = "Close the other HomeTube window first".into();
                 return;
             }
         }
         let (tx, rx) = channel();
         let dir = self.data_dir.clone();
         let look = self.look();
-        let mut old = std::mem::take(&mut self.pass.old);
-        let mut new = std::mem::take(&mut self.pass.new);
-        self.pass.again.zeroize();
+        let mut old = std::mem::take(&mut self.lock.pass.old);
+        let mut new = std::mem::take(&mut self.lock.pass.new);
+        self.lock.pass.again.zeroize();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let done = match what {
@@ -853,7 +853,7 @@ impl App {
             let _ = tx.send(done);
             ctx.request_repaint();
         });
-        self.pass.job = Some(rx);
+        self.lock.pass.job = Some(rx);
     }
 
     /// How the password page should look: like the app does now.
@@ -868,13 +868,15 @@ impl App {
 
     pub fn poll_password(&mut self, ctx: &egui::Context) {
         self.lock_when_idle(ctx);
-        let Some(job) = &self.pass.job else { return };
+        let Some(job) = &self.lock.pass.job else {
+            return;
+        };
         let done = match job.try_recv() {
             Ok(d) => d,
             Err(TryRecvError::Empty) => return,
             Err(_) => Done::Changed(Err(Refused::Broken("That didn't work.".into()))),
         };
-        self.pass.job = None;
+        self.lock.pass.job = None;
         let refused = |r: Refused| match r {
             Refused::Wrong => "The current password isn't right".to_string(),
             Refused::Broken(why) => why,
@@ -891,20 +893,20 @@ impl App {
             Done::MayRemove(Ok(())) => self.store.remove_password().map(|_| {
                 self.img.keep_off_disk(false);
                 let _ = std::fs::remove_dir_all(vault::private_cache());
-                drop(self.alone.take());
-                self.alone = vault::Alone::share(&self.data_dir);
+                drop(self.lock.alone.take());
+                self.lock.alone = vault::Alone::share(&self.data_dir);
                 "Password removed"
             }),
         };
         match result {
             Ok(msg) => {
-                self.pass.wipe();
-                if matches!(self.dialog, Some(Dialog::Password(_))) {
-                    self.dialog = None;
+                self.lock.pass.wipe();
+                if matches!(self.ask.dialog, Some(Dialog::Password(_))) {
+                    self.ask.dialog = None;
                 }
                 self.toast(msg);
             }
-            Err(e) => self.pass.error = e,
+            Err(e) => self.lock.pass.error = e,
         }
     }
 
@@ -924,21 +926,26 @@ impl App {
         }
         let limit = Duration::from_secs(after as u64 * 60);
         let s = self.status();
-        let playing = self.watch.is_some() && s.loaded && !s.paused && !s.ended;
+        let playing = self.playing.watch.is_some() && s.loaded && !s.paused && !s.ended;
         let busy = playing || self.downloads.busy();
         // Before a new touch counts: the one that wakes the computer comes too late.
-        if is_due(limit, self.touched.awake(), self.touched.passed(), busy) {
-            self.lock_now = true;
+        if is_due(
+            limit,
+            self.lock.touched.awake(),
+            self.lock.touched.passed(),
+            busy,
+        ) {
+            self.lock.now = true;
             ctx.request_repaint();
             return;
         }
         // A covered window isn't drawn, and still holds the input from when it last was.
         let (time, touched) = ctx.input(|i| (i.time, !i.events.is_empty() || i.pointer.any_down()));
-        let new = std::mem::replace(&mut self.input_at, time) != time;
+        let new = std::mem::replace(&mut self.lock.input_at, time) != time;
         if busy || (touched && new) {
-            self.touched = Since::now();
+            self.lock.touched = Since::now();
         }
-        let left = limit.saturating_sub(self.touched.passed());
+        let left = limit.saturating_sub(self.lock.touched.passed());
         // Not in one go: a timer stands still while the computer sleeps.
         ctx.request_repaint_after(left.min(Duration::from_secs(10)) + Duration::from_millis(50));
     }

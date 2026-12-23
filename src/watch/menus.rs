@@ -21,10 +21,13 @@ impl App {
         corner: egui::Pos2,
         autoplay: bool,
     ) {
-        let Some(menu) = self.screen.menu else { return };
+        let Some(menu) = self.playing.screen.menu else {
+            return;
+        };
         let ctx = ui.ctx().clone();
         ui.multiply_opacity(motion::appear(&ctx, ui.scope_id().with("gear-in"), 0.12));
         let (captions, qualities, audio_tracks) = self
+            .playing
             .watch
             .as_ref()
             .and_then(|w| w.details.ready())
@@ -36,9 +39,9 @@ impl App {
                 )
             })
             .unwrap_or_default();
-        let current = self.watch.as_ref().and_then(|w| w.current.clone());
-        let audio_idx = self.watch.as_ref().and_then(|w| w.audio_track);
-        let caption = self.watch.as_ref().and_then(|w| w.caption);
+        let current = self.playing.watch.as_ref().and_then(|w| w.current.clone());
+        let audio_idx = self.playing.watch.as_ref().and_then(|w| w.audio_track);
+        let caption = self.playing.watch.as_ref().and_then(|w| w.caption);
         let speed = self.store.data.settings.speed;
         let audio_only = self.store.data.settings.audio_only;
         let speed_name = |s: f32| {
@@ -52,10 +55,18 @@ impl App {
                     + "x"
             }
         };
-        let is_local = self.watch.as_ref().is_some_and(|w| w.is_local);
-        let sub_loading = self.watch.as_ref().is_some_and(|w| w.sub_job.is_some());
-        let sub_wanted = self.watch.as_ref().is_some_and(|w| w.sub_wanted);
-        let sub_active = self.watch.as_ref().and_then(|w| w.sub_active.clone());
+        let is_local = self.playing.watch.as_ref().is_some_and(|w| w.is_local);
+        let sub_loading = self
+            .playing
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.sub_job.is_some());
+        let sub_wanted = self.playing.watch.as_ref().is_some_and(|w| w.sub_wanted);
+        let sub_active = self
+            .playing
+            .watch
+            .as_ref()
+            .and_then(|w| w.sub_active.clone());
         let pref_lang = crate::subtitles::clean_lang(&self.store.data.settings.caption_lang);
         let show_pref = !is_local
             && !captions
@@ -136,13 +147,13 @@ impl App {
         let tick = |on: bool| on.then_some(ICON_CHECK);
         let mut next = Some(menu);
         let clock_now = self.clock();
-        let sleep = self.sleep;
+        let sleep = self.playing.sleep;
         let sleep_value = match sleep {
             None => "Off".to_string(),
             Some(Sleep::EndOfVideo) => "End of video".to_string(),
             Some(Sleep::At(t)) => minutes_label(((t - clock_now) / 60.0).ceil().max(1.0) as u32),
         };
-        let popped = self.popout.is_some();
+        let popped = self.playing.popout.is_some();
         egui::ScrollArea::vertical()
             .id_salt("menu-scroll")
             .auto_shrink(false)
@@ -212,16 +223,16 @@ impl App {
                     if row(
                         ui,
                         Some(ICON_REPEAT),
-                        if self.screen.looping {
+                        if self.playing.screen.looping {
                             "Loop: on"
                         } else {
                             "Loop: off"
                         },
                         "",
                     ) {
-                        self.screen.looping = !self.screen.looping;
-                        if let Some(e) = &self.engine {
-                            e.set_loop(self.screen.looping);
+                        self.playing.screen.looping = !self.playing.screen.looping;
+                        if let Some(e) = &self.playing.engine {
+                            e.set_loop(self.playing.screen.looping);
                         }
                     }
                     if row(
@@ -254,12 +265,12 @@ impl App {
                         if sleep.is_some() {
                             self.toast("Sleep timer off");
                         }
-                        self.sleep = None;
+                        self.playing.sleep = None;
                         next = None;
                     }
                     for m in SLEEP_MINUTES {
                         if row(ui, None, &minutes_label(m), "") {
-                            self.sleep = Some(Sleep::At(clock_now + m as f64 * 60.0));
+                            self.playing.sleep = Some(Sleep::At(clock_now + m as f64 * 60.0));
                             self.toast(&format!("Pausing in {}", minutes_label(m)));
                             next = None;
                         }
@@ -270,7 +281,7 @@ impl App {
                         "End of video",
                         "",
                     ) {
-                        self.sleep = Some(Sleep::EndOfVideo);
+                        self.playing.sleep = Some(Sleep::EndOfVideo);
                         self.toast("Stopping when this video ends");
                         next = None;
                     }
@@ -353,13 +364,13 @@ impl App {
                         next = None;
                     }
                     if row(ui, Some(ICON_FORMAT_SIZE), "Subtitle style", "") {
-                        self.settings_tab = 2;
+                        self.prefs.tab = 2;
                         self.acts.push(Act::Go(Route::Settings));
                         next = None;
                     }
                 }
             });
-        self.screen.menu = next;
+        self.playing.screen.menu = next;
     }
 }
 

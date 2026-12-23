@@ -81,10 +81,10 @@ fn slim(v: &Video) -> Video {
 
 impl App {
     fn tabs_now(&self) -> Kept {
-        let tabs = (0..self.tabs.len()).map(|i| {
-            let t = &self.tabs[i];
-            let (now, watch, engine) = if i == self.here {
-                (&self.now, &self.watch, &self.engine)
+        let tabs = (0..self.tabs.all.len()).map(|i| {
+            let t = &self.tabs.all[i];
+            let (now, watch, engine) = if i == self.tabs.here {
+                (&self.tabs.now, &self.playing.watch, &self.playing.engine)
             } else {
                 (&t.now, &t.watch, &t.engine)
             };
@@ -112,7 +112,7 @@ impl App {
         });
         Kept {
             tabs: tabs.collect(),
-            here: self.here,
+            here: self.tabs.here,
         }
     }
 
@@ -160,7 +160,7 @@ impl App {
         }
         let kept = Kept::read(&self.store.data.tabs)?;
         let no_shorts = self.no_shorts();
-        self.tabs.clear();
+        self.tabs.all.clear();
         for (i, k) in kept.tabs.iter().enumerate() {
             let page = match k.page.clone() {
                 Some(Route::Shorts) if no_shorts => Route::Home,
@@ -182,7 +182,7 @@ impl App {
                 route: Some(page),
                 ..Default::default()
             };
-            self.tabs.push(Tab::from_last_time(
+            self.tabs.all.push(Tab::from_last_time(
                 id,
                 k.pinned,
                 k.name.clone(),
@@ -200,14 +200,14 @@ impl App {
     pub fn open_tabs(&mut self, ctx: &egui::Context, link: Option<&str>) {
         let Some(here) = self.tabs_from_library() else {
             self.first_tab();
-            self.now = self.entry_for(self.landing());
+            self.tabs.now = self.entry_for(self.landing());
             if let Some(what) = link {
                 self.open_named(what);
             }
             return;
         };
-        self.here = here;
-        self.stage = self.tabs[here].id;
+        self.tabs.here = here;
+        self.tabs.stage = self.tabs.all[here].id;
         let to = link.and_then(|what| self.add_tab_for(ctx, what));
         self.look_at(ctx, to.unwrap_or(here));
         if to.is_none() && link.is_some() {
@@ -218,9 +218,9 @@ impl App {
     /// Adds a tab for a page or an address, without showing it, and says where it is.
     fn add_tab_for(&mut self, ctx: &egui::Context, what: &str) -> Option<usize> {
         let before = std::mem::take(&mut self.acts);
-        let query = self.query.clone();
+        let query = self.search.query.clone();
         self.open_named(what);
-        self.query = query;
+        self.search.query = query;
         let act = std::mem::replace(&mut self.acts, before).pop()?;
         if !matches!(act, Act::Go(_) | Act::Play { .. }) {
             // A name to look up first: its answer then goes to the tab on screen.
@@ -228,8 +228,8 @@ impl App {
             return None;
         }
         self.open_behind(ctx, act, String::new());
-        let id = self.tab_ids;
-        self.tabs.iter().position(|t| t.id == id)
+        let id = self.tabs.ids;
+        self.tabs.all.iter().position(|t| t.id == id)
     }
 
     /// Another start of HomeTube asked for this: an address or a page, or nothing.
@@ -238,7 +238,7 @@ impl App {
             self.new_tab(ctx);
             return;
         };
-        match self.add_tab_for(ctx, what).map(|i| self.tabs[i].id) {
+        match self.add_tab_for(ctx, what).map(|i| self.tabs.all[i].id) {
             Some(id) => self.select_tab(ctx, id),
             None => self.acts_in_new_tab(ctx),
         }
@@ -262,7 +262,7 @@ impl App {
         }
         self.clear_tabs(ctx);
         if let Some(here) = self.tabs_from_library() {
-            self.stage = self.tabs[here].id;
+            self.tabs.stage = self.tabs.all[here].id;
             self.look_at(ctx, here);
         }
     }

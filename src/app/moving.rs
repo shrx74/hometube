@@ -37,7 +37,7 @@ impl App {
             "downloads" => Route::Downloads,
             "stats" => Route::Stats,
             "settings" => {
-                self.settings_tab = match rest {
+                self.prefs.tab = match rest {
                     "theme" | "themes" | "appearance" => 1,
                     "player" | "playback" => 2,
                     "external" | "proxy" | "network" | "advanced" => 3,
@@ -49,14 +49,14 @@ impl App {
                     "shortcuts" | "keys" => 10,
                     _ => 0,
                 };
-                if self.settings_tab == 4 {
+                if self.prefs.tab == 4 {
                     self.refresh_account_counts();
                 }
                 Route::Settings
             }
             "server" => Route::Server,
             "search" => {
-                self.query = rest.into();
+                self.search.query = rest.into();
                 Route::Search(rest.into())
             }
             "channel" => Route::Channel(rest.into()),
@@ -74,17 +74,17 @@ impl App {
     }
 
     pub fn entry_mut(&mut self) -> &mut Entry {
-        &mut self.now
+        &mut self.tabs.now
     }
 
     pub fn route(&self) -> Route {
-        self.now.route.clone().unwrap_or(Route::Home)
+        self.tabs.now.route.clone().unwrap_or(Route::Home)
     }
 
     pub fn entry_for(&mut self, route: Route) -> Entry {
-        self.next_key += 1;
+        self.tabs.next_key += 1;
         let mut e = Entry {
-            key: self.next_key,
+            key: self.tabs.next_key,
             route: Some(route),
             ..Default::default()
         };
@@ -93,51 +93,51 @@ impl App {
     }
 
     pub(super) fn go(&mut self, ctx: &egui::Context, route: Route) {
-        if !self.behind {
+        if !self.tabs.behind {
             self.preview.stop();
-            self.swipe.cancel();
-            self.playlist_drag = None;
-            self.drawer = false;
-            self.search_open = false;
+            self.moves.swipe.cancel();
+            self.list.drag = None;
+            self.menu.drawer = false;
+            self.search.open = false;
         }
         if let Route::Search(q) = &route {
-            self.query = q.clone();
-            self.asked_query = q.clone();
+            self.search.query = q.clone();
+            self.search.asked = q.clone();
         }
         if route == self.route() {
             // Pressing the page you are on refreshes it, as on the web.
             if !matches!(route, Route::Watch(_)) {
-                self.now = self.entry_for(route);
+                self.tabs.now = self.entry_for(route);
             }
             return;
         }
         let mut entry = self.entry_for(route);
-        std::mem::swap(&mut entry, &mut self.now);
+        std::mem::swap(&mut entry, &mut self.tabs.now);
         self.leaving(ctx, &mut entry);
-        self.past.push(entry);
-        if self.past.len() > 40 {
-            self.past.remove(0);
+        self.tabs.past.push(entry);
+        if self.tabs.past.len() > 40 {
+            self.tabs.past.remove(0);
         }
-        self.future.clear();
+        self.tabs.future.clear();
         self.arrived(ctx);
     }
 
     pub(super) fn step(&mut self, ctx: &egui::Context, back: bool) {
         self.preview.stop();
-        self.swipe.cancel();
-        self.playlist_drag = None;
+        self.moves.swipe.cancel();
+        self.list.drag = None;
         let from = if back {
-            self.past.pop()
+            self.tabs.past.pop()
         } else {
-            self.future.pop()
+            self.tabs.future.pop()
         };
         let Some(mut entry) = from else { return };
-        std::mem::swap(&mut entry, &mut self.now);
+        std::mem::swap(&mut entry, &mut self.tabs.now);
         self.leaving(ctx, &mut entry);
         if back {
-            self.future.push(entry);
+            self.tabs.future.push(entry);
         } else {
-            self.past.push(entry);
+            self.tabs.past.push(entry);
         }
         self.arrived(ctx);
     }
@@ -146,20 +146,24 @@ impl App {
         if let Some(feed) = &mut from.feed {
             feed.cancel();
         }
-        self.playlist_search.clear();
-        self.playlist_sort = 0;
-        if (self.fullscreen || self.popout.is_some()) && !self.behind {
+        self.list.search.clear();
+        self.list.sort = 0;
+        if (self.playing.fullscreen || self.playing.popout.is_some()) && !self.tabs.behind {
             self.toggle_fullscreen(ctx);
         }
-        self.screen.menu = None;
-        let going = std::mem::take(&mut self.keep_going) || self.store.data.settings.corner;
-        let to_watch = matches!(self.now.route, Some(Route::Watch(_)));
+        self.playing.screen.menu = None;
+        let going = std::mem::take(&mut self.playing.keep_going) || self.store.data.settings.corner;
+        let to_watch = matches!(self.tabs.now.route, Some(Route::Watch(_)));
         match from.route {
             // A short stops when you leave, unless you opened its full page.
             Some(Route::Shorts) if !to_watch => self.close_video(),
             Some(Route::Watch(_)) if !to_watch => {
                 let s = self.status();
-                if !going || s.ended || s.error.is_some() || self.now.route == Some(Route::Shorts) {
+                if !going
+                    || s.ended
+                    || s.error.is_some()
+                    || self.tabs.now.route == Some(Route::Shorts)
+                {
                     self.close_video();
                 }
             }
@@ -168,8 +172,8 @@ impl App {
     }
 
     pub fn arrived(&mut self, ctx: &egui::Context) {
-        if let Some(Route::Watch(id)) = self.now.route.clone() {
-            if self.watch.as_ref().is_none_or(|w| w.video.id != id) {
+        if let Some(Route::Watch(id)) = self.tabs.now.route.clone() {
+            if self.playing.watch.as_ref().is_none_or(|w| w.video.id != id) {
                 let known = self
                     .store
                     .data
@@ -188,8 +192,9 @@ impl App {
 
     /// Leaves the watch page but keeps the video going in the corner.
     pub fn leave_watch(&mut self) {
-        self.keep_going = true;
+        self.playing.keep_going = true;
         let back = self
+            .tabs
             .past
             .iter()
             .rev()
@@ -207,22 +212,22 @@ impl App {
         self.dearrow.clear();
         match self.route() {
             Route::Subscriptions => {
-                self.sub_feed = Load::Idle;
-                self.rss_refresh = None;
+                self.feed.videos = Load::Idle;
+                self.feed.refresh = None;
                 self.want_sub_feed(ctx);
             }
             Route::Watch(_) => {
-                if let Some(w) = self.watch.take() {
-                    let pos = w.place(self.engine.as_ref());
+                if let Some(w) = self.playing.watch.take() {
+                    let pos = w.place(self.playing.engine.as_ref());
                     // With new addresses: the old ones may be why it is refreshed.
-                    self.ahead.forget(&w.video.id);
+                    self.playing.ahead.forget(&w.video.id);
                     self.open_video(ctx, w.video, w.queue, w.queue_title, Some(pos));
                 } else {
                     self.arrived(ctx);
                 }
             }
             Route::Server => {
-                self.helper.check(ctx);
+                self.server.helper.check(ctx);
                 self.check_now();
             }
             _ => self.acts.push(Act::Reload),

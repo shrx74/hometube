@@ -464,6 +464,7 @@ impl App {
     pub fn tell_moment(&self, ctx: &egui::Context) {
         let s = self.status();
         let now = self
+            .playing
             .watch
             .as_ref()
             .filter(|w| s.loaded && !w.video.live)
@@ -475,9 +476,9 @@ impl App {
     pub fn write_note(&mut self, v: crate::api::Video) {
         let own = crate::downloads::online(&v);
         let at = self.moment_of(&own.id);
-        self.dialog_text.clear();
-        self.note_timed = at >= 0.0;
-        self.dialog = Some(crate::app::Dialog::Note(Box::new(Draft {
+        self.ask.text.clear();
+        self.ask.note_timed = at >= 0.0;
+        self.ask.dialog = Some(crate::app::Dialog::Note(Box::new(Draft {
             video: own,
             id: None,
             at,
@@ -487,6 +488,7 @@ impl App {
     fn moment_of(&self, video: &str) -> f64 {
         let s = self.status();
         let here = self
+            .playing
             .watch
             .as_ref()
             .is_some_and(|w| !w.video.live && crate::downloads::online(&w.video).id == video);
@@ -506,9 +508,9 @@ impl App {
                 start: Some(t),
             }),
             Pressed::Edit(n) => {
-                self.dialog_text = n.text.clone();
-                self.note_timed = n.at >= 0.0;
-                self.dialog = Some(crate::app::Dialog::Note(Box::new(Draft {
+                self.ask.text = n.text.clone();
+                self.ask.note_timed = n.at >= 0.0;
+                self.ask.dialog = Some(crate::app::Dialog::Note(Box::new(Draft {
                     video: v.clone(),
                     id: Some(n.id),
                     // One without a time can still get this moment.
@@ -526,7 +528,7 @@ impl App {
     /// The notes of the video that is playing, under its description. Saved to Watch later, it
     /// has a place for them even before the first one.
     pub fn notes_panel(&mut self, ui: &mut Ui) {
-        let Some(w) = &self.watch else { return };
+        let Some(w) = &self.playing.watch else { return };
         let own = crate::downloads::online(&w.video);
         let shown = w.video.clone();
         let notes = self.store.notes_of(&own.id);

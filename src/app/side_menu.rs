@@ -286,15 +286,19 @@ impl App {
                         }
                     }
                     let subs = self.store.active_subs();
-                    let shown = if self.more_subs {
+                    let shown = if self.menu.more_subs {
                         subs.len()
                     } else {
                         subs.len().min(7)
                     };
                     for s in &subs[..shown] {
                         let to = Route::Channel(s.id.clone());
-                        let resp =
-                            sub_row(ui, &mut cx!(self), s, self.now.route.as_ref() == Some(&to));
+                        let resp = sub_row(
+                            ui,
+                            &mut cx!(self),
+                            s,
+                            self.tabs.now.route.as_ref() == Some(&to),
+                        );
                         link(&resp, &pal, &mut self.acts, &s.name, || Act::Go(to));
                     }
                     if subs.is_empty() {
@@ -321,7 +325,7 @@ impl App {
                         icon(
                             ui.painter(),
                             pos2(r.left() + 24.0, r.center().y),
-                            if self.more_subs {
+                            if self.menu.more_subs {
                                 ICON_KEYBOARD_ARROW_UP
                             } else {
                                 ICON_KEYBOARD_ARROW_DOWN
@@ -332,7 +336,7 @@ impl App {
                         text(
                             ui.painter(),
                             pos2(r.left() + 60.0, r.center().y - 10.0),
-                            if self.more_subs {
+                            if self.menu.more_subs {
                                 "Show less"
                             } else {
                                 "Show more"
@@ -340,7 +344,7 @@ impl App {
                             spec(regular(14.0), pal.text, 140.0, 1, 20.0),
                         );
                         if resp.clicked() {
-                            self.more_subs = !self.more_subs;
+                            self.menu.more_subs = !self.menu.more_subs;
                         }
                     }
                 }
@@ -406,7 +410,7 @@ impl App {
                 if icon_button(ui, top, ICON_MENU, &self.pal, "Close menu").clicked()
                     || back.clicked()
                 {
-                    self.drawer = false;
+                    self.menu.drawer = false;
                 }
                 if self.logo(ui, pos2(panel.left() + 72.0, panel.top() + 28.0), false) {
                     self.acts.push(Act::Go(Route::Home));

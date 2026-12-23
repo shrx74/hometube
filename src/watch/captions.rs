@@ -13,7 +13,7 @@ impl App {
     /// Gives the player the current subtitles again after their size or layout changed.
     pub fn reshow_subtitles(&mut self) {
         let short = self.route() == Route::Shorts;
-        let (Some(w), Some(e)) = (&self.watch, &self.engine) else {
+        let (Some(w), Some(e)) = (&self.playing.watch, &self.playing.engine) else {
             return;
         };
         if !e.status().loaded || !(w.sub_wanted || w.caption.is_some()) {
@@ -41,7 +41,9 @@ impl App {
         let dl = self.downloads.clone();
         let allow_ytdlp = self.may_ask_youtube();
         let cache = self.sub_cache_dir();
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         if w.transcript.take().is_some() {
             return;
         }
@@ -98,9 +100,11 @@ impl App {
     }
 
     pub(super) fn transcript_panel(&mut self, ui: &mut Ui) {
-        let pos = self.engine.as_ref().map(|e| e.status().pos);
-        let mut wanted = std::mem::take(&mut self.transcript_find);
-        let Some(w) = &mut self.watch else { return };
+        let pos = self.playing.engine.as_ref().map(|e| e.status().pos);
+        let mut wanted = std::mem::take(&mut self.playing.transcript_find);
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         let Some(t) = &mut w.transcript else { return };
         t.poll();
         let pal = self.pal;
@@ -159,7 +163,7 @@ impl App {
             jump = f.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         }
         let needle = wanted.trim().to_lowercase();
-        self.no_swipe_rects.push(list);
+        self.moves.no_swipe_rects.push(list);
         let mut seek = None;
         match &*t {
             Load::Ready(lines) => {
@@ -266,7 +270,7 @@ impl App {
             w.transcript = None;
             wanted.clear();
         }
-        self.transcript_find = wanted;
+        self.playing.transcript_find = wanted;
         ui.add_space(16.0);
         if let Some(s) = seek {
             self.seek_to(s);
@@ -291,7 +295,9 @@ impl App {
         let dl = self.downloads.clone();
         let mut toast_msg: Option<String> = None;
         {
-            let Some(w) = &mut self.watch else { return };
+            let Some(w) = &mut self.playing.watch else {
+                return;
+            };
             let norm = crate::subtitles::clean_lang(lang);
             if w.is_local {
                 let Some(d) = w.details.ready() else { return };
@@ -308,11 +314,11 @@ impl App {
                     w.sub_wanted = true;
                     let path = std::path::PathBuf::from(&cap.url);
                     if loaded {
-                        if let Some(e) = &self.engine {
+                        if let Some(e) = &self.playing.engine {
                             show_subtitles(e, &self.store.data.settings, short, &path, &cap.label);
                         }
                     } else {
-                        self.caption_due = Some(PendingCaption(path, cap.label));
+                        self.playing.caption_due = Some(PendingCaption(path, cap.label));
                     }
                 }
             } else {
@@ -338,11 +344,11 @@ impl App {
                     w.sub_wanted = true;
                     w.caption = match_idx;
                     if loaded {
-                        if let Some(e) = &self.engine {
+                        if let Some(e) = &self.playing.engine {
                             show_subtitles(e, &self.store.data.settings, short, &path, &label);
                         }
                     } else {
-                        self.caption_due = Some(PendingCaption(path, label));
+                        self.playing.caption_due = Some(PendingCaption(path, label));
                     }
                 } else if allow_ytdlp
                     && w.sub_attempted.contains(&norm)
@@ -382,15 +388,17 @@ impl App {
         let short = self.route() == Route::Shorts;
         let req_lang: Option<String>;
         {
-            let Some(w) = &mut self.watch else { return };
+            let Some(w) = &mut self.playing.watch else {
+                return;
+            };
             match which {
                 None => {
                     w.sub_wanted = false;
                     w.caption = None;
-                    self.caption_due = None;
+                    self.playing.caption_due = None;
                     self.store.data.settings.captions = false;
                     self.store.touch();
-                    if let Some(e) = &self.engine {
+                    if let Some(e) = &self.playing.engine {
                         e.set_caption(None);
                     }
                     return;
@@ -405,7 +413,7 @@ impl App {
                         if let Some(c) = track {
                             let path = std::path::PathBuf::from(&c.url);
                             if loaded {
-                                if let Some(e) = &self.engine {
+                                if let Some(e) = &self.playing.engine {
                                     show_subtitles(
                                         e,
                                         &self.store.data.settings,
@@ -415,7 +423,7 @@ impl App {
                                     );
                                 }
                             } else {
-                                self.caption_due = Some(PendingCaption(path, c.label));
+                                self.playing.caption_due = Some(PendingCaption(path, c.label));
                             }
                         }
                         return;
@@ -438,7 +446,7 @@ impl App {
     pub fn toggle_captions(&mut self, ctx: &egui::Context) {
         let cap_lang = self.store.data.settings.caption_lang.clone();
         let (is_on, is_local, local_empty, req_lang, local_idx) = {
-            let Some(w) = &self.watch else { return };
+            let Some(w) = &self.playing.watch else { return };
             let is_on = w.sub_wanted || w.caption.is_some();
             if is_on {
                 (true, w.is_local, false, None, None)

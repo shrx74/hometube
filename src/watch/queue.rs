@@ -18,7 +18,7 @@ pub(super) const UP_NEXT_SECONDS: f64 = 6.0;
 
 impl App {
     pub(super) fn up_next(&self) -> Option<Video> {
-        let w = self.watch.as_ref()?;
+        let w = self.playing.watch.as_ref()?;
         if !w.queue.is_empty() {
             return w.queue.get(w.queue_at + 1).cloned();
         }
@@ -37,7 +37,7 @@ impl App {
     }
 
     fn play_from_queue(&mut self, video: Video) {
-        let (queue, title) = match &self.watch {
+        let (queue, title) = match &self.playing.watch {
             Some(w) if w.queue.iter().any(|v| v.id == video.id) => {
                 (w.queue.clone(), w.queue_title.clone())
             }
@@ -52,7 +52,7 @@ impl App {
     }
 
     pub fn play_previous(&mut self) {
-        if let Some(w) = &self.watch {
+        if let Some(w) = &self.playing.watch {
             if w.queue_at > 0 {
                 if let Some(v) = w.queue.get(w.queue_at - 1).cloned() {
                     self.play_from_queue(v);
@@ -62,7 +62,7 @@ impl App {
     }
 
     pub fn enqueue(&mut self, v: Video) {
-        match &mut self.watch {
+        match &mut self.playing.watch {
             Some(w) => {
                 if w.queue.is_empty() {
                     w.queue = vec![w.video.clone()];
@@ -80,12 +80,21 @@ impl App {
 
     pub(super) fn up_next_card(&mut self, ui: &mut Ui, rect: Rect, now: f64, mode: Mode) {
         let auto = self.store.data.settings.autoplay
-            || self.watch.as_ref().is_some_and(|w| !w.queue.is_empty());
+            || self
+                .playing
+                .watch
+                .as_ref()
+                .is_some_and(|w| !w.queue.is_empty());
         if !auto || mode == Mode::Mini {
             return;
         }
         let Some(next) = self.up_next() else { return };
-        let began = self.watch.as_ref().and_then(|w| w.ended_at).unwrap_or(now);
+        let began = self
+            .playing
+            .watch
+            .as_ref()
+            .and_then(|w| w.ended_at)
+            .unwrap_or(now);
         let corners = round(if mode == Mode::Full { 0.0 } else { 12.0 });
         ui.painter()
             .rect_filled(rect, corners, Color32::from_black_alpha(200));
@@ -114,7 +123,7 @@ impl App {
         );
         let x = c.x - (a + b + 12.0) / 2.0;
         if pill(ui, pos2(x, c.y + 76.0), None, "Cancel", Tone::Soft, &dark).clicked() {
-            if let Some(w) = &mut self.watch {
+            if let Some(w) = &mut self.playing.watch {
                 w.stay = true;
             }
         }
@@ -133,7 +142,9 @@ impl App {
     }
 
     pub(super) fn queue_panel(&mut self, ui: &mut Ui) {
-        let Some(w) = &mut self.watch else { return };
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
         if w.queue.len() < 2 {
             return;
         }

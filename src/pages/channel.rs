@@ -194,7 +194,7 @@ impl App {
                 });
                 if let Some(pid) = toggle_pid {
                     app.store.toggle_sub_in_profile(&pid, &ch.id);
-                    app.sub_feed = Load::Idle;
+                    app.feed.videos = Load::Idle;
                 }
             }
 

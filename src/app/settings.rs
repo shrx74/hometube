@@ -31,11 +31,11 @@ impl App {
         if rule != Rule::of(before) || Rule::agreed(&now) != Rule::agreed(before) {
             // Also for what is playing: its next piece already goes the new way.
             self.preview.set_rule(&rule);
-            self.ahead.clear();
+            self.playing.ahead.clear();
             self.follow_rules();
         }
         if now.all_servers() != before.all_servers() {
-            self.ahead.clear();
+            self.playing.ahead.clear();
         }
         if !now.hover_previews && before.hover_previews {
             self.preview.stop();
@@ -67,9 +67,9 @@ impl App {
         };
         if cut(&now) != cut(before) {
             self.reshow_subtitles();
-            for i in 0..self.tabs.len() {
+            for i in 0..self.tabs.all.len() {
                 self.in_tab(ctx, i, |app| {
-                    if app.behind {
+                    if app.tabs.behind {
                         app.reshow_subtitles();
                     }
                 });
@@ -79,7 +79,7 @@ impl App {
             self.dearrow.clear();
         }
         if now.rss_feeds != before.rss_feeds {
-            self.sub_feed = Load::Idle;
+            self.feed.videos = Load::Idle;
         }
         let shorts = now.no_shorts != before.no_shorts;
         if !shorts && now.home_history == before.home_history {
@@ -87,7 +87,7 @@ impl App {
         }
         self.api.no_shorts.store(now.no_shorts, Ordering::Relaxed);
         if shorts {
-            self.sub_feed = Load::Idle;
+            self.feed.videos = Load::Idle;
         }
         self.change_pages(|app, e| {
             if now.no_shorts && e.route == Some(Route::Shorts) {
@@ -110,7 +110,7 @@ impl App {
     pub fn my_face(&self, ui: &Ui, at: egui::Pos2, size: f32) {
         let st = &self.store.data.settings;
         let r = Rect::from_center_size(at, Vec2::splat(size));
-        if let Some(t) = &self.me {
+        if let Some(t) = &self.faces.own {
             picture(ui, r, t, round(size / 2.0));
             return;
         }
@@ -164,25 +164,25 @@ impl App {
     }
 
     pub fn refresh_account_counts(&mut self) {
-        self.account_counts_cache.clear();
+        self.faces.counts.clear();
         let ids: Vec<String> = self.store.accounts.iter().map(|a| a.id.clone()).collect();
         for id in ids {
             let counts = self.store.account_counts(&id);
-            self.account_counts_cache.insert(id, counts);
+            self.faces.counts.insert(id, counts);
         }
     }
 
     pub fn account_avatar(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
         if id == self.store.active_account_id {
-            return self.me.clone();
+            return self.faces.own.clone();
         }
-        if let Some(cached) = self.account_avatars.get(id) {
+        if let Some(cached) = self.faces.others.get(id) {
             return cached.clone();
         }
         let dir = self.store.account_dir_for(id);
         let tex = crate::profile::load(&dir)
             .map(|p| ctx.load_texture(format!("acct-face-{id}"), p, egui::TextureOptions::LINEAR));
-        self.account_avatars.insert(id.into(), tex.clone());
+        self.faces.others.insert(id.into(), tex.clone());
         tex
     }
 
@@ -224,8 +224,8 @@ impl App {
         if !self.store.switch_account(id) {
             return;
         }
-        self.account_avatars.remove(id);
-        self.ahead.clear();
+        self.faces.others.remove(id);
+        self.playing.ahead.clear();
         self.adopt_settings(ctx, &before);
         self.tabs_of_profile(ctx);
         let label = self
@@ -243,30 +243,30 @@ impl App {
         self.follow_server();
         let st = self.store.data.settings.clone();
         let active_dir = self.store.dir().to_path_buf();
-        self.me = crate::profile::load(&active_dir)
+        self.faces.own = crate::profile::load(&active_dir)
             .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR));
         self.set_theme(ctx, st.resolved_theme_id(), st.accent, false);
         if self.opts.zoom.is_none() {
             ctx.set_zoom_factor(st.zoom_clamped());
         }
-        self.proxy_input = st.proxy.clone();
-        self.ext_player_input = st.ext_player.clone();
-        self.ext_args_input = st.ext_player_args.clone();
-        self.sponsor_server_input = st.sponsor_server.clone();
-        self.dearrow_server_input = st.dearrow_server.clone();
-        self.screenshot_dir_input = st.screenshot_dir.clone();
+        self.prefs.proxy = st.proxy.clone();
+        self.prefs.player = st.ext_player.clone();
+        self.prefs.player_args = st.ext_player_args.clone();
+        self.prefs.sponsor_server = st.sponsor_server.clone();
+        self.prefs.dearrow_server = st.dearrow_server.clone();
+        self.prefs.screenshot_dir = st.screenshot_dir.clone();
         self.settings_changed(ctx, before);
-        self.sub_feed = Load::Idle;
-        self.rss_refresh = None;
-        self.sub_feed_cached.clear();
+        self.feed.videos = Load::Idle;
+        self.feed.refresh = None;
+        self.feed.cached.clear();
         self.forget_bell();
-        self.past.clear();
-        self.future.clear();
-        for t in &mut self.tabs {
+        self.tabs.past.clear();
+        self.tabs.future.clear();
+        for t in &mut self.tabs.all {
             t.past.clear();
             t.future.clear();
         }
-        self.closed.clear();
+        self.tabs.closed.clear();
         self.dearrow.clear();
         self.refresh_account_counts();
         self.acts.push(Act::Reload);

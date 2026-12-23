@@ -14,7 +14,7 @@ impl App {
         let mid = bar.center().y;
         if icon_button(ui, pos2(bar.left() + 36.0, mid), ICON_MENU, &pal, "Menu").clicked() {
             if self.guide_width(bar.width()) == 0.0 || bar.width() < 1000.0 {
-                self.drawer = !self.drawer;
+                self.menu.drawer = !self.menu.drawer;
             } else {
                 let s = &mut self.store.data.settings;
                 s.guide_open = !s.guide_open;

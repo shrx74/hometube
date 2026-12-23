@@ -109,7 +109,7 @@ impl App {
                 .feed
                 .as_ref()
                 .is_none_or(|f| f.items.is_empty());
-            match &self.conn {
+            match &self.server.conn {
                 Conn::Checking | Conn::Down(_) if nothing && route == Route::Home => {
                     return self.home(ui)
                 }

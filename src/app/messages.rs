@@ -11,7 +11,7 @@ use std::time::Duration;
 
 impl App {
     pub(super) fn show_swipe(&self, ctx: &egui::Context, all: Rect) {
-        let Some((dir, progress, ready)) = self.swipe.indicator() else {
+        let Some((dir, progress, ready)) = self.moves.swipe.indicator() else {
             return;
         };
         let p = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("swipe")));
@@ -59,7 +59,7 @@ impl App {
 
     pub(super) fn show_toast(&mut self, ctx: &egui::Context, view: Rect) {
         let now = self.clock();
-        let Some((msg, at)) = &mut self.toast else {
+        let Some((msg, at)) = &mut self.said.toast else {
             return;
         };
         if *at < 0.0 {
@@ -69,10 +69,10 @@ impl App {
         // Longer messages stay longer.
         let stay = 2.6
             + (msg.chars().count() as f64 / 28.0).min(4.0)
-            + if self.undo.is_some() { 3.0 } else { 0.0 };
+            + if self.said.undo.is_some() { 3.0 } else { 0.0 };
         if age > stay {
-            self.toast = None;
-            self.undo = None;
+            self.said.toast = None;
+            self.said.undo = None;
             return;
         }
         let still = motion::still();
@@ -92,7 +92,7 @@ impl App {
         let pal = self.pal;
         let room = (view.width() - 80.0).clamp(160.0, 500.0);
         let g = galley(&p, msg, &spec(regular(14.0), pal.on_strong, room, 3, 20.0));
-        let more = if self.undo.is_some() { 72.0 } else { 0.0 };
+        let more = if self.said.undo.is_some() { 72.0 } else { 0.0 };
         let size = g.size() + vec2(32.0 + more, 28.0);
         let r = Rect::from_min_size(
             view.left_bottom() + vec2(24.0, -24.0 - size.y + (1.0 - shown) * 16.0),
@@ -109,7 +109,7 @@ impl App {
         );
         p.rect_filled(r, round(10.0), pal.strong);
         p.galley(r.min + vec2(16.0, 14.0), g, pal.on_strong);
-        if self.undo.is_none() {
+        if self.said.undo.is_none() {
             return;
         }
         let b = Rect::from_center_size(pos2(r.right() - 42.0, r.center().y), vec2(60.0, 34.0));
@@ -138,10 +138,10 @@ impl App {
             })
             .inner;
         if pressed {
-            if let Some(r) = self.undo.take() {
+            if let Some(r) = self.said.undo.take() {
                 self.store.put_back(r);
             }
-            self.toast = None;
+            self.said.toast = None;
         }
     }
 }

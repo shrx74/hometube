@@ -12,8 +12,8 @@ use std::path::PathBuf;
 
 impl App {
     pub fn toast(&mut self, text: &str) {
-        self.undo = None;
-        self.toast = Some((text.into(), -1.0));
+        self.said.undo = None;
+        self.said.toast = Some((text.into(), -1.0));
     }
 
     /// After something was taken off Watch later, says so and offers to put it back.
@@ -27,7 +27,7 @@ impl App {
             (_, n) => format!("Removed from Watch later, with {}", count(n, "note")),
         };
         self.toast(&msg);
-        self.undo = Some(r);
+        self.said.undo = Some(r);
     }
 
     pub fn carry_out(&mut self, ctx: &egui::Context) {
@@ -49,7 +49,7 @@ impl App {
                     start,
                 } => {
                     // Without the server, a downloaded copy is as good as the original.
-                    if matches!(self.conn, Conn::Down(_)) {
+                    if matches!(self.server.conn, Conn::Down(_)) {
                         if let Some(i) = self.downloads.library.find(&video.id) {
                             if downloads::local_path(&video.id).is_none() {
                                 video = i.video;
@@ -57,6 +57,7 @@ impl App {
                         }
                     }
                     let same = self
+                        .playing
                         .watch
                         .as_ref()
                         .is_some_and(|w| w.video.id == video.id && queue.is_empty());
@@ -96,9 +97,9 @@ impl App {
                 }
                 Act::Note(v) => self.write_note(v),
                 Act::SaveTo(v) => {
-                    self.saveto_creating = false;
-                    self.dialog_text.clear();
-                    self.dialog = Some(Dialog::SaveTo(v));
+                    self.ask.new_list = false;
+                    self.ask.text.clear();
+                    self.ask.dialog = Some(Dialog::SaveTo(v));
                 }
                 Act::Copy(t) => {
                     // A check run leaves the person's clipboard alone.
@@ -110,7 +111,7 @@ impl App {
                 Act::Browser(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Act::Resolve(u) => {
                     let api = self.api.clone();
-                    self.resolving = Some(Fetch::run(ctx, move || api.resolve_channel(&u)));
+                    self.search.resolving = Some(Fetch::run(ctx, move || api.resolve_channel(&u)));
                 }
                 Act::ForgetSeen(id) => {
                     self.store.forget_seen(&id);
@@ -119,14 +120,14 @@ impl App {
                     self.store.remove_from_saved(&list, &id);
                 }
                 Act::NewList => {
-                    self.dialog_text.clear();
-                    self.dialog = Some(Dialog::NewList(None));
+                    self.ask.text.clear();
+                    self.ask.dialog = Some(Dialog::NewList(None));
                 }
                 Act::RenameList(id, current) => {
-                    self.dialog_text = current;
-                    self.dialog = Some(Dialog::RenameList(id));
+                    self.ask.text = current;
+                    self.ask.dialog = Some(Dialog::RenameList(id));
                 }
-                Act::DeleteList(id) => self.dialog = Some(Dialog::DeleteList(id)),
+                Act::DeleteList(id) => self.ask.dialog = Some(Dialog::DeleteList(id)),
                 Act::ReorderInList(list_id, from, to) => {
                     self.store.reorder_in_list(&list_id, from, to);
                 }
@@ -172,6 +173,7 @@ impl App {
                     let args = self.store.data.settings.ext_player_args.clone();
                     let is_local = std::path::Path::new(&url).is_absolute()
                         || self
+                            .playing
                             .watch
                             .as_ref()
                             .is_some_and(|w| downloads::local_path(&w.video.id).is_some());
@@ -189,7 +191,7 @@ impl App {
                         &rule,
                     ) {
                         Ok(()) => {
-                            if let Some(e) = &self.engine {
+                            if let Some(e) = &self.playing.engine {
                                 e.set_paused(true);
                             }
                             self.toast(&format!("Opened in {cmd}"));
@@ -208,15 +210,15 @@ impl App {
                 Act::SwitchProfile(pid) => {
                     self.store.data.settings.active_profile = pid;
                     self.store.touch();
-                    self.sub_feed = Load::Idle;
-                    self.rss_refresh = None;
-                    self.sub_feed_cached.clear();
+                    self.feed.videos = Load::Idle;
+                    self.feed.refresh = None;
+                    self.feed.cached.clear();
                 }
                 Act::SwitchAccount(aid) => {
                     self.switch_account(ctx, &aid);
                 }
                 Act::OpenSettingsTab(tab) => {
-                    self.settings_tab = tab;
+                    self.prefs.tab = tab;
                     if tab == 4 {
                         self.refresh_account_counts();
                     }
@@ -228,7 +230,7 @@ impl App {
                 Act::SaveSubtitles => {
                     if self.import_job.is_some() {
                         self.toast("A file dialog is already open");
-                    } else if let Some(w) = &self.watch {
+                    } else if let Some(w) = &self.playing.watch {
                         let title = if w.video.title.is_empty() {
                             "subtitles"
                         } else {
@@ -320,11 +322,14 @@ impl App {
                 }
                 Act::Reload => {
                     let route = self.route();
-                    let (tab, sort, filters) =
-                        (self.now.tab, self.now.sort, self.now.filters.clone());
-                    self.next_key += 1;
+                    let (tab, sort, filters) = (
+                        self.tabs.now.tab,
+                        self.tabs.now.sort,
+                        self.tabs.now.filters.clone(),
+                    );
+                    self.tabs.next_key += 1;
                     let mut e = Entry {
-                        key: self.next_key,
+                        key: self.tabs.next_key,
                         route: Some(route),
                         tab,
                         sort,
@@ -332,7 +337,7 @@ impl App {
                         ..Default::default()
                     };
                     self.fill(&mut e);
-                    self.now = e;
+                    self.tabs.now = e;
                 }
                 Act::Seek(t) => self.seek_to(t),
                 Act::Download(videos, title) => self.ask_download(ctx, videos, title),
@@ -345,7 +350,7 @@ impl App {
                 }
                 Act::DeleteFile(path) => {
                     let ask = downloads::delete_question(&self.download_root(), &path);
-                    self.dialog = Some(Dialog::DeleteFile(path, ask));
+                    self.ask.dialog = Some(Dialog::DeleteFile(path, ask));
                 }
             }
         }

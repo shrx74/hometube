@@ -328,36 +328,25 @@ impl App {
                         .max_rect(Rect::from_min_size(sr.min, vec2(sw, 44.0)))
                         .id_salt("pl-search"),
                 );
-                text_field(
-                    &mut sc,
-                    &mut app.playlist_search,
-                    "Search playlist",
-                    sw,
-                    &pal,
-                );
+                text_field(&mut sc, &mut app.list.search, "Search playlist", sw, &pal);
             }
             let sort_btn = pill(
                 ui,
                 pos2(sr.left() + sw + 12.0, sr.top() + 4.0),
                 Some(ICON_SORT),
-                sort_labels[app.playlist_sort.min(sort_labels.len() - 1)],
+                sort_labels[app.list.sort.min(sort_labels.len() - 1)],
                 Tone::Soft,
                 &pal,
             );
             dropdown(&sort_btn, 180.0, &pal, |ui| {
                 for (si, lbl) in sort_labels.iter().enumerate() {
-                    if menu_item(
-                        ui,
-                        (si == app.playlist_sort).then_some(ICON_CHECK),
-                        lbl,
-                        &pal,
-                    ) {
-                        app.playlist_sort = si;
+                    if menu_item(ui, (si == app.list.sort).then_some(ICON_CHECK), lbl, &pal) {
+                        app.list.sort = si;
                     }
                 }
             });
 
-            let q = app.playlist_search.trim().to_lowercase();
+            let q = app.list.search.trim().to_lowercase();
             let mut shown: Vec<Video> = videos
                 .iter()
                 .filter(|v| {
@@ -374,7 +363,7 @@ impl App {
                 })
                 .cloned()
                 .collect();
-            match app.playlist_sort {
+            match app.list.sort {
                 1 => shown.reverse(),
                 2 => shown.sort_by_key(|v| std::cmp::Reverse(v.length)),
                 3 => shown.sort_by_key(|v| std::cmp::Reverse(v.published)),
@@ -382,19 +371,16 @@ impl App {
                 _ => {}
             }
             let can_reorder = mine.is_some_and(|m| m != "later" && m != "liked")
-                && app.playlist_sort == 0
+                && app.list.sort == 0
                 && q.is_empty();
             if let Some(lid) = mine {
-                if !can_reorder && app.playlist_drag.as_ref().is_some_and(|(d, _)| d == lid) {
-                    app.playlist_drag = None;
+                if !can_reorder && app.list.drag.as_ref().is_some_and(|(d, _)| d == lid) {
+                    app.list.drag = None;
                 }
             }
             let dragging_here = can_reorder
-                && mine.is_some_and(|lid| {
-                    app.playlist_drag
-                        .as_ref()
-                        .is_some_and(|(dlid, _)| dlid == lid)
-                });
+                && mine
+                    .is_some_and(|lid| app.list.drag.as_ref().is_some_and(|(dlid, _)| dlid == lid));
             let mut row_rects: Vec<(usize, Rect)> = Vec::new();
             let mut list_rect: Option<Rect> = None;
             for (i, v) in shown.iter().enumerate() {
@@ -441,11 +427,8 @@ impl App {
                     continue;
                 }
                 let back = ui.interact(r, ui.scope_id().with(("li", i)), Sense::hover());
-                let is_dragged_row = dragging_here
-                    && app
-                        .playlist_drag
-                        .as_ref()
-                        .is_some_and(|(_, from)| *from == i);
+                let is_dragged_row =
+                    dragging_here && app.list.drag.as_ref().is_some_and(|(_, from)| *from == i);
                 if is_dragged_row || (!dragging_here && back.contains_pointer()) {
                     ui.painter().rect_filled(r, round(12.0), pal.fill);
                 }
@@ -463,7 +446,7 @@ impl App {
                         egui::CursorIcon::Grab
                     });
                     if handle.drag_started() {
-                        app.playlist_drag = Some((lid.to_string(), i));
+                        app.list.drag = Some((lid.to_string(), i));
                     }
                     let ic_color = if active || handle.hovered() {
                         pal.text
@@ -540,11 +523,11 @@ impl App {
                     });
                 }
             }
-            if app.playlist_drag.is_some() {
-                app.no_swipe_rects.push(view);
+            if app.list.drag.is_some() {
+                app.moves.no_swipe_rects.push(view);
             }
             if let (true, Some(lid)) = (can_reorder, mine) {
-                let release = if let Some((ref dlid, from)) = app.playlist_drag {
+                let release = if let Some((ref dlid, from)) = app.list.drag {
                     if dlid == lid {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         let drop_slot = ui
@@ -600,7 +583,7 @@ impl App {
                     false
                 };
                 if release {
-                    app.playlist_drag = None;
+                    app.list.drag = None;
                 }
             }
         });

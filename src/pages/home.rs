@@ -56,7 +56,7 @@ impl App {
                         x += chip_width(ui, l) + 12.0;
                     }
                 });
-            self.no_swipe_rects.push(out.inner_rect);
+            self.moves.no_swipe_rects.push(out.inner_rect);
         }
         let mut c = ui.new_child(UiBuilder::new().max_rect(body).id_salt("home-body"));
         c.set_clip_rect(body);
@@ -67,7 +67,7 @@ impl App {
                 .as_ref()
                 .is_none_or(|f| f.items.is_empty() && !f.loading());
             if empty_and_idle {
-                match &app.conn {
+                match &app.server.conn {
                     Conn::Checking => {
                         grid(ui, &mut cx!(app), &[], 12, true);
                         app.entry_mut().feed = feed;

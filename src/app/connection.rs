@@ -11,21 +11,21 @@ use std::time::{Duration, Instant};
 impl App {
     /// Starts the person's own server, and follows it if that moved it to the newer port.
     pub fn start_server(&mut self, ctx: &egui::Context) {
-        self.helper.start(ctx);
+        self.server.helper.start(ctx);
         self.follow_server();
     }
 
     pub(super) fn follow_server(&mut self) {
-        if self.store.data.settings.server != OLD_SERVER || !self.helper.on_new_port() {
+        if self.store.data.settings.server != OLD_SERVER || !self.server.helper.on_new_port() {
             return;
         }
         self.store.data.settings.server = DEFAULT_SERVER.into();
         self.store.touch();
         if self.opts.server.is_none() {
             self.api.set_servers(self.store.data.settings.all_servers());
-            self.address = self.api.base();
-            self.checking = None;
-            self.checked_at = -100.0;
+            self.server.address = self.api.base();
+            self.server.checking = None;
+            self.server.checked_at = -100.0;
         }
     }
 
@@ -33,13 +33,13 @@ impl App {
         self.store.data.settings.server = clean_address(address);
         self.store.touch();
         self.api.set_servers(self.store.data.settings.all_servers());
-        self.address = self.api.base();
+        self.server.address = self.api.base();
         // The page stays as it is while we ask; only the line under the address changes.
-        self.conn = Conn::Down(String::new());
-        self.misses = 0;
-        self.checked_at = -100.0;
-        self.checking = None;
-        self.tried = Some(Tried {
+        self.server.conn = Conn::Down(String::new());
+        self.server.misses = 0;
+        self.server.checked_at = -100.0;
+        self.server.checking = None;
+        self.server.tried = Some(Tried {
             address: self.api.base(),
             since: Instant::now(),
             result: None,
@@ -47,24 +47,24 @@ impl App {
     }
 
     pub fn check_now(&mut self) {
-        self.checked_at = -100.0;
+        self.server.checked_at = -100.0;
     }
 
     pub(super) fn watch_server(&mut self, ctx: &egui::Context) {
         let now = self.clock();
-        let job = self.helper.progress();
+        let job = self.server.helper.progress();
         if job.finished && job.job == Job::Stop {
-            self.helper.settle();
-            self.conn = Conn::Down(String::new());
-            self.misses = 0;
-            self.tried = None;
+            self.server.helper.settle();
+            self.server.conn = Conn::Down(String::new());
+            self.server.misses = 0;
+            self.server.tried = None;
             self.toast("The server is stopped");
         }
-        if let Some(r) = self.checking.as_ref().and_then(|c| c.take()) {
-            self.checking = None;
-            self.checked_at = now;
-            let was_up = matches!(self.conn, Conn::Up(_));
-            if let Some(t) = &mut self.tried {
+        if let Some(r) = self.server.checking.as_ref().and_then(|c| c.take()) {
+            self.server.checking = None;
+            self.server.checked_at = now;
+            let was_up = matches!(self.server.conn, Conn::Up(_));
+            if let Some(t) = &mut self.server.tried {
                 if t.result.is_none() || r.is_ok() {
                     t.result = Some((Instant::now(), r.clone()));
                     ctx.request_repaint_after(SEEN);
@@ -72,43 +72,48 @@ impl App {
             }
             match r {
                 Ok(v) => {
-                    self.misses = 0;
-                    if matches!(self.conn, Conn::Down(_)) {
+                    self.server.misses = 0;
+                    if matches!(self.server.conn, Conn::Down(_)) {
                         self.toast("Your video server is connected");
                     }
-                    self.conn = Conn::Up(v);
+                    self.server.conn = Conn::Up(v);
                     if !was_up {
                         if job.job == Job::Start {
-                            self.helper.settle();
+                            self.server.helper.settle();
                         }
                         self.img.forget_failures();
-                        if self.now.feed.as_ref().is_some_and(|f| f.items.is_empty())
-                            || matches!(self.now.channel, Load::Failed(_))
-                            || matches!(self.now.playlist, Load::Failed(_))
+                        if self
+                            .tabs
+                            .now
+                            .feed
+                            .as_ref()
+                            .is_some_and(|f| f.items.is_empty())
+                            || matches!(self.tabs.now.channel, Load::Failed(_))
+                            || matches!(self.tabs.now.playlist, Load::Failed(_))
                         {
                             self.acts.push(Act::Reload);
                         }
-                        if matches!(self.sub_feed, Load::Failed(_)) {
-                            self.sub_feed = Load::Idle;
+                        if matches!(self.feed.videos, Load::Failed(_)) {
+                            self.feed.videos = Load::Idle;
                         }
                     }
                 }
                 // One missed answer from a busy server is no reason to change the page.
-                Err(_) if was_up && self.misses < 2 => self.misses += 1,
-                Err(e) => self.conn = Conn::Down(e),
+                Err(_) if was_up && self.server.misses < 2 => self.server.misses += 1,
+                Err(e) => self.server.conn = Conn::Down(e),
             }
         }
-        let every = match &self.conn {
-            Conn::Up(_) if self.misses == 0 => 60.0,
+        let every = match &self.server.conn {
+            Conn::Up(_) if self.server.misses == 0 => 60.0,
             Conn::Up(_) => 2.0,
             _ if job.finished => 1.0,
             _ => 3.0,
         };
-        if self.checking.is_none() {
-            let left = self.checked_at + every - now;
+        if self.server.checking.is_none() {
+            let left = self.server.checked_at + every - now;
             if left <= 0.0 {
                 let api = self.api.clone();
-                self.checking = Some(Fetch::run(ctx, move || api.check()));
+                self.server.checking = Some(Fetch::run(ctx, move || api.check()));
             } else {
                 ctx.request_repaint_after(Duration::from_secs_f64(left));
             }
@@ -116,7 +121,7 @@ impl App {
     }
 
     pub fn up(&self) -> bool {
-        matches!(self.conn, Conn::Up(_))
+        matches!(self.server.conn, Conn::Up(_))
     }
 
     /// A newer HomeTube, and new uploads from subscriptions.
