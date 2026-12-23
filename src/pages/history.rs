@@ -2,6 +2,7 @@
 
 use super::{field_in, holds};
 use crate::app::{cx, App, Dialog};
+use crate::store::Seen;
 use crate::theme::*;
 use crate::util::*;
 use crate::widgets::*;
@@ -15,6 +16,47 @@ fn day_name(at: i64, now: i64) -> String {
         1 => "Yesterday".into(),
         _ => date(at),
     }
+}
+
+/// What stands below each other in the history.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    /// A new day begins, with a video from this time.
+    Day(i64),
+    /// The one at this place in the history.
+    Video(usize),
+}
+
+impl Line {
+    fn height(self) -> f32 {
+        match self {
+            Self::Day(_) => 56.0,
+            Self::Video(_) => row_height(PICTURE),
+        }
+    }
+}
+
+/// How wide the pictures are.
+const PICTURE: f32 = 246.0;
+
+/// The videos with `find` in them, each day under its own heading. `local` gives the person's own
+/// time.
+fn lines(history: &[Seen], find: &str, local: impl Fn(i64) -> i64) -> Vec<Line> {
+    let mut out = Vec::with_capacity(history.len() + 64);
+    let mut day = None;
+    for (i, h) in history.iter().enumerate() {
+        if !holds(&h.video, find) {
+            continue;
+        }
+        let at = local(h.at);
+        let this = at.div_euclid(86_400);
+        if day != Some(this) {
+            out.push(Line::Day(at));
+            day = Some(this);
+        }
+        out.push(Line::Video(i));
+    }
+    out
 }
 
 impl App {
@@ -62,14 +104,7 @@ impl App {
                 app.store.touch();
             }
             let find = app.entry_mut().text.to_lowercase();
-            let list: Vec<_> = app
-                .store
-                .data
-                .history
-                .iter()
-                .filter(|h| holds(&h.video, &find))
-                .cloned()
-                .collect();
+            let list = lines(&app.store.data.history, &find, local);
             if list.is_empty() {
                 notice(
                     ui,
@@ -85,26 +120,31 @@ impl App {
                 );
             }
             let today = local(now());
-            let mut day = String::new();
-            for h in &list {
-                let name = day_name(local(h.at), today);
-                if name != day {
-                    let (r, _) = ui.allocate_exact_size(vec2(width, 56.0), Sense::hover());
+            let heights: Vec<f32> = list.iter().map(|l| l.height()).collect();
+            long_list(ui, &heights, |ui, n| match list[n] {
+                Line::Day(at) => {
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(width, list[n].height()), Sense::hover());
                     text(
                         ui.painter(),
                         r.min + vec2(0.0, 14.0),
-                        &name,
+                        &day_name(at, today),
                         spec(bold(20.0), pal.text, 400.0, 1, 28.0),
                     );
-                    day = name;
+                    None
                 }
-                ui.scope(|ui| {
-                    ui.set_max_width(width);
-                    let cx = &mut cx!(app);
-                    let r = video_row(ui, cx, &h.video, 246.0, Some("history"), true);
-                    link(&r, &pal, cx.acts, &h.video.title, || play(&h.video));
-                });
-            }
+                Line::Video(i) => {
+                    let v = app.store.data.history.get(i)?.video.clone();
+                    let shown = ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        let cx = &mut cx!(app);
+                        let r = video_row(ui, cx, &v, PICTURE, Some("history"), true);
+                        link(&r, &pal, cx.acts, &v.title, || play(&v));
+                        r
+                    });
+                    Some(shown.inner)
+                }
+            });
         });
     }
 }
@@ -112,6 +152,50 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_day_has_its_heading_also_while_searching() {
+        const DAY: i64 = 86_400;
+        let seen = |title: &str, at| Seen {
+            video: crate::api::Video {
+                title: title.into(),
+                ..Default::default()
+            },
+            at,
+            ..Default::default()
+        };
+        let all = [
+            seen("Tides", 9 * DAY + 5),
+            seen("Bread", 9 * DAY),
+            seen("Bread again", 9 * DAY - 1),
+            seen("Tides too", 7 * DAY),
+        ];
+        use Line::{Day, Video};
+        let utc = |t| t;
+        assert_eq!(
+            lines(&all, "", utc),
+            [
+                Day(9 * DAY + 5),
+                Video(0),
+                Video(1),
+                Day(9 * DAY - 1),
+                Video(2),
+                Day(7 * DAY),
+                Video(3)
+            ]
+        );
+        assert_eq!(
+            lines(&all, "tides", utc),
+            [Day(9 * DAY + 5), Video(0), Day(7 * DAY), Video(3)]
+        );
+        // Days begin at the person's own midnight.
+        let west = |t| t - 10;
+        assert_eq!(
+            lines(&all[1..3], "", west),
+            [Day(9 * DAY - 10), Video(0), Video(1)]
+        );
+        assert!(lines(&all, "nothing", utc).is_empty());
+    }
 
     #[test]
     fn days_are_counted_from_midnight() {

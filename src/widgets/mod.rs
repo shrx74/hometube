@@ -2,6 +2,7 @@
 
 mod buttons;
 mod cards;
+mod long_list;
 mod menus;
 mod pictures;
 mod rich;
@@ -21,6 +22,7 @@ use eframe::egui::{
 };
 use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
+pub use long_list::long_list;
 pub use menus::*;
 pub use pictures::*;
 pub use rich::*;

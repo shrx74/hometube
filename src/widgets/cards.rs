@@ -387,6 +387,11 @@ fn description_lines(y: f32, bottom: f32) -> usize {
     (((bottom - y) / 18.0) as usize).min(2)
 }
 
+/// How tall a `video_row` with a picture of this width is.
+pub fn row_height(pic_w: f32) -> f32 {
+    screen_at(Pos2::ZERO, pic_w).height() + 16.0
+}
+
 /// A wide row: the picture on the left, everything about the video on the right.
 pub fn video_row(
     ui: &mut Ui,
@@ -397,8 +402,7 @@ pub fn video_row(
     big: bool,
 ) -> Response {
     let width = ui.available_width();
-    let pic = screen_at(Pos2::ZERO, pic_w);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, pic.height() + 16.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, row_height(pic_w)), Sense::hover());
     let r = hit_one_of(ui, rect, ("row", &v.id));
     if !ui.is_rect_visible(rect) {
         return r;
