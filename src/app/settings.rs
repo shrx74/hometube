@@ -1,6 +1,6 @@
 //! What changes at once when a setting or the profile does.
 
-use super::App;
+use super::{App, Entry};
 use crate::api::*;
 use crate::motion;
 use crate::net::Rule;
@@ -90,14 +90,8 @@ impl App {
             self.feed.videos = Load::Idle;
         }
         self.change_pages(|app, e| {
-            if now.no_shorts && e.route == Some(Route::Shorts) {
+            if now.no_shorts && !without_shorts(e) {
                 return false;
-            }
-            if now.no_shorts
-                && matches!(e.route, Some(Route::Channel(_)))
-                && e.tab == crate::pages::SHORTS_TAB
-            {
-                e.tab = 0;
             }
             if e.feed.is_some() {
                 app.fill(e);
@@ -272,16 +266,69 @@ fn profile_face(
         return;
     }
     ui.painter().circle_filled(at, size / 2.0, tint_color(tint));
-    match name.trim().chars().next() {
+    match initial(name) {
         Some(l) => {
             ui.painter().text(
                 at,
                 Align2::CENTER_CENTER,
-                l.to_uppercase(),
+                l,
                 medium(size * 0.5),
                 Color32::WHITE,
             );
         }
         None => icon(ui.painter(), at, ICON_PERSON, size * 0.62, Color32::WHITE),
+    }
+}
+
+/// The letter that stands for a profile without a picture.
+fn initial(name: &str) -> Option<String> {
+    let first = name.trim().chars().next()?;
+    Some(first.to_uppercase().to_string())
+}
+
+/// Leaves a channel's Shorts for its first tab. False for a page that has nothing else.
+fn without_shorts(e: &mut Entry) -> bool {
+    if matches!(e.route, Some(Route::Channel(_))) && e.tab == crate::pages::SHORTS_TAB {
+        e.tab = 0;
+    }
+    e.route != Some(Route::Shorts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_shows_its_first_letter() {
+        assert_eq!(initial("  music").as_deref(), Some("M"));
+        assert_eq!(initial("élan").as_deref(), Some("É"));
+        // One letter can become two.
+        assert_eq!(initial("ßa").as_deref(), Some("SS"));
+        assert_eq!(initial("  "), None);
+    }
+
+    #[test]
+    fn any_number_in_the_library_is_a_colour() {
+        let n = crate::profile::TINTS.len();
+        assert_eq!(tint_color(n), tint_color(0));
+        tint_color(usize::MAX);
+    }
+
+    #[test]
+    fn blocking_shorts_leaves_no_page_that_shows_them() {
+        let page = |route, tab| Entry {
+            route: Some(route),
+            tab,
+            ..Default::default()
+        };
+        let shorts = crate::pages::SHORTS_TAB;
+        assert!(!without_shorts(&mut page(Route::Shorts, 0)));
+        let mut channel = page(Route::Channel("UCx".into()), shorts);
+        assert!(without_shorts(&mut channel));
+        assert_eq!(channel.tab, 0);
+        // The same number means something else on other pages.
+        let mut other = page(Route::History, shorts);
+        assert!(without_shorts(&mut other));
+        assert_eq!(other.tab, shorts);
     }
 }

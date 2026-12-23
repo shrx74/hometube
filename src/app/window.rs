@@ -1,7 +1,9 @@
 //! The window itself: full screen, the small player, media keys, and closing.
 
 use super::App;
+use crate::media::Cmd;
 use crate::util::MayFail;
+use crate::window::Geometry;
 use eframe::egui::{self, vec2};
 
 impl App {
@@ -94,16 +96,13 @@ impl App {
 
     /// Carries out media-key presses and tells the desktop what is playing.
     pub(super) fn media_keys(&mut self, ctx: &egui::Context) {
-        use crate::media::Cmd;
         for cmd in self.media.commands() {
             if self.playing.watch.is_none() {
                 continue;
             }
             let s = self.status();
             match cmd {
-                Cmd::Toggle => self.toggle_pause(),
-                Cmd::Play if s.paused || s.ended => self.toggle_pause(),
-                Cmd::Pause | Cmd::Stop if !s.paused && !s.ended => self.toggle_pause(),
+                _ if turns(&cmd, !s.paused && !s.ended) => self.toggle_pause(),
                 Cmd::Next => self.play_next(),
                 Cmd::Previous => self.play_previous(),
                 Cmd::SeekBy(by) => self.seek_by(by),
@@ -154,17 +153,7 @@ impl App {
             return;
         };
         let size = r.size() * ctx.zoom_factor();
-        match &mut self.geometry {
-            // A maximized window keeps the size it had before, to come back to.
-            Some(g) if maxed => g.maximized = true,
-            _ => {
-                self.geometry = Some(crate::window::Geometry {
-                    w: size.x,
-                    h: size.y,
-                    maximized: maxed,
-                })
-            }
-        }
+        self.geometry = Some(noted(self.geometry, size, maxed));
     }
 
     pub(super) fn smooth(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -198,5 +187,57 @@ impl App {
         }
         self.moves.scroller.pace = self.store.data.settings.scroll_pace();
         self.moves.scroller.frame(now, &mut raw.events);
+    }
+}
+
+/// Whether a media key starts or stops the video, which is `going` or not.
+fn turns(key: &Cmd, going: bool) -> bool {
+    match key {
+        Cmd::Toggle => true,
+        Cmd::Play => !going,
+        Cmd::Pause | Cmd::Stop => going,
+        _ => false,
+    }
+}
+
+/// The size to open with next time. A maximized window keeps the one it had before, to come
+/// back to.
+fn noted(before: Option<Geometry>, size: egui::Vec2, maximized: bool) -> Geometry {
+    match before {
+        Some(g) if maximized => Geometry {
+            maximized: true,
+            ..g
+        },
+        _ => Geometry {
+            w: size.x,
+            h: size.y,
+            maximized,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_media_key_never_does_the_opposite() {
+        // Headphones send "pause" when they are taken off, also when nothing plays.
+        assert!(!turns(&Cmd::Pause, false) && !turns(&Cmd::Stop, false));
+        assert!(!turns(&Cmd::Play, true));
+        assert!(turns(&Cmd::Pause, true) && turns(&Cmd::Play, false));
+        assert!(turns(&Cmd::Toggle, true) && turns(&Cmd::Toggle, false));
+        assert!(!turns(&Cmd::Next, true));
+    }
+
+    #[test]
+    fn a_maximized_window_remembers_the_size_from_before() {
+        let small = noted(None, vec2(900.0, 600.0), false);
+        let big = noted(Some(small), vec2(2560.0, 1440.0), true);
+        assert_eq!((big.w, big.h, big.maximized), (900.0, 600.0, true));
+        let back = noted(Some(big), vec2(900.0, 600.0), false);
+        assert_eq!(back, small);
+        // Maximized from the start, there is no other size to keep.
+        assert_eq!(noted(None, vec2(2560.0, 1440.0), true).w, 2560.0);
     }
 }
