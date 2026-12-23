@@ -102,6 +102,13 @@ pub struct Batch {
     pub skipped: usize,
 }
 
+impl Batch {
+    /// How many of its videos are here, new ones and those from before.
+    pub fn here(&self) -> usize {
+        self.done.saturating_add(self.skipped)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BatchSummary {
     pub queued: usize,

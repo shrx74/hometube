@@ -11,7 +11,7 @@ fn facts(items: &[downloads::Item], root: &std::path::Path) -> String {
     if items.is_empty() {
         return place;
     }
-    let size: u64 = items.iter().map(|i| i.size).sum();
+    let size = items.iter().fold(0u64, |all, i| all.saturating_add(i.size));
     let files = count(items.len(), "file");
     join_dots(&[files, bytes_text(size), place])
 }
@@ -331,5 +331,8 @@ mod tests {
         assert_eq!(facts(&[], root), "/somewhere/videos");
         let one = file("a", "b", false, 2_000_000, 1);
         assert_eq!(facts(&[one], root), "1 file • 2.0 MB • /somewhere/videos");
+        // Files with holes in them can claim any size.
+        let huge = file("a", "b", false, u64::MAX, 1);
+        assert!(facts(&[huge.clone(), huge], root).starts_with("2 files • "));
     }
 }

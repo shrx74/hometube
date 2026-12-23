@@ -58,12 +58,12 @@ impl Press {
 fn list_part(b: &Batch, jobs: &[&Job]) -> f32 {
     let running = jobs.iter().filter(|j| j.state == State::Running);
     let begun: f32 = running.filter_map(|j| j.part()).sum();
-    (((b.skipped + b.done) as f32 + begun) / b.total.max(1) as f32).clamp(0.0, 1.0)
+    ((b.here() as f32 + begun) / b.total.max(1) as f32).clamp(0.0, 1.0)
 }
 
 /// The line below a playlist's name.
 fn list_words(b: &Batch, jobs: &[&Job]) -> String {
-    let mut words = vec![format!("{} of {} videos", b.done + b.skipped, b.total)];
+    let mut words = vec![format!("{} of {} videos", b.here(), b.total)];
     if b.skipped > 0 {
         words.push(format!("{} skipped", b.skipped));
     }
@@ -383,6 +383,16 @@ mod tests {
         // Numbers from a damaged list.
         assert_eq!(part(list(0, 0, 0), &[]), 0.0);
         assert_eq!(part(list(1, 5, 5), &[&half]), 1.0);
+    }
+
+    #[test]
+    fn numbers_from_a_damaged_list_can_be_shown() {
+        let mut j = at(State::Running, 1);
+        (j.got, j.total, j.speed, j.eta) = (u64::MAX, u64::MAX, f64::MAX, i64::MAX);
+        assert!(!job_words(&j).is_empty());
+        let b = list(usize::MAX, usize::MAX, usize::MAX);
+        assert!(!list_words(&b, &[&j]).is_empty());
+        assert_eq!(list_part(&b, &[&j]), 1.0);
     }
 
     #[test]
