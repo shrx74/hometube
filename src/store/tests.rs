@@ -77,9 +77,11 @@ fn playlist_reordering_and_watch_state_persist() {
     assert!(!s.is_watched("v1"));
     s.set_watched(&v1, true);
     assert!(s.is_watched("v1"));
+    assert_eq!(s.watched(), std::collections::HashSet::from(["v1"]));
     assert_eq!(s.progress(&v1), Some(1.0));
     s.set_watched(&v1, false);
     assert!(!s.is_watched("v1"));
+    assert!(s.watched().is_empty(), "though it is still in the history");
     s.set_watched(&v2, true);
     s.save_if_needed(true);
     drop(s);
@@ -120,9 +122,19 @@ fn blocking_keywords_channels_and_profiles_work() {
         author_id: "UCok".into(),
         ..Default::default()
     };
-    assert!(s.is_blocked_video(&bad_ch));
-    assert!(s.is_blocked_video(&bad_kw));
-    assert!(!s.is_blocked_video(&good));
+    assert!(s.blocked().has(&bad_ch));
+    assert!(s.blocked().has(&bad_kw));
+    assert!(!s.blocked().has(&good));
+    // Neither an empty word nor a video without a channel blocks anything.
+    s.data.blocked_keywords.push(String::new());
+    s.data.blocked_channels.push(BlockedChannel::default());
+    let nobody = Video {
+        title: "No channel given".into(),
+        ..Default::default()
+    };
+    assert!(!s.blocked().has(&good) && !s.blocked().has(&nobody));
+    s.data.blocked_keywords.pop();
+    s.data.blocked_channels.pop();
 
     s.toggle_sub(Sub {
         id: "UCa".into(),
@@ -146,7 +158,7 @@ fn blocking_keywords_channels_and_profiles_work() {
     let again = Store::open(&dir, false, None);
     assert_eq!(again.data.profiles.len(), 1);
     assert_eq!(again.active_subs().len(), 1);
-    assert!(again.is_blocked_video(&bad_kw));
+    assert!(again.blocked().has(&bad_kw));
     drop(again);
     let _ = std::fs::remove_dir_all(&dir);
 }

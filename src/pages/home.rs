@@ -3,7 +3,7 @@
 use super::{give_face, unless_empty, Job};
 use crate::api::*;
 use crate::app::{cx, App, Conn};
-use crate::store::Data;
+use crate::store::{Blocked, Data};
 use crate::util::*;
 use crate::widgets::*;
 use eframe::egui::{self, pos2, vec2, Rect, Sense, Ui, UiBuilder};
@@ -250,26 +250,19 @@ fn topics_for(hour: usize, page: usize) -> [(&'static str, &'static str, u32); 5
 /// What doesn't belong on Home: videos seen before, and what the person blocked.
 struct Unwanted<'a> {
     seen: &'a HashSet<String>,
-    channels: HashSet<&'a str>,
-    /// In small letters.
-    words: Vec<String>,
+    blocked: Blocked<'a>,
 }
 
 impl<'a> Unwanted<'a> {
     fn of(data: &'a Data, seen: &'a HashSet<String>) -> Self {
-        let words = data.blocked_keywords.iter().map(|k| k.to_lowercase());
         Self {
             seen,
-            channels: data.blocked_channels.iter().map(|c| &*c.id).collect(),
-            words: words.filter(|k| !k.is_empty()).collect(),
+            blocked: Blocked::of(data),
         }
     }
 
     fn has(&self, v: &Video) -> bool {
-        let title = || v.title.to_lowercase();
-        self.seen.contains(&v.id)
-            || self.channels.contains(&*v.author_id)
-            || self.words.iter().any(|k| title().contains(k))
+        self.seen.contains(&v.id) || self.blocked.has(v)
     }
 }
 

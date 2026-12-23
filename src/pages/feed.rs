@@ -9,6 +9,10 @@ use crate::theme::*;
 use crate::widgets::*;
 use eframe::egui::{self, pos2, vec2, Rect, Sense, Ui, Vec2};
 use egui_material_icons::icons::*;
+use std::collections::HashSet;
+
+/// How far beyond the edge of the row the channels' pictures are fetched already.
+const FACES_AHEAD: f32 = 900.0;
 
 /// Which of the new videos are left out.
 struct Narrow {
@@ -222,6 +226,15 @@ impl App {
                 ui.horizontal(|ui| {
                     for s in subs {
                         let (r, resp) = ui.allocate_exact_size(vec2(88.0, 92.0), Sense::click());
+                        // Those next in line are drawn as well, so that their pictures are there
+                        // when they come.
+                        if !ui.clip_rect().expand(FACES_AHEAD).intersects(r) {
+                            // Tab still finds it, and Enter opens it.
+                            link(&resp, &pal, &mut self.acts, &s.name, || {
+                                Act::Go(Route::Channel(s.id.clone()))
+                            });
+                            continue;
+                        }
                         let f = Rect::from_min_size(
                             pos2(r.center().x - 28.0, r.top()),
                             Vec2::splat(56.0),
@@ -308,15 +321,19 @@ impl App {
                     live: self.feed.hide_live,
                 };
                 let store = &self.store;
-                let blocked = |v: &Video| store.is_blocked_video(v);
-                let watched = |v: &Video| store.is_watched(&v.id);
-                let items: Vec<Item> = list
+                let block = store.blocked();
+                let blocked = |v: &Video| block.has(v);
+                let seen = if narrow.watched {
+                    store.watched()
+                } else {
+                    HashSet::new()
+                };
+                let watched = |v: &Video| seen.contains(&*v.id);
+                let videos: Vec<&Video> = list
                     .iter()
                     .filter(|v| narrow.keeps(v, blocked, watched))
-                    .cloned()
-                    .map(Item::Video)
                     .collect();
-                if items.is_empty() {
+                if videos.is_empty() {
                     notice(
                         ui,
                         &cx!(self),
@@ -326,7 +343,7 @@ impl App {
                         None,
                     );
                 } else {
-                    grid(ui, &mut cx!(self), &items, 0, true);
+                    video_grid(ui, &mut cx!(self), &videos);
                 }
             }
             Load::Failed(e) => {

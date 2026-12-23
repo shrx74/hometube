@@ -1,6 +1,12 @@
 //! What was watched and searched for, how far, and the numbers for the Stats page.
 
 use super::*;
+use std::collections::HashSet;
+
+/// Whether it was seen to its end, or nearly.
+fn was_watched(h: &Seen) -> bool {
+    h.watched || (h.video.length > 0 && h.pos >= h.video.length as f64 * 0.9)
+}
 
 impl Store {
     pub fn count(&mut self, rows: Vec<crate::stats::Row>) {
@@ -59,10 +65,16 @@ impl Store {
     }
 
     pub fn is_watched(&self, id: &str) -> bool {
-        self.data.history.iter().any(|h| {
-            h.video.id == id
-                && (h.watched || (h.video.length > 0 && h.pos >= h.video.length as f64 * 0.9))
-        })
+        self.data
+            .history
+            .iter()
+            .any(|h| h.video.id == id && was_watched(h))
+    }
+
+    /// The ids of everything that was watched, for asking about many videos in one go.
+    pub fn watched(&self) -> HashSet<&str> {
+        let all = self.data.history.iter().filter(|h| was_watched(h));
+        all.map(|h| &*h.video.id).collect()
     }
 
     pub fn set_watched(&mut self, video: &Video, watched: bool) {

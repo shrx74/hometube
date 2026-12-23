@@ -110,11 +110,8 @@ impl App {
             }
             return;
         };
-        let related: Vec<&Video> = d
-            .related
-            .iter()
-            .filter(|v| !cx.store.is_blocked_video(v))
-            .collect();
+        let blocked = cx.store.blocked();
+        let related: Vec<&Video> = d.related.iter().filter(|v| !blocked.has(v)).collect();
         if related.is_empty() {
             return;
         }

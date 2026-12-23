@@ -3,6 +3,35 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+/// The channels and words that are blocked, made ready for comparing.
+pub struct Blocked<'a> {
+    channels: HashSet<&'a str>,
+    /// In small letters.
+    words: Vec<String>,
+}
+
+impl<'a> Blocked<'a> {
+    pub fn of(data: &'a Data) -> Self {
+        let words = data.blocked_keywords.iter().map(|k| k.to_lowercase());
+        let channels = data.blocked_channels.iter().map(|c| &*c.id);
+        Self {
+            channels: channels.filter(|id| !id.is_empty()).collect(),
+            words: words.filter(|k| !k.is_empty()).collect(),
+        }
+    }
+
+    pub fn has(&self, v: &Video) -> bool {
+        if self.channels.contains(&*v.author_id) {
+            return true;
+        }
+        if self.words.is_empty() {
+            return false;
+        }
+        let title = v.title.to_lowercase();
+        self.words.iter().any(|k| title.contains(k))
+    }
+}
+
 impl Store {
     pub fn is_sub(&self, id: &str) -> bool {
         self.data.subs.iter().any(|s| s.id == id)
@@ -180,18 +209,9 @@ impl Store {
                 .any(|c| c.id == channel_id)
     }
 
-    pub fn is_blocked_video(&self, v: &Video) -> bool {
-        if self.is_blocked_channel(&v.author_id) {
-            return true;
-        }
-        if self.data.blocked_keywords.is_empty() {
-            return false;
-        }
-        let lower = v.title.to_lowercase();
-        self.data
-            .blocked_keywords
-            .iter()
-            .any(|kw| !kw.is_empty() && lower.contains(&kw.to_lowercase()))
+    /// Everything that is blocked, for looking at many videos in one go.
+    pub fn blocked(&self) -> Blocked<'_> {
+        Blocked::of(&self.data)
     }
 
     pub fn block_channel(&mut self, id: &str, name: &str) {

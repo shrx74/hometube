@@ -224,12 +224,13 @@ impl App {
         if mark == self.bell.mark && others.is_empty() {
             return;
         }
+        let blocked = self.store.blocked();
         let checked: Vec<(&Video, bool)> = feed
             .iter()
             .chain(&others)
             .map(|v| {
                 let short = no_shorts && crate::api::is_short(v);
-                (v, !short && !self.store.is_blocked_video(v))
+                (v, !short && !blocked.has(v))
             })
             .collect();
         let Data { alerts, subs, .. } = &mut self.store.data;

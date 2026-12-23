@@ -141,20 +141,23 @@ impl App {
                 let mut feed = app.entry_mut().feed.take();
                 if let Some(f) = &mut feed {
                     let items = std::mem::take(&mut f.items);
-                    for item in &items {
+                    let blocked = app.store.blocked();
+                    let shown: Vec<&Item> = items
+                        .iter()
+                        .filter(|i| match i {
+                            Item::Video(v) => !blocked.has(v),
+                            Item::Channel(ch) => !app.store.is_blocked_channel(&ch.id),
+                            Item::Playlist(_) => true,
+                        })
+                        .collect();
+                    for item in shown {
                         let cx = &mut cx!(app);
                         match item {
                             Item::Video(v) => {
-                                if !cx.store.is_blocked_video(v) {
-                                    let r = video_row(ui, cx, v, pic_w, None, true);
-                                    link(&r, &pal, cx.acts, &v.title, || play(v));
-                                }
+                                let r = video_row(ui, cx, v, pic_w, None, true);
+                                link(&r, &pal, cx.acts, &v.title, || play(v));
                             }
-                            Item::Channel(ch) => {
-                                if !cx.store.is_blocked_channel(&ch.id) {
-                                    channel_row(ui, cx, ch, pic_w);
-                                }
-                            }
+                            Item::Channel(ch) => channel_row(ui, cx, ch, pic_w),
                             Item::Playlist(p) => playlist_row(ui, cx, p, pic_w),
                         }
                     }

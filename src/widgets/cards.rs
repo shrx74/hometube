@@ -243,20 +243,42 @@ impl Cells {
 
 /// The grid of cards used by the home page, channels and saved lists.
 pub fn grid(ui: &mut Ui, cx: &mut Cx, items: &[Item], waiting: usize, with_face: bool) {
-    let width = ui.available_width();
-    let cells = Cells::new(width, cx.store.data.settings.grid_density);
-    let total = items.len() + waiting;
-    let (area, _) = ui.allocate_exact_size(vec2(width, cells.height(total)), Sense::hover());
-    for i in 0..total {
-        let rect = cells.at(i).translate(area.min.to_vec2());
-        if !ui.is_rect_visible(rect) {
-            continue;
-        }
-        match items.get(i) {
+    cells(
+        ui,
+        cx,
+        items.len() + waiting,
+        |ui, cx, rect, i| match items.get(i) {
             None => skeleton_card(ui, &cx.pal, rect),
             Some(Item::Video(v)) => video_card(ui, cx, rect, v, with_face),
             Some(Item::Playlist(p)) => playlist_item(ui, cx, rect, p),
             Some(Item::Channel(c)) => channel_tile(ui, cx, rect, c),
+        },
+    );
+}
+
+/// The same for videos that are kept elsewhere, so that they needn't be copied for it.
+pub fn video_grid(ui: &mut Ui, cx: &mut Cx, videos: &[&Video]) {
+    cells(ui, cx, videos.len(), |ui, cx, rect, i| {
+        if let Some(v) = videos.get(i) {
+            video_card(ui, cx, rect, v, true);
+        }
+    });
+}
+
+/// Makes room for `total` cards, and has those drawn that are on screen.
+fn cells(
+    ui: &mut Ui,
+    cx: &mut Cx,
+    total: usize,
+    mut card: impl FnMut(&mut Ui, &mut Cx, Rect, usize),
+) {
+    let width = ui.available_width();
+    let cells = Cells::new(width, cx.store.data.settings.grid_density);
+    let (area, _) = ui.allocate_exact_size(vec2(width, cells.height(total)), Sense::hover());
+    for i in 0..total {
+        let rect = cells.at(i).translate(area.min.to_vec2());
+        if ui.is_rect_visible(rect) {
+            card(ui, cx, rect, i);
         }
     }
 }

@@ -92,7 +92,8 @@ impl Watch {
 impl App {
     pub(super) fn up_next(&self) -> Option<Video> {
         let w = self.playing.watch.as_ref()?;
-        w.following(|v| self.store.is_blocked_video(v)).cloned()
+        let blocked = self.store.blocked();
+        w.following(|v| blocked.has(v)).cloned()
     }
 
     pub fn play_next(&mut self) {
