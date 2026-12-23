@@ -2,8 +2,9 @@
 
 use super::App;
 use super::{Options, LAUNCHED};
+use crate::locks::Mutex;
 use eframe::egui::{self, pos2, vec2, Key};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The picture a check asked for.
@@ -39,10 +40,10 @@ impl Shot {
                 if let Err(e) = &ok {
                     eprintln!("The picture couldn't be saved: {e}");
                 }
-                *done.lock().unwrap() = Some(ok.is_ok());
+                *done.lock() = Some(ok.is_ok());
             });
         }
-        let saved = self.done.lock().unwrap().is_some();
+        let saved = self.done.lock().is_some();
         if saved {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

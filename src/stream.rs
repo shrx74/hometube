@@ -3,12 +3,13 @@
 //! before the engine asks: the picture and the sound then come at the same time, where the
 //! engine by itself would only ask for the sound once it has the picture.
 
+use crate::locks::{Condvar, Mutex};
 use crate::net::{Client, Patience, Rule};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 const PIECE: u64 = 1 << 20;
@@ -88,7 +89,7 @@ impl Order {
     /// that doesn't answer, so that ends here, and what was never opened is let go.
     pub fn give_up(&self) {
         self.0.store(true, Ordering::SeqCst);
-        let all = known().lock().unwrap();
+        let all = known().lock();
         for s in all.iter() {
             if s.order.get().is_some_and(|o| Arc::ptr_eq(&o.0, &self.0))
                 && !s.in_use.load(Ordering::SeqCst)
@@ -101,7 +102,7 @@ impl Order {
     /// The rest of what is playing comes by this rule. What is still on its way by the old one
     /// is dropped and asked for again.
     pub fn follow(&self, rule: &Rule) {
-        for s in known().lock().unwrap().iter() {
+        for s in known().lock().iter() {
             if s.order.get().is_some_and(|o| Arc::ptr_eq(&o.0, &self.0)) {
                 s.follow(rule);
             }
@@ -121,7 +122,7 @@ fn known() -> &'static Mutex<VecDeque<Arc<Source>>> {
 /// The same one for the same rule, so that its connections are used again.
 fn client(rule: &Rule) -> Client {
     static LAST: Mutex<Vec<Client>> = Mutex::new(Vec::new());
-    let mut all = LAST.lock().unwrap();
+    let mut all = LAST.lock();
     if let Some(c) = all.iter().find(|c| c.rule() == rule) {
         return c.clone();
     }
@@ -164,7 +165,7 @@ impl Source {
             in_use: AtomicBool::new(false),
             order: OnceLock::new(),
         });
-        let mut all = known().lock().unwrap();
+        let mut all = known().lock();
         all.push_back(s.clone());
         while all.len() > KEPT {
             if let Some(old) = all.pop_front() {
@@ -176,7 +177,7 @@ impl Source {
         // Opened early, but something else was played.
         let early: Vec<_> = all
             .iter()
-            .filter(|s| !s.taken.load(Ordering::SeqCst) && !s.state.lock().unwrap().closed)
+            .filter(|s| !s.taken.load(Ordering::SeqCst) && !s.state.lock().closed)
             .cloned()
             .collect();
         for old in early.iter().take(early.len().saturating_sub(EARLY)) {
@@ -186,7 +187,7 @@ impl Source {
     }
 
     fn follow(&self, rule: &Rule) {
-        let mut now = self.client.lock().unwrap();
+        let mut now = self.client.lock();
         if now.1.rule() != rule {
             *now = (now.0 + 1, client(rule));
             // A no on the old way says nothing about the new one.
@@ -195,7 +196,7 @@ impl Source {
     }
 
     fn close(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         st.closed = true;
         st.pieces.clear();
         self.news.notify_all();
@@ -249,7 +250,7 @@ impl Source {
                 Err(Trouble::Again) => false,
             };
             // The second one only counts once it was the first to be answered.
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock();
             if second
                 && st
                     .pieces
@@ -264,13 +265,13 @@ impl Source {
                 break;
             }
             turn += 1;
-            let begun = self.state.lock().unwrap().size.is_some();
+            let begun = self.state.lock().size.is_some();
             if !begun && turn >= FIRST_TRIES {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100 << turn.min(5)));
         }
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         if st
             .pieces
             .get(&n)
@@ -289,7 +290,7 @@ impl Source {
     fn fetch_once(&self, n: u64, mark: u64, second: bool) -> Result<(), Trouble> {
         // A second try goes on where the first one broke off.
         let have = {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock();
             match st.pieces.get(&n) {
                 Some(p) if p.mark == mark && p.by.is_none_or(|b| b == second) => {
                     p.from + p.data.len() as u64
@@ -301,8 +302,8 @@ impl Source {
         if from >= end {
             return Ok(());
         }
-        let (turn, client) = self.client.lock().unwrap().clone();
-        let same_rule = || self.client.lock().unwrap().0 == turn;
+        let (turn, client) = self.client.lock().clone();
+        let same_rule = || self.client.lock().0 == turn;
         if client.rule().allows(&self.url).is_err() {
             return Err(Trouble::Refused);
         }
@@ -324,7 +325,7 @@ impl Source {
             _ => return Err(Trouble::Again),
         };
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock();
             if st.size.is_none() {
                 st.size = size;
             }
@@ -362,7 +363,7 @@ impl Source {
                 skip -= got as u64;
                 continue;
             }
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock();
             let size = st.size;
             let Some(p) = st.pieces.get_mut(&n).filter(|p| p.mark == mark) else {
                 return Ok(());
@@ -394,12 +395,11 @@ pub fn early(url: &str, rule: &Rule) {
 fn open(url: &str, rule: &Rule) -> Arc<Source> {
     let found = known()
         .lock()
-        .unwrap()
         .iter()
         .rev()
         .find(|s| s.url == url && !s.taken.load(Ordering::SeqCst))
         .filter(|s| {
-            let st = s.state.lock().unwrap();
+            let st = s.state.lock();
             !st.closed && !st.failed
         })
         .cloned();
@@ -408,19 +408,13 @@ fn open(url: &str, rule: &Rule) -> Arc<Source> {
     }
     found.unwrap_or_else(|| {
         let s = Source::new(url, rule);
-        s.want(&mut s.state.lock().unwrap(), 0, 1);
+        s.want(&mut s.state.lock(), 0, 1);
         s
     })
 }
 
 fn last(url: &str) -> Option<Arc<Source>> {
-    known()
-        .lock()
-        .unwrap()
-        .iter()
-        .rev()
-        .find(|s| s.url == url)
-        .cloned()
+    known().lock().iter().rev().find(|s| s.url == url).cloned()
 }
 
 /// True when the server turned this address away, so only a new one can help.
@@ -459,12 +453,12 @@ fn hand_out(r: Reader) -> *mut c_void {
     // Never the same number twice, and never 0.
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    open_files().lock().unwrap().insert(n, Arc::new(r));
+    open_files().lock().insert(n, Arc::new(r));
     n as *mut c_void
 }
 
 fn opened(n: *mut c_void) -> Option<Arc<Reader>> {
-    open_files().lock().unwrap().get(&(n as usize)).cloned()
+    open_files().lock().get(&(n as usize)).cloned()
 }
 
 struct Reader {
@@ -482,7 +476,7 @@ impl Reader {
         let s = &self.from;
         let pos = self.pos.load(Ordering::SeqCst);
         let (n, off) = (pos / PIECE, (pos % PIECE) as usize);
-        let mut st = s.state.lock().unwrap();
+        let mut st = s.state.lock();
         loop {
             if self.stop.load(Ordering::SeqCst) || st.closed {
                 return None;
@@ -510,7 +504,7 @@ impl Reader {
                     return Some(0);
                 }
             }
-            st = s.news.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
+            st = s.news.wait_timeout(st, Duration::from_secs(1));
         }
     }
 
@@ -518,7 +512,7 @@ impl Reader {
     fn ready(&self) -> bool {
         let s = &self.from;
         let given_up = || s.order.get().is_some_and(Order::given_up);
-        let mut st = s.state.lock().unwrap();
+        let mut st = s.state.lock();
         loop {
             if st.failed || st.closed || given_up() {
                 return false;
@@ -526,7 +520,7 @@ impl Reader {
             if st.size.is_some() || st.pieces.values().any(|p| !p.data.is_empty() || p.done) {
                 return true;
             }
-            st = s.news.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
+            st = s.news.wait_timeout(st, Duration::from_secs(1));
         }
     }
 }
@@ -537,12 +531,7 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
         .ok()
         .and_then(|u| u.rsplit_once('/'))
         .and_then(|(_, n)| n.parse::<u64>().ok());
-    let from = known()
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|s| Some(s.id) == id)
-        .cloned();
+    let from = known().lock().iter().find(|s| Some(s.id) == id).cloned();
     let Some(mut from) = from else {
         return LOADING_FAILED;
     };
@@ -550,13 +539,13 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
     if order.given_up() {
         return LOADING_FAILED;
     }
-    if from.state.lock().unwrap().closed {
+    if from.state.lock().closed {
         // Opened before and let go, as when a video repeats.
-        let rule = from.client.lock().unwrap().1.rule().clone();
+        let rule = from.client.lock().1.rule().clone();
         from = Source::new(&from.url.clone(), &rule);
         let _ = from.order.set(order);
         from.taken.store(true, Ordering::SeqCst);
-        from.want(&mut from.state.lock().unwrap(), 0, 1);
+        from.want(&mut from.state.lock(), 0, 1);
     }
     let r = Reader {
         from,
@@ -597,19 +586,19 @@ unsafe extern "C" fn on_seek(n: *mut c_void, to: i64) -> i64 {
 }
 
 unsafe extern "C" fn on_size(n: *mut c_void) -> i64 {
-    let size = opened(n).and_then(|r| r.from.state.lock().unwrap().size);
+    let size = opened(n).and_then(|r| r.from.state.lock().size);
     size.map_or(-1, |s| s as i64)
 }
 
 unsafe extern "C" fn on_cancel(n: *mut c_void) {
     let Some(r) = opened(n) else { return };
     r.stop.store(true, Ordering::SeqCst);
-    let _st = r.from.state.lock().unwrap();
+    let _st = r.from.state.lock();
     r.from.news.notify_all();
 }
 
 unsafe extern "C" fn on_close(n: *mut c_void) {
-    let r = open_files().lock().unwrap().remove(&(n as usize));
+    let r = open_files().lock().remove(&(n as usize));
     if let Some(r) = r {
         r.from.close();
     }
@@ -848,11 +837,11 @@ mod tests {
         let f = engine_opens(&playing.name(&url("playing"), &anywhere())).unwrap();
         skipped.give_up();
         playing.give_up();
-        assert!(last(&url("skipped")).unwrap().state.lock().unwrap().closed);
+        assert!(last(&url("skipped")).unwrap().state.lock().closed);
         // The engine still has this one, and closes it itself.
-        assert!(!last(&url("playing")).unwrap().state.lock().unwrap().closed);
+        assert!(!last(&url("playing")).unwrap().state.lock().closed);
         unsafe { f.close.unwrap()(f.cookie) };
-        assert!(last(&url("playing")).unwrap().state.lock().unwrap().closed);
+        assert!(last(&url("playing")).unwrap().state.lock().closed);
     }
 
     /// Reads a file while the network is away for a time after its first piece.
@@ -1034,7 +1023,7 @@ mod tests {
                             .collect()
                     };
                     let mut lines = head();
-                    notes.lock().unwrap().push(lines.concat());
+                    notes.lock().push(lines.concat());
                     if lines.first().is_some_and(|l| l.starts_with("CONNECT")) {
                         let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
                         lines = head();
@@ -1098,8 +1087,8 @@ mod tests {
         assert!(out == data);
         // Until the change the first three pieces were asked for, one of them perhaps twice. The
         // other three can only be asked for after it.
-        assert!(before.lock().unwrap().len() <= 4);
-        assert!(after.lock().unwrap().len() >= 3);
+        assert!(before.lock().len() <= 4);
+        assert!(after.lock().len() >= 3);
         unsafe { f.close.unwrap()(f.cookie) };
     }
 
@@ -1112,7 +1101,7 @@ mod tests {
             youtube: false,
         };
         assert!(engine_opens(&Order::default().name(url, &rule)).is_none());
-        assert!(refused(url) && seen.lock().unwrap().is_empty());
+        assert!(refused(url) && seen.lock().is_empty());
     }
 
     #[test]

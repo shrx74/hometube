@@ -25,6 +25,7 @@ mod keys;
 mod killed;
 mod live;
 mod lock;
+mod locks;
 mod media;
 mod motion;
 mod mpv;

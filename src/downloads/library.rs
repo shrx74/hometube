@@ -5,6 +5,7 @@ use super::files::{path_inside, sidecars};
 use super::tools::{find_program, quiet};
 use super::{AUDIO_KINDS, FILE, HIDDEN, VIDEO_KINDS};
 use crate::api::{Caption, Details, Quality, Video};
+use crate::locks::Mutex;
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What the app remembers about a file it made, kept next to the files themselves.
@@ -129,11 +130,11 @@ impl Library {
     }
 
     pub fn items(&self) -> Arc<Vec<Item>> {
-        self.shelf.lock().unwrap().items.clone()
+        self.shelf.lock().items.clone()
     }
 
     pub fn loaded(&self) -> bool {
-        self.shelf.lock().unwrap().loaded
+        self.shelf.lock().loaded
     }
 
     pub fn find(&self, youtube_id: &str) -> Option<Item> {
@@ -193,7 +194,7 @@ impl Library {
 
     /// Looks through the folder again if the last look is older than `seconds`.
     pub fn look(&self, root: &Path, seconds: u64) {
-        let mut s = self.shelf.lock().unwrap();
+        let mut s = self.shelf.lock();
         if s.root != root {
             s.root = root.into();
             s.items = Arc::default();
@@ -214,7 +215,7 @@ impl Library {
         let me = self.clone();
         std::thread::spawn(move || loop {
             let (root, known) = {
-                let mut s = me.shelf.lock().unwrap();
+                let mut s = me.shelf.lock();
                 s.again = false;
                 (s.root.clone(), s.measured.clone())
             };
@@ -227,14 +228,14 @@ impl Library {
                     let m = measure(&key.0).unwrap_or_default();
                     items[i].video.length = m.length;
                     items[i].height = m.height;
-                    me.shelf.lock().unwrap().measured.insert(key, m);
+                    me.shelf.lock().measured.insert(key, m);
                     if n % 20 == 19 {
                         me.put(&root, items.clone());
                     }
                 }
                 me.put(&root, items);
             }
-            let mut s = me.shelf.lock().unwrap();
+            let mut s = me.shelf.lock();
             if s.root == root {
                 s.at = Some(Instant::now());
                 if !s.again {
@@ -246,7 +247,7 @@ impl Library {
     }
 
     pub(super) fn put(&self, root: &Path, items: Vec<Item>) {
-        let mut s = self.shelf.lock().unwrap();
+        let mut s = self.shelf.lock();
         if s.root == root {
             s.items = Arc::new(items);
             s.loaded = true;

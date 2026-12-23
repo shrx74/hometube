@@ -2,6 +2,7 @@
 //! (automatically falling back to software `"sw"` rendering on `wgpu` or if GL init fails).
 
 use crate::bridge::Pass;
+use crate::locks::{Condvar, Mutex};
 use crate::net::Rule;
 use crate::stream::Order;
 use eframe::egui::{Color32, ColorImage, Context, TextureId};
@@ -9,7 +10,7 @@ use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -206,7 +207,7 @@ struct Shared {
 
 impl Shared {
     fn poke(&self) {
-        *self.wake.lock().unwrap() = true;
+        *self.wake.lock() = true;
         self.wake_cv.notify_one();
     }
 }
@@ -475,7 +476,7 @@ impl Player {
     /// and returns `(TextureId, [width, height])` ready for egui painting.
     pub fn render_gl(&mut self, frame: &mut eframe::Frame) -> Option<(TextureId, [usize; 2])> {
         let gs = self.gl_state.as_mut()?;
-        let loaded = self.shared.status.lock().unwrap().loaded;
+        let loaded = self.shared.status.lock().loaded;
         if !loaded {
             gs.has_frame = false;
             return None;
@@ -484,7 +485,7 @@ impl Player {
             .tex_id
             .get_or_insert_with(|| frame.register_native_glow_texture(gs.tex));
 
-        let [w, h] = *self.shared.want.lock().unwrap();
+        let [w, h] = *self.shared.want.lock();
         let w = w.max(2);
         let h = h.max(2);
         let resized = [w, h] != gs.size;
@@ -580,7 +581,7 @@ impl Player {
         audio_only: bool,
         order: Order,
     ) {
-        *self.shared.status.lock().unwrap() = Status::default();
+        *self.shared.status.lock() = Status::default();
         self.set("vid", if audio_only { "no" } else { "auto" });
         self.run(&["change-list", "audio-files", "clr", ""], true);
         if let Some(audio) = audio {
@@ -604,13 +605,13 @@ impl Player {
     /// Ends what is still waiting for the video before. Only after the engine was told about the
     /// new one, or it would take that for a fault of the new one.
     fn now_playing(&self, order: Order) {
-        std::mem::replace(&mut *self.order.lock().unwrap(), order).give_up();
+        std::mem::replace(&mut *self.order.lock(), order).give_up();
     }
 
     pub fn load(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
         let refuse = |why: String| {
             self.stop();
-            *self.shared.status.lock().unwrap() = Status {
+            *self.shared.status.lock() = Status {
                 error: Some(why),
                 refused: true,
                 ..Default::default()
@@ -622,7 +623,7 @@ impl Player {
         // Lists of pieces have addresses of their own in them, which the engine follows itself.
         let plain = |u: &str| u.contains("/videoplayback") && !u.contains(".m3u8");
         let by_engine = !(plain(url) && audio.is_none_or(plain));
-        let rule = self.shared.rule.lock().unwrap().clone();
+        let rule = self.shared.rule.lock().clone();
         let mut may = [Some(url), audio]
             .into_iter()
             .flatten()
@@ -649,7 +650,7 @@ impl Player {
 
     pub fn load_file(&self, path: &Path, start: f64, audio_only: bool) {
         let Some(path_str) = path.to_str().filter(|_| path.is_file()) else {
-            *self.shared.status.lock().unwrap() = Status {
+            *self.shared.status.lock() = Status {
                 error: Some("This file couldn't be opened.".into()),
                 ..Default::default()
             };
@@ -666,23 +667,23 @@ impl Player {
     pub fn stop(&self) {
         self.run(&["stop"], false);
         self.now_playing(Order::default());
-        *self.shared.status.lock().unwrap() = Status::default();
-        *self.shared.frame.lock().unwrap() = None;
+        *self.shared.status.lock() = Status::default();
+        *self.shared.frame.lock() = None;
         self.shared.frame_no.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn status(&self) -> Status {
-        self.shared.status.lock().unwrap().clone()
+        self.shared.status.lock().clone()
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.shared.status.lock().unwrap().paused = paused;
+        self.shared.status.lock().paused = paused;
         self.set("pause", if paused { "yes" } else { "no" });
     }
 
     pub fn seek(&self, to: f64) {
         {
-            let mut s = self.shared.status.lock().unwrap();
+            let mut s = self.shared.status.lock();
             s.pos = to.clamp(0.0, s.dur.max(0.0));
             s.ended = false;
         }
@@ -723,11 +724,11 @@ impl Player {
 
     /// Everything it fetches from now on goes by this rule, also the rest of what it plays.
     pub fn set_rule(&self, rule: &Rule) {
-        *self.shared.rule.lock().unwrap() = rule.clone();
+        *self.shared.rule.lock() = rule.clone();
         if let Ok(p) = &self.shared.pass {
             p.set(rule);
         }
-        self.order.lock().unwrap().follow(rule);
+        self.order.lock().follow(rule);
     }
 
     pub fn set_speed(&self, speed: f32) {
@@ -820,7 +821,7 @@ impl Player {
 
     /// Tells the engine how many pixels the picture covers right now.
     pub fn want_size(&self, w: usize, h: usize) {
-        let mut want = self.shared.want.lock().unwrap();
+        let mut want = self.shared.want.lock();
         if *want != [w, h] && w > 1 && h > 1 {
             *want = [w, h];
             drop(want);
@@ -840,7 +841,7 @@ impl Player {
             return None;
         }
         self.seen = no;
-        Some(self.shared.frame.lock().unwrap().take())
+        Some(self.shared.frame.lock().take())
     }
 }
 
@@ -1172,12 +1173,12 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
                 if end.reason == 4 {
                     let msg = unsafe { CStr::from_ptr((fns.error_string)(end.error)) };
                     let why = shared.pass.as_ref().ok().and_then(Pass::refusal);
-                    let mut s = shared.status.lock().unwrap();
+                    let mut s = shared.status.lock();
                     s.refused = why.is_some();
                     s.error = Some(why.unwrap_or_else(|| msg.to_string_lossy().into_owned()));
                 }
             }
-            8 => shared.status.lock().unwrap().loaded = true,
+            8 => shared.status.lock().loaded = true,
             22 if !ev.data.is_null() => {
                 let p = unsafe { &*(ev.data as *const EventProperty) };
                 let name = unsafe { CStr::from_ptr(p.name) }.to_str().unwrap_or("");
@@ -1190,7 +1191,7 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
                     && shared.live.load(Ordering::SeqCst))
                 .then(|| unsafe { CStr::from_ptr(*(p.data as *const *const c_char)) })
                 .and_then(|t| ranges(&t.to_string_lossy()));
-                let mut s = shared.status.lock().unwrap();
+                let mut s = shared.status.lock();
                 match name {
                     "demuxer-cache-state" => {
                         repaint = false;
@@ -1243,11 +1244,11 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
     let format = c("rgb0");
     loop {
         {
-            let guard = shared.wake.lock().unwrap();
-            let (mut woke, _) = shared
-                .wake_cv
-                .wait_timeout_while(guard, Duration::from_millis(500), |w| !*w)
-                .unwrap();
+            let guard = shared.wake.lock();
+            let mut woke =
+                shared
+                    .wake_cv
+                    .wait_timeout_while(guard, Duration::from_millis(500), |w| !*w);
             *woke = false;
         }
         if shared.quit.load(Ordering::SeqCst) {
@@ -1260,9 +1261,9 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
             last = [0, 0];
             continue;
         }
-        let [w, h] = *shared.want.lock().unwrap();
+        let [w, h] = *shared.want.lock();
         if !new_picture && !(have_video && [w, h] != last) {
-            if !shared.status.lock().unwrap().loaded && buf.capacity() > 0 {
+            if !shared.status.lock().loaded && buf.capacity() > 0 {
                 buf = Vec::new();
                 last = [0, 0];
                 have_video = false;
@@ -1315,8 +1316,8 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
                     .map(|p| Color32::from_rgb(p[0], p[1], p[2])),
             );
         }
-        if shared.status.lock().unwrap().loaded {
-            *shared.frame.lock().unwrap() = Some(ColorImage::new([w, h], pixels));
+        if shared.status.lock().loaded {
+            *shared.frame.lock() = Some(ColorImage::new([w, h], pixels));
             shared.frame_no.fetch_add(1, Ordering::SeqCst);
             ctx.request_repaint();
         }

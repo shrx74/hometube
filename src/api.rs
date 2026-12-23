@@ -1,12 +1,13 @@
 //! Talks to the person's Invidious server, and to the next one when it doesn't answer.
 
+use crate::locks::{Mutex, RwLock};
 use crate::net::{validate_proxy, Client, Patience, Rule};
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Where the server that HomeTube sets up answers. The port is also in `server::PORTS`.
@@ -293,7 +294,7 @@ impl<T: Send + 'static> Fetch<T> {
             let result = std::panic::catch_unwind(work)
                 .unwrap_or_else(|_| Err("Something went wrong while loading this.".into()));
             if !tok.is_cancelled() {
-                *out.lock().unwrap() = Some(result);
+                *out.lock() = Some(result);
                 ctx.request_repaint();
             }
         });
@@ -308,7 +309,7 @@ impl<T: Send + 'static> Fetch<T> {
         if self.cancel.is_cancelled() {
             return None;
         }
-        self.slot.lock().unwrap().take()
+        self.slot.lock().take()
     }
 }
 
@@ -539,7 +540,7 @@ impl Api {
     }
 
     pub fn base(&self) -> String {
-        let list = self.servers.read().unwrap();
+        let list = self.servers.read();
         let idx = self.active_idx.load(Ordering::Relaxed);
         list.get(idx)
             .or_else(|| list.first())
@@ -549,7 +550,7 @@ impl Api {
 
     /// Returns `(active_url, using_fallback)`.
     pub fn active_server(&self) -> (String, bool) {
-        let list = self.servers.read().unwrap();
+        let list = self.servers.read();
         let idx = self.active_idx.load(Ordering::Relaxed);
         let url = list
             .get(idx)
@@ -560,13 +561,13 @@ impl Api {
     }
 
     pub fn set_servers(&self, servers: Vec<String>) {
-        *self.servers.write().unwrap() = normalize_servers(servers);
+        *self.servers.write() = normalize_servers(servers);
         self.active_idx.store(0, Ordering::Relaxed);
     }
 
     pub fn set_proxy(&self, proxy: &str) -> Result<(), String> {
         validate_proxy(proxy)?;
-        *self.client.write().unwrap() = Self::client_for(proxy);
+        *self.client.write() = Self::client_for(proxy);
         Ok(())
     }
 
@@ -580,7 +581,7 @@ impl Api {
     }
 
     fn client(&self) -> Client {
-        self.client.read().unwrap().clone()
+        self.client.read().clone()
     }
 
     fn sift(&self, mut items: Vec<Item>) -> Vec<Item> {
@@ -661,7 +662,7 @@ impl Api {
     pub fn at_home(&self, url: &str) -> Option<String> {
         let base = self.base();
         let url = fix_url(&base, &moved_url(&base, url));
-        let own = self.servers.read().unwrap();
+        let own = self.servers.read();
         own.iter()
             .any(|s| {
                 url.strip_prefix(s.as_str())
@@ -701,7 +702,7 @@ impl Api {
     /// Queries the active server first, failing over across configured fallback servers
     /// on connection errors or HTTP 5xx responses.
     fn get_with_base(&self, path: &str, seconds: u64) -> Result<(Value, String), String> {
-        let servers = self.servers.read().unwrap().clone();
+        let servers = self.servers.read().clone();
         let start = self
             .active_idx
             .load(Ordering::Relaxed)
@@ -790,7 +791,7 @@ impl Api {
     /// The server's version, when it is there and really is Invidious.
     /// Always checks the primary server first so we recover automatically once it comes back up.
     pub fn check(&self) -> Result<String, String> {
-        let servers = self.servers.read().unwrap().clone();
+        let servers = self.servers.read().clone();
         let mut last_err = "Your video server isn't answering.".to_string();
         for (idx, base) in servers.iter().enumerate() {
             match self.call_server(base, "stats", 8) {
@@ -1701,7 +1702,7 @@ mod tests {
                     .collect();
                 let path = lines[0].split(' ').nth(1).unwrap().to_string();
                 let (status, body) = what(&path);
-                notes.lock().unwrap().push(path);
+                notes.lock().push(path);
                 let _ = write!(
                     c,
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1726,7 +1727,7 @@ mod tests {
         assert!(api.details("aaaaaaaaaaa", true).is_ok());
         assert_eq!(api.active_server(), (own, false));
         api.search("private words", "", 1).unwrap();
-        assert_eq!(asked.lock().unwrap().len(), 1, "only the video");
+        assert_eq!(asked.lock().len(), 1, "only the video");
         // One that is gone is still replaced.
         let api = Api::with_servers(vec!["http://127.0.0.1:9".into(), backup.clone()], "");
         let _ = api.details("aaaaaaaaaaa", true);
@@ -1740,7 +1741,7 @@ mod tests {
         let e = api.outside("http://outside.invalid/").unwrap_err();
         assert!(e.contains("proxy"), "{e}");
         assert!(api.outside(&own).is_ok());
-        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(asked.lock().len(), 1);
     }
 
     #[test]
@@ -1753,7 +1754,7 @@ mod tests {
             "http://old-server.invalid/ggpht/abc=s88",
         ] {
             api.bytes(url).unwrap();
-            assert_eq!(asked.lock().unwrap().pop().unwrap(), "/ggpht/abc=s88");
+            assert_eq!(asked.lock().pop().unwrap(), "/ggpht/abc=s88");
             assert_eq!(api.at_home(url), Some(format!("{own}/ggpht/abc=s88")));
         }
         assert_eq!(api.at_home("http://elsewhere.invalid/a.jpg"), None);

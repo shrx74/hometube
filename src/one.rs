@@ -5,13 +5,14 @@
 //! Finding each other takes a moment after a start, so there is also a lock: whoever has it is the
 //! window that others look for. The system gives it back when a program ends, also after a crash.
 
+use crate::locks::Mutex;
 use chacha20poly1305::aead::Generate;
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FILE: &str = "window";
@@ -80,7 +81,7 @@ enum Found {
 pub fn start(dir: &Path, what: Option<&str>) -> bool {
     let found = find(dir, what, PATIENCE);
     let handed_over = matches!(found, Found::Window);
-    *MINE.lock().unwrap() = match found {
+    *MINE.lock() = match found {
         Found::Nobody(claim) => Some((dir.into(), claim)),
         _ => None,
     };
@@ -89,7 +90,7 @@ pub fn start(dir: &Path, what: Option<&str>) -> bool {
 
 /// For a start that opens a window of its own in any case: others can find it if it's the first.
 pub fn start_beside(dir: &Path) {
-    *MINE.lock().unwrap() = Claim::take(dir).map(|c| (dir.into(), c));
+    *MINE.lock() = Claim::take(dir).map(|c| (dir.into(), c));
 }
 
 fn find(dir: &Path, what: Option<&str>, patience: Duration) -> Found {
@@ -157,7 +158,7 @@ enum Turn {
 impl Window {
     /// Waits for others; `wake` is called when one has asked for something.
     pub fn listen(dir: &Path, wake: impl Fn() + Send + 'static) -> Option<Self> {
-        let mine = MINE.lock().unwrap().take_if(|(d, _)| d == dir);
+        let mine = MINE.lock().take_if(|(d, _)| d == dir);
         let claim = mine.map(|(_, c)| c).or_else(|| Claim::take(dir));
         Self::listen_with(dir, claim, wake)
     }
@@ -185,7 +186,7 @@ impl Window {
                 let (text, shared) = (text.clone(), turn.clone());
                 std::thread::spawn(move || {
                     let claim = Claim::wait(&dir);
-                    let mut turn = shared.lock().unwrap();
+                    let mut turn = shared.lock();
                     if matches!(*turn, Turn::Later)
                         && crate::util::write_private_file(&file, &text).is_ok()
                     {
@@ -222,7 +223,7 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        let mut turn = self.turn.lock().unwrap();
+        let mut turn = self.turn.lock();
         // Only while it is still ours: a window of an older version may have written its own.
         if std::fs::read_to_string(&self.file).is_ok_and(|t| t == self.text) {
             let _ = std::fs::remove_file(&self.file);

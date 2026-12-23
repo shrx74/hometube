@@ -3,6 +3,7 @@
 
 use crate::api::Video;
 use crate::backups::{Forget, Why};
+use crate::locks::Mutex;
 use crate::store::{BlockedChannel, Data, List, Note, Profile, Seen, Settings, Sub};
 use crate::vault::{self, Key};
 use rusqlite::{params, Connection, OpenFlags};
@@ -10,7 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -153,7 +154,7 @@ struct Saving {
 
 impl Saving {
     fn set(&self, trouble: Option<String>) {
-        *self.trouble.lock().unwrap() = trouble;
+        *self.trouble.lock() = trouble;
     }
 }
 
@@ -300,7 +301,7 @@ fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mut copies: C
                     saving.set(Some(in_words(&e)));
                     return false;
                 }
-                Err(e) => *saving.lost.lock().unwrap() = Some(in_words(&e)),
+                Err(e) => *saving.lost.lock() = Some(in_words(&e)),
                 Ok(()) => {}
             }
             waiting.0.pop_front();
@@ -608,7 +609,7 @@ impl Db {
                                 }
                                 return;
                             }
-                            *seen.lost.lock().unwrap() = Some(in_words(&e));
+                            *seen.lost.lock() = Some(in_words(&e));
                         }
                         let at = Instant::now() + Duration::from_secs(wait);
                         due = Some(due.map_or(at, |d| d.min(at)));
@@ -679,12 +680,12 @@ impl Db {
 
     /// Why saving doesn't work at the moment.
     pub fn trouble(&self) -> Option<String> {
-        self.saving.trouble.lock().unwrap().clone()
+        self.saving.trouble.lock().clone()
     }
 
     /// Something that couldn't be saved and never will be, told once.
     pub fn lost(&self) -> Option<String> {
-        self.saving.lost.lock().unwrap().take()
+        self.saving.lost.lock().take()
     }
 
     /// Reads cached subscription videos for the given channel IDs (or all cached if empty).

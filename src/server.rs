@@ -4,6 +4,7 @@
 //! The proxy in HomeTube's settings doesn't reach this server: it asks YouTube by itself.
 
 use crate::downloads::quiet;
+use crate::locks::Mutex;
 use eframe::egui::Context;
 use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
@@ -11,7 +12,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How to call Docker (or Podman) from here.
@@ -450,16 +451,16 @@ impl Helper {
     }
 
     pub fn engine(&self) -> Engine {
-        self.engine.lock().unwrap().clone()
+        self.engine.lock().clone()
     }
 
     pub fn progress(&self) -> Progress {
-        self.progress.lock().unwrap().clone()
+        self.progress.lock().clone()
     }
 
     /// Clears what the last job said.
     pub fn settle(&self) {
-        let mut p = self.progress.lock().unwrap();
+        let mut p = self.progress.lock();
         if !p.running {
             *p = Progress::default();
         }
@@ -467,12 +468,12 @@ impl Helper {
 
     /// When the last look at Docker ended.
     pub fn looked(&self) -> Option<Instant> {
-        *self.looked.lock().unwrap()
+        *self.looked.lock()
     }
 
     /// Pretends the computer is at some step, for checking how the page looks there.
     pub fn pretend(&self, name: &str) {
-        *self.engine.lock().unwrap() = match name {
+        *self.engine.lock() = match name {
             "missing" => Engine::Missing,
             "compose" => Engine::NoCompose,
             "stopped" => Engine::Stopped,
@@ -483,10 +484,10 @@ impl Helper {
                 group_tool: None,
             }),
         };
-        *self.looked.lock().unwrap() = Some(Instant::now());
+        *self.looked.lock() = Some(Instant::now());
         // Holds off real looks, which would replace it.
         self.looking.store(true, Ordering::SeqCst);
-        let mut p = self.progress.lock().unwrap();
+        let mut p = self.progress.lock();
         p.since = Some(Instant::now());
         match name {
             "downloading" => {
@@ -517,8 +518,8 @@ impl Helper {
         let (looking, looked) = (self.looking.clone(), self.looked.clone());
         std::thread::spawn(move || {
             let found = look();
-            *slot.lock().unwrap() = found;
-            *looked.lock().unwrap() = Some(Instant::now());
+            *slot.lock() = found;
+            *looked.lock() = Some(Instant::now());
             looking.store(false, Ordering::SeqCst);
             ctx.request_repaint();
         });
@@ -555,7 +556,7 @@ impl Helper {
 
     pub fn start(&self, ctx: &Context) {
         if let Err(e) = self.write_files() {
-            *self.progress.lock().unwrap() = Progress {
+            *self.progress.lock() = Progress {
                 lines: vec![format!("The setup file couldn't be saved: {e}")],
                 failed: true,
                 ..Default::default()
@@ -593,7 +594,7 @@ impl Helper {
             return;
         };
         {
-            let mut p = self.progress.lock().unwrap();
+            let mut p = self.progress.lock();
             if p.running {
                 return;
             }
@@ -623,24 +624,24 @@ impl Helper {
                     for pipe in pipes.into_iter().flatten() {
                         // Odd bytes in a line must not end the reading.
                         for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
-                            slot.lock().unwrap().take(&String::from_utf8_lossy(&line));
+                            slot.lock().take(&String::from_utf8_lossy(&line));
                             ctx.request_repaint();
                         }
                     }
                     child.wait().is_ok_and(|s| s.success())
                 }
                 Err(e) => {
-                    slot.lock().unwrap().lines.push(e.to_string());
+                    slot.lock().lines.push(e.to_string());
                     false
                 }
             };
             if !ok {
                 // Docker itself may have gone away; then the page goes back to that step.
                 let found = look();
-                *engine.lock().unwrap() = found;
+                *engine.lock() = found;
             }
             {
-                let mut p = slot.lock().unwrap();
+                let mut p = slot.lock();
                 p.running = false;
                 p.failed = !ok;
                 p.finished = ok;

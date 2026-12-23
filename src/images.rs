@@ -2,12 +2,13 @@
 //! and keeps recently seen GPU textures ready to draw without ever blocking the UI thread.
 
 use crate::api::Api;
+use crate::locks::{Condvar, Mutex};
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 const MEM_CAP_BYTES: usize = 96 * 1024 * 1024;
@@ -198,7 +199,7 @@ impl DiskCache {
     }
 
     fn wipe(&self) {
-        let _guard = self.evicting.lock().unwrap();
+        let _guard = self.evicting.lock();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -217,7 +218,7 @@ impl DiskCache {
     }
 
     fn evict_if_needed(&self) {
-        let Ok(_guard) = self.evicting.try_lock() else {
+        let Some(_guard) = self.evicting.try_lock() else {
             return;
         };
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
@@ -290,14 +291,14 @@ impl Images {
             std::thread::spawn(move || loop {
                 // Newest first: what is on screen now matters most.
                 let (key, max) = {
-                    let mut jobs = queue.jobs.lock().unwrap();
+                    let mut jobs = queue.jobs.lock();
                     loop {
                         if queue.stop.load(Ordering::SeqCst) {
                             return;
                         }
                         match jobs.pop() {
                             Some(j) => break j,
-                            None => jobs = queue.more.wait(jobs).unwrap(),
+                            None => jobs = queue.more.wait(jobs),
                         }
                     }
                 };
@@ -306,7 +307,7 @@ impl Images {
                 let picture = if saved.is_some() {
                     saved
                 } else if key.starts_with(crate::downloads::FILE) {
-                    let root = download_root.lock().unwrap().clone();
+                    let root = download_root.lock().clone();
                     crate::downloads::cover_in(&root, &key).and_then(|bytes| {
                         let img = decode(&bytes, max)?;
                         disk.put(&key, &bytes);
@@ -329,7 +330,7 @@ impl Images {
                         Some(img)
                     })
                 };
-                queue.done.lock().unwrap().push((key, max, picture));
+                queue.done.lock().push((key, max, picture));
                 ctx.request_repaint();
             });
         }
@@ -345,14 +346,14 @@ impl Images {
     }
 
     pub fn set_download_root(&self, root: PathBuf) {
-        *self.download_root.lock().unwrap() = root;
+        *self.download_root.lock() = root;
     }
 
     /// Call once per frame: takes in finished pictures and lets go of old ones.
     pub fn tick(&mut self) {
         self.pass += 1;
         let done: Vec<_> = {
-            let mut d = self.queue.done.lock().unwrap();
+            let mut d = self.queue.done.lock();
             // A few at a time, so a screenful of pictures never holds up a frame.
             let n = d.len().min(PER_FRAME);
             d.drain(..n).collect()
@@ -414,7 +415,7 @@ impl Images {
                     // It was shrunk for a smaller place. Show that one while a sharper copy is made.
                     if max > e.max + e.max / 4 && t.resolution()[0] as u32 >= e.max {
                         e.max = max;
-                        self.queue.jobs.lock().unwrap().push((url.into(), max));
+                        self.queue.jobs.lock().push((url.into(), max));
                         self.queue.more.notify_one();
                     }
                     return Some(t);
@@ -435,7 +436,7 @@ impl Images {
         ) {
             self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
         }
-        let mut jobs = self.queue.jobs.lock().unwrap();
+        let mut jobs = self.queue.jobs.lock();
         if url.starts_with('@') {
             // These take two questions; let everything quicker go first.
             jobs.insert(0, (url.into(), max));
@@ -474,7 +475,7 @@ impl Images {
     pub fn clear_cache(&mut self) {
         self.entries.clear();
         self.total_bytes = 0;
-        self.queue.done.lock().unwrap().clear();
+        self.queue.done.lock().clear();
         self.disk.clear();
     }
 }

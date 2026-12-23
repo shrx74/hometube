@@ -10,12 +10,13 @@
 //! with one the encrypted file that has it was written. It is about the program being killed.
 //! What a power cut does is not tried here.
 
+use crate::locks::Mutex;
 use crate::store::{Store, Sub};
 use crate::vault::{self, Key};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const PASSWORD: &str = "a password";
@@ -231,7 +232,7 @@ fn kill_once(dir: &Path, how: How, aimed: bool, mut roll: impl FnMut(u64) -> u64
             let mut words = line.rsplit(' ');
             let n: usize = words.next().and_then(|n| n.parse().ok()).unwrap_or(0);
             let what = words.next().unwrap_or_default();
-            let mut k = known.lock().unwrap();
+            let mut k = known.lock();
             match what {
                 "begin" | "begin-password" => {
                     k.saving = true;
@@ -280,7 +281,7 @@ fn kill_once(dir: &Path, how: How, aimed: bool, mut roll: impl FnMut(u64) -> u64
     child.kill().unwrap();
     child.wait().unwrap();
     reader.join().unwrap();
-    let mut k = std::mem::take(&mut *state.lock().unwrap());
+    let mut k = std::mem::take(&mut *state.lock());
     k.writing = writing && k.saving;
     k
 }

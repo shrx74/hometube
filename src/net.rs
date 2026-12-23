@@ -413,9 +413,10 @@ pub fn for_ffmpeg(proxy: &str) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::locks::Mutex;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     fn rule(proxy: &str, youtube: bool) -> Rule {
         Rule {
@@ -439,7 +440,7 @@ mod tests {
                     .map_while(Result::ok)
                     .take_while(|l| !l.is_empty())
                     .collect();
-                notes.lock().unwrap().push(all.join("\n"));
+                notes.lock().push(all.join("\n"));
                 let _ = c.write_all(answer.as_bytes());
             }
         });
@@ -572,18 +573,12 @@ mod tests {
         let (own, seen) = server(ok());
         let c = Client::new(&rule(&proxy, true), Patience::default());
         c.get(&format!("http://{own}/a"), &[], None).unwrap();
-        assert_eq!(
-            (asked.lock().unwrap().len(), seen.lock().unwrap().len()),
-            (0, 1)
-        );
+        assert_eq!((asked.lock().len(), seen.lock().len()), (0, 1));
         let _ = c.get("http://outside.invalid/b", &[], None);
-        assert_eq!(
-            (asked.lock().unwrap().len(), seen.lock().unwrap().len()),
-            (1, 1)
-        );
-        assert!(asked.lock().unwrap()[0].contains("outside.invalid"));
-        assert!(!seen.lock().unwrap()[0].to_lowercase().contains("hometube"));
-        assert!(!seen.lock().unwrap()[0].to_lowercase().contains("ureq"));
+        assert_eq!((asked.lock().len(), seen.lock().len()), (1, 1));
+        assert!(asked.lock()[0].contains("outside.invalid"));
+        assert!(!seen.lock()[0].to_lowercase().contains("hometube"));
+        assert!(!seen.lock()[0].to_lowercase().contains("ureq"));
     }
 
     #[test]
@@ -593,7 +588,7 @@ mod tests {
         let (own, _) = server(moved("http://outside.invalid/b"));
         let c = Client::new(&rule(&proxy, true), Patience::default());
         let _ = c.get(&format!("http://{own}/a"), &[], None);
-        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(asked.lock().len(), 1);
         // And to YouTube: not at all, when that is switched off.
         let (own, _) = server(moved("https://r1.googlevideo.com/videoplayback"));
         let c = Client::new(&rule("", false), Patience::default());

@@ -1,12 +1,13 @@
 //! yt-dlp and the other programs: finding, fetching and updating them.
 
 use super::FRESH;
+use crate::locks::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Finds a program the way a terminal would.
@@ -165,7 +166,7 @@ impl Tools {
     }
 
     pub(super) fn update(&self, proxy: &str) -> Result<String, String> {
-        let _one = self.busy.lock().unwrap();
+        let _one = self.busy.lock();
         self.update_locked(proxy)
     }
 
@@ -176,7 +177,7 @@ impl Tools {
 
     /// Makes sure yt-dlp is there and, when `auto_update` is enabled, not older than a week.
     pub(super) fn ready(&self, proxy: &str, auto_update: bool) -> Result<Ready, String> {
-        let mut failed = self.busy.lock().unwrap();
+        let mut failed = self.busy.lock();
         let own = self.path("yt-dlp");
         let fresh = |f: &Path| {
             fs::metadata(f)

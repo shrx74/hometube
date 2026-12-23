@@ -10,6 +10,7 @@ use super::options::{arguments, way_out, DlOptions, Rules};
 use super::tools::{has_ffmpeg, stop, Tools};
 use super::HIDDEN;
 use crate::api::{Details, Video};
+use crate::locks::Mutex;
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,7 +20,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,25 +210,25 @@ impl Downloads {
     }
 
     pub fn jobs(&self) -> Vec<Job> {
-        self.q.lock().unwrap().jobs.clone()
+        self.q.lock().jobs.clone()
     }
 
     pub fn batches(&self) -> Vec<Batch> {
-        self.q.lock().unwrap().batches.clone()
+        self.q.lock().batches.clone()
     }
 
     /// The running, waiting or paused download of a video.
     pub fn job_for(&self, id: &str) -> Option<Job> {
-        let q = self.q.lock().unwrap();
+        let q = self.q.lock();
         q.jobs.iter().find(|j| j.video.id == id).cloned()
     }
 
     pub fn news(&self) -> Option<News> {
-        self.q.lock().unwrap().news.pop_front()
+        self.q.lock().news.pop_front()
     }
 
     pub fn set_rules(&self, rules: Rules) {
-        self.q.lock().unwrap().rules = rules;
+        self.q.lock().rules = rules;
         self.pump();
     }
 
@@ -236,7 +237,7 @@ impl Downloads {
     }
 
     pub fn update_tool(&self) -> Result<String, String> {
-        let proxy = self.q.lock().unwrap().rules.proxy.clone();
+        let proxy = self.q.lock().rules.proxy.clone();
         self.tools.update(&proxy)
     }
 
@@ -245,7 +246,7 @@ impl Downloads {
         if !crate::util::is_id(id) {
             return Err("That doesn't look like a valid video ID.".into());
         }
-        let rules = self.q.lock().unwrap().rules.clone();
+        let rules = self.q.lock().rules.clone();
         let way = way_out(&rules.proxy)?;
         let tool = self.tools.ready(&rules.proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
@@ -269,7 +270,7 @@ impl Downloads {
         if !crate::util::is_id(id) {
             return Err("That doesn't look like a valid video ID.".into());
         }
-        let rules = self.q.lock().unwrap().rules.clone();
+        let rules = self.q.lock().rules.clone();
         let way = way_out(&rules.proxy)?;
         let tool = self.tools.ready(&rules.proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
@@ -316,7 +317,7 @@ impl Downloads {
         {
             return Err("That subtitle language isn't valid.".into());
         }
-        let rules = self.q.lock().unwrap().rules.clone();
+        let rules = self.q.lock().rules.clone();
         let way = way_out(&rules.proxy)?;
         let temp_dir = cache_dir.join(format!(
             "tmp-{id}-{}-{}",
@@ -413,7 +414,7 @@ impl Downloads {
             return Ok(());
         }
         {
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             let id = q.next;
             q.next += 1;
             q.jobs.push(Job {
@@ -473,7 +474,7 @@ impl Downloads {
             candidates.push((track_num, v));
         }
         let queued = {
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             let mut to_add = Vec::new();
             for (track_num, v) in candidates {
                 if skip_existing
@@ -540,7 +541,7 @@ impl Downloads {
 
     pub fn pause_batch(&self, batch_id: u64) {
         let pids: Vec<u32> = {
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             let q = &mut *q;
             let mut pids = Vec::new();
             for j in &mut q.jobs {
@@ -568,7 +569,7 @@ impl Downloads {
             return;
         }
         {
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             for j in &mut q.jobs {
                 if j.batch_id == Some(batch_id) && j.state == State::Paused {
                     j.state = State::Waiting;
@@ -582,7 +583,7 @@ impl Downloads {
 
     pub fn cancel_batch(&self, batch_id: u64) {
         let removed: Vec<(Option<u32>, Job, bool)> = {
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             let mut removed = Vec::new();
             let mut i = 0;
             while i < q.jobs.len() {
@@ -612,7 +613,7 @@ impl Downloads {
 
     pub fn pause(&self, id: u64) {
         let pid = {
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             if let Some(j) = q.jobs.iter_mut().find(|j| j.id == id) {
                 j.state = State::Paused;
                 j.speed = 0.0;
@@ -630,7 +631,7 @@ impl Downloads {
         if !self.allowed {
             return;
         }
-        if let Some(j) = self.q.lock().unwrap().jobs.iter_mut().find(|j| j.id == id) {
+        if let Some(j) = self.q.lock().jobs.iter_mut().find(|j| j.id == id) {
             if j.state != State::Running {
                 j.state = State::Waiting;
                 j.error.clear();
@@ -643,7 +644,7 @@ impl Downloads {
     /// Stops a download and clears away what there was of it.
     pub fn cancel(&self, id: u64) {
         let (pid, job, live) = {
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             let at = q.jobs.iter().position(|j| j.id == id);
             let job = at.map(|i| q.jobs.remove(i));
             if let Some(bid) = job.as_ref().and_then(|j| j.batch_id) {
@@ -666,21 +667,21 @@ impl Downloads {
 
     /// When the app closes: programs stop, and the queue is kept for next time.
     pub fn busy(&self) -> bool {
-        !self.q.lock().unwrap().pids.is_empty()
+        !self.q.lock().pids.is_empty()
     }
 
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.remember();
-        let pids: Vec<u32> = self.q.lock().unwrap().pids.values().copied().collect();
+        let pids: Vec<u32> = self.q.lock().pids.values().copied().collect();
         for p in &pids {
             stop(*p, false);
         }
         let since = Instant::now();
-        while !self.q.lock().unwrap().pids.is_empty() && since.elapsed() < Duration::from_secs(3) {
+        while !self.q.lock().pids.is_empty() && since.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(30));
         }
-        for p in self.q.lock().unwrap().pids.values() {
+        for p in self.q.lock().pids.values() {
             stop(*p, true);
         }
         // Waits for a save that is still going on, and has what changed in the meantime.
@@ -690,9 +691,9 @@ impl Downloads {
     pub(super) fn remember(&self) {
         let Some(m) = &self.memory else { return };
         // Before looking at the queue, so the last one to write has the newest list.
-        let _one = self.saving.lock().unwrap();
+        let _one = self.saving.lock();
         let saved = {
-            let q = self.q.lock().unwrap();
+            let q = self.q.lock();
             SavedQueue {
                 jobs: q.jobs.clone(),
                 batches: q.batches.clone(),
@@ -711,7 +712,7 @@ impl Downloads {
         if self.closing.load(Ordering::SeqCst) {
             return;
         }
-        let mut q = self.q.lock().unwrap();
+        let mut q = self.q.lock();
         while q.live.len() < q.rules.at_once.max(1) {
             let live = q.live.clone();
             let Some(j) = q
@@ -734,7 +735,7 @@ impl Downloads {
     }
 
     fn change(&self, id: u64, f: impl FnOnce(&mut Job)) {
-        if let Some(j) = self.q.lock().unwrap().jobs.iter_mut().find(|j| j.id == id) {
+        if let Some(j) = self.q.lock().jobs.iter_mut().find(|j| j.id == id) {
             f(j);
         }
         self.ctx.request_repaint();
@@ -743,7 +744,7 @@ impl Downloads {
     fn work(&self, job: Job) {
         let result = self.run(&job);
         {
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             q.pids.remove(&job.id);
             q.live.remove(&job.id);
             let at = q.jobs.iter().position(|j| j.id == job.id);
@@ -800,7 +801,7 @@ impl Downloads {
             return Err("That doesn't look like a valid video ID.".into());
         }
         let id = job.id;
-        let rules = self.q.lock().unwrap().rules.clone();
+        let rules = self.q.lock().rules.clone();
         // Before anything is fetched or started: this also refuses a proxy that can't be used.
         let args = arguments(&job.opts, &rules, has_ffmpeg())?;
         if self.tools.version().is_none() {
@@ -846,7 +847,7 @@ impl Downloads {
         }
         let mut child = {
             // Under the lock, so a pause either comes before the start or finds the program.
-            let mut q = self.q.lock().unwrap();
+            let mut q = self.q.lock();
             if !q
                 .jobs
                 .iter()
@@ -864,7 +865,7 @@ impl Downloads {
         self.change(id, |j| j.stage = "Asking about the video…".into());
         let info = self.follow(id, &mut child);
         let status = child.wait().map_err(|e| e.to_string());
-        self.q.lock().unwrap().pids.remove(&id);
+        self.q.lock().pids.remove(&id);
         let (info, err) = info;
         let status = status?;
         let info = info.ok_or_else(|| friendly(last_error(&err)))?;

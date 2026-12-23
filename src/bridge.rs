@@ -4,13 +4,14 @@
 //! everything on by the rule in `net`: through the real proxy, and not to YouTube when that
 //! is switched off. What can't be passed on is refused here.
 
+use crate::locks::Mutex;
 use crate::net::{self, Kind, Proxy, Rule};
 use chacha20poly1305::aead::Generate;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 const CONNECT: Duration = Duration::from_secs(10);
@@ -80,10 +81,7 @@ impl Pass {
             open: Mutex::default(),
             refusal: Mutex::default(),
         });
-        b.desks
-            .lock()
-            .unwrap()
-            .insert(key.clone(), Arc::downgrade(&desk));
+        b.desks.lock().insert(key.clone(), Arc::downgrade(&desk));
         Ok(Self {
             key,
             port: b.port,
@@ -98,13 +96,13 @@ impl Pass {
 
     /// Whether anything can go this way with the present rule.
     pub fn works(&self) -> Result<(), String> {
-        carries(&self.desk.rule.lock().unwrap()).map(|_| ())
+        carries(&self.desk.rule.lock()).map(|_| ())
     }
 
     /// From now on this rule counts, also for what is already on its way: that is cut off, and
     /// whoever still needs it asks again.
     pub fn set(&self, rule: &Rule) {
-        let mut now = self.desk.rule.lock().unwrap();
+        let mut now = self.desk.rule.lock();
         if *now != *rule {
             *now = rule.clone();
             self.desk.turn.fetch_add(1, Ordering::SeqCst);
@@ -115,14 +113,14 @@ impl Pass {
 
     /// Why something was refused last, asked once.
     pub fn refusal(&self) -> Option<String> {
-        self.desk.refusal.lock().unwrap().take()
+        self.desk.refusal.lock().take()
     }
 }
 
 impl Drop for Pass {
     fn drop(&mut self) {
         if let Ok(b) = bridge() {
-            b.desks.lock().unwrap().remove(&self.key);
+            b.desks.lock().remove(&self.key);
         }
         self.desk.turn.fetch_add(1, Ordering::SeqCst);
         self.desk.cut();
@@ -131,7 +129,7 @@ impl Drop for Pass {
 
 impl Desk {
     fn cut(&self) {
-        for (_, c) in std::mem::take(&mut *self.open.lock().unwrap()) {
+        for (_, c) in std::mem::take(&mut *self.open.lock()) {
             let _ = c.shutdown(Shutdown::Both);
         }
     }
@@ -139,7 +137,7 @@ impl Desk {
     /// Notes a connection so that it can be cut off. `None` when the rule has changed since.
     fn note(&self, turn: u64, c: &TcpStream) -> Option<u64> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let mut open = self.open.lock().unwrap();
+        let mut open = self.open.lock();
         if self.turn.load(Ordering::SeqCst) != turn {
             return None;
         }
@@ -153,7 +151,7 @@ impl Desk {
 pub fn shared(rule: &Rule) -> Result<String, String> {
     static PASSES: Mutex<Vec<(Rule, Pass)>> = Mutex::new(Vec::new());
     carries(rule)?;
-    let mut all = PASSES.lock().unwrap();
+    let mut all = PASSES.lock();
     if let Some((_, p)) = all.iter().find(|(r, _)| r == rule) {
         return Ok(p.address());
     }
@@ -219,7 +217,7 @@ fn serve(mut c: TcpStream, desks: &Mutex<BTreeMap<String, Weak<Desk>>>) {
         .filter(|(how, _)| how.eq_ignore_ascii_case("basic"))
         .and_then(|(_, v)| from_base64(v.trim()))
         .and_then(|v| v.split_once(':').map(|(_, key)| key.to_string()));
-    let desk = key.and_then(|k| desks.lock().unwrap().get(&k)?.upgrade());
+    let desk = key.and_then(|k| desks.lock().get(&k)?.upgrade());
     let Some(desk) = desk else {
         // Many programs only send the password when they are asked for it.
         say(
@@ -231,10 +229,10 @@ fn serve(mut c: TcpStream, desks: &Mutex<BTreeMap<String, Weak<Desk>>>) {
         return;
     };
     let turn = desk.turn.load(Ordering::SeqCst);
-    let rule = desk.rule.lock().unwrap().clone();
+    let rule = desk.rule.lock().clone();
     if let Err((status, why)) = pass_on(&mut c, &head, &rule, &desk, turn) {
         say(&mut c, status, "", &why);
-        *desk.refusal.lock().unwrap() = Some(why);
+        *desk.refusal.lock() = Some(why);
     }
 }
 
@@ -319,7 +317,7 @@ fn pass_on(
     for c in [&*c, &out] {
         let _ = c.shutdown(Shutdown::Both);
     }
-    let mut open = desk.open.lock().unwrap();
+    let mut open = desk.open.lock();
     for n in notes.into_iter().flatten() {
         open.remove(&n);
     }
@@ -743,7 +741,7 @@ mod tests {
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let end = io::copy(&mut c, &mut io::sink());
         assert!(!end.is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock));
-        assert!(p.desk.open.lock().unwrap().is_empty());
+        assert!(p.desk.open.lock().is_empty());
     }
 
     #[test]

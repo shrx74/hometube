@@ -2,12 +2,13 @@
 //! computer. Vesktop, Vencord and other clients open the same one. Off unless turned on.
 
 use crate::api::Video;
+use crate::locks::Mutex;
 use crate::store::Settings;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Where people make their own application, which Discord needs to know what to call this.
@@ -153,7 +154,7 @@ pub fn is_app_id(s: &str) -> bool {
 
 impl Discord {
     pub fn state(&self) -> State {
-        self.state.lock().unwrap().clone()
+        self.state.lock().clone()
     }
 
     /// Stops and takes the note off Discord.
@@ -362,7 +363,7 @@ fn message(a: Option<&Activity>, nonce: u64) -> Value {
 }
 
 fn run(rx: &Receiver<Option<Activity>>, id: &str, state: &Mutex<State>, places: &[PathBuf]) {
-    let say = |s: State| *state.lock().unwrap() = s;
+    let say = |s: State| *state.lock() = s;
     let mut pipe: Option<Pipe> = None;
     let mut wanted: Option<Activity> = None;
     let mut told = true;
@@ -532,7 +533,7 @@ mod tests {
         drop(tx);
         worker.join().unwrap();
         let got = server.join().unwrap();
-        assert_eq!(*state.lock().unwrap(), State::On("sam".into()));
+        assert_eq!(*state.lock(), State::On("sam".into()));
         assert_eq!(
             got.len(),
             2,

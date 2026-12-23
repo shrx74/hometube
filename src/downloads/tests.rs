@@ -70,7 +70,7 @@ fn finished_files_are_moved_found_and_deleted() {
 
     let (items, _) = scan(&root, &HashMap::new());
     let lib = Library::new(&Context::default());
-    lib.shelf.lock().unwrap().root = root.clone();
+    lib.shelf.lock().root = root.clone();
     lib.put(&root, items.clone());
     assert!(lib.find("jNQXAC9IVRw").is_some());
     assert!(lib.find_in_folder("List", "jNQXAC9IVRw").is_some());
@@ -177,7 +177,7 @@ fn playlist_batch_numbers_and_skips_existing() {
         folder: "My Playlist/01 - First".into(),
         ..Default::default()
     };
-    d.library.shelf.lock().unwrap().root = root.clone();
+    d.library.shelf.lock().root = root.clone();
     d.library.put(&root, vec![existing_item]);
 
     let mk = |id: &str, title: &str| Video {
@@ -557,7 +557,7 @@ says() {{ printf '\001M{{"title":"Talk","filepath":"%s"}}\n' "$1"; }}
 #[cfg(unix)]
 fn wait(d: &Downloads) {
     let since = Instant::now();
-    while !d.q.lock().unwrap().live.is_empty() {
+    while !d.q.lock().live.is_empty() {
         assert!(since.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -845,7 +845,7 @@ fn real(tag: &str, opts: DlOptions, hiccup: bool) -> (PathBuf, Vec<Item>) {
             d.pause(j[0].id);
             std::thread::sleep(Duration::from_millis(1500));
             assert_eq!(d.jobs()[0].state, State::Paused);
-            assert!(d.q.lock().unwrap().pids.is_empty(), "it really stopped");
+            assert!(d.q.lock().pids.is_empty(), "it really stopped");
             assert!(work_dir(&j[0]).is_dir(), "what was there is kept");
             // As after closing the app: the list is still there, and paused.
             let kept: SavedQueue =
@@ -946,7 +946,7 @@ fn real_webm_with_sponsor_chapters_and_cancel() {
     }
     let j = d.jobs()[0].clone();
     d.cancel(j.id);
-    while d.q.lock().unwrap().live.contains(&j.id) {
+    while d.q.lock().live.contains(&j.id) {
         assert!(since.elapsed() < Duration::from_secs(40));
         std::thread::sleep(Duration::from_millis(50));
     }
