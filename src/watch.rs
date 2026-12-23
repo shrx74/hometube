@@ -391,6 +391,12 @@ fn preview_middle(pointer: f32, wide: f32, screen: Rect) -> f32 {
     between(pointer, screen.left() + edge, screen.right() - edge)
 }
 
+/// Whether the rest of a video isn't coming any more. That can look as if it had ended; and when
+/// only the picture or only the sound broke off, the other goes on without it.
+fn broke_off(s: &crate::mpv::Status, lost: impl Fn() -> bool) -> bool {
+    s.loaded && s.dur - s.pos > 3.0 && lost()
+}
+
 /// The buttons under the picture that there is room for. Playing and the settings always stay.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Bar {
@@ -2144,11 +2150,8 @@ impl App {
         let mut next = false;
         let mut renew = false;
         if let Some(w) = &mut self.watch {
-            // A stream that broke off looks as if the video had ended.
-            let cut = s.ended
-                && !w.video.live
-                && s.dur - s.pos > 3.0
-                && w.playing.iter().any(|u| crate::stream::lost(u));
+            let lost = || w.playing.iter().any(|u| crate::stream::lost(u));
+            let cut = !w.video.live && broke_off(&s, lost);
             let may = !w.is_local
                 && !w.video.live
                 && w.details.ready().is_some_and(|d| !d.qualities.is_empty())
@@ -5291,6 +5294,24 @@ mod tests {
         preview_middle(400.0, f32::NAN, at(500.0));
         preview_middle(f32::NAN, 176.0, at(500.0));
     }
+    #[test]
+    fn a_picture_that_broke_off_is_noticed_while_the_sound_goes_on() {
+        let mut s = crate::mpv::Status {
+            loaded: true,
+            dur: 100.0,
+            pos: 40.0,
+            ..Default::default()
+        };
+        assert!(broke_off(&s, || true));
+        assert!(!broke_off(&s, || false));
+        s.ended = true;
+        assert!(broke_off(&s, || true), "it looks like the end");
+        s.pos = 98.0;
+        assert!(!broke_off(&s, || true), "it is the end");
+        s = Default::default();
+        assert!(!broke_off(&s, || true), "the next one hasn't begun");
+    }
+
     #[test]
     fn the_buttons_fit_under_a_narrow_picture() {
         let all = Bar {
