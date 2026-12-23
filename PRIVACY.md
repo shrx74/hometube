@@ -78,6 +78,8 @@ Settings › Advanced › **Proxy** takes HTTP, SOCKS5 and Tor (`socks5h://127.0
 - **Not covered:** your server on this computer and what it asks YouTube, installing, Discord's own
   program, and links that open in your browser.
 
+- **`NO_PROXY`** and the like, set on your computer for other programs, change nothing in this.
+
 These promises are checked on every change by `tools/leaks.py`, which runs the app against an
 invented internet and fails if anything arrives that shouldn't.
 
@@ -86,6 +88,10 @@ invented internet and fails if anything arrives that shouldn't.
 Subscriptions, history, playlists, notes, settings and stats are kept in HomeTube's own folder
 (`~/.local/share/hometube` on Linux, `%APPDATA%\HomeTube` on Windows), readable by your user only.
 Pictures and subtitles you have seen are kept in a cache.
+
+HomeTube also keeps a few copies of the library in the `backups` folder there: from each of the last
+five days it was used, and from before an update or a restore. What you delete from the history or
+the stats goes from them too.
 
 - **Save watch and search history** (Settings › Privacy) and **Stats** (Settings › Focus) can be
   turned off.

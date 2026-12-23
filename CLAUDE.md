@@ -50,15 +50,15 @@ the program from before (`--app`).
 |---|---|
 | Start | `main.rs` (options), `lock.rs` (password page, then the app), `one.rs` (one window) |
 | The app | `app.rs` (state, actions, bars, dialogs), `tabs.rs`, `kept.rs` (tabs that come back) |
-| Shared | `util.rs` (times, numbers, links, private files), `keys.rs` (shortcuts) |
+| Shared | `util.rs` (times, numbers, links, private files), `keys.rs` (shortcuts), `focus.rs` (what the keyboard has chosen), `bidi.rs` (Hebrew and Arabic) |
 | Pages | `pages.rs`, `watch.rs`, `settings_ui.rs`, `downloads_ui.rs`, `stats_ui.rs` |
 | Pieces of pages | `widgets.rs`, `rows.rs`, `theme.rs`, `motion.rs`, `scroll.rs`, `notes.rs`, `chat.rs`, `alerts.rs` |
 | Playing | `mpv.rs` (the engine), `stream.rs` (feeds it), `live.rs`, `preview.rs`, `ahead.rs`, `subtitles.rs`, `substyle.rs`, `media.rs` |
 | Every connection | `net.rs` (the one rule for all), `bridge.rs` (keeps mpv, ffmpeg and other players to it) |
 | The internet | `api.rs` (Invidious), `rss.rs`, `images.rs`, `sponsor.rs`, `dearrow.rs`, `updates.rs`, `discord.rs` |
-| Random broken input | `fuzz.rs` (tests only; `FUZZ=5000 cargo test fuzz` tries harder) |
+| Rough treatment | tests only: `fuzz.rs` (random broken input; `FUZZ=5000 cargo test fuzz` tries harder), `killed.rs` (killed while saving; the command is in it) |
 | Other programs | `downloads.rs` (yt-dlp, ffmpeg), `server.rs` (Docker) |
-| Kept on disk | `store.rs` (what the app sees), `db.rs` (SQLite), `vault.rs` (encryption), `import.rs`, `stats.rs`, `profile.rs`, `window.rs` |
+| Kept on disk | `store.rs` (what the app sees), `db.rs` (SQLite), `vault.rs` (encryption), `backups.rs` (copies it keeps by itself), `careful.rs` (reads what is damaged), `import.rs`, `stats.rs`, `profile.rs`, `window.rs` |
 
 - Drawing happens on one thread. Anything slow goes through `Fetch` or `Load` in `api.rs`.
 - Pages don't change things themselves; they push an `Act`, which `carry_out` in `app.rs` does.
