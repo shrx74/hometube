@@ -839,9 +839,7 @@ impl Player {
 
     /// Saves the current video frame (with subtitles) to `path`.
     pub fn screenshot_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
+        make_folder_for(path)?;
         let s = path.to_string_lossy().to_string();
         self.run(&["screenshot-to-file", &s, "subtitles"], false);
         Ok(())
@@ -880,6 +878,15 @@ impl Player {
         self.seen = no;
         Some(self.shared.frame.lock().take())
     }
+}
+
+/// Makes the folder a screenshot goes into.
+fn make_folder_for(path: &Path) -> Result<(), String> {
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Couldn't make the folder for screenshots: {e}"))
 }
 
 fn init_gl_render(
@@ -1507,6 +1514,18 @@ mod tests {
         assert_eq!(got(state), Some(vec![(2.0, 9.0), (20.0, 65.0)]));
         assert_eq!(got(r#"{"seekable-ranges":[]}"#), Some(vec![]));
         assert_eq!(got("nonsense"), None);
+    }
+
+    #[test]
+    fn a_screenshot_without_a_place_to_go_is_not_called_saved() {
+        let root = std::env::temp_dir().join(format!("hometube-shot-test-{}", std::process::id()));
+        assert_eq!(make_folder_for(&root.join("new").join("a.png")), Ok(()));
+        assert!(root.join("new").is_dir());
+        // A file is where the folder should be.
+        std::fs::write(root.join("file"), b"x").unwrap();
+        let said = make_folder_for(&root.join("file").join("a.png"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(said.is_err());
     }
 
     /// As in the header of mpv 0.32 to 0.34: three pointers, the last one for the extensions.
