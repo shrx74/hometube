@@ -2,7 +2,7 @@
 
 use crate::api::Video;
 use crate::backups::{self, Why};
-use crate::db::{Db, DbOp, FeedMeta};
+use crate::db::{Db, DbOp, FeedMeta, Trouble};
 use crate::sponsor::KINDS;
 use crate::vault::{Key, NewLock};
 use serde::{Deserialize, Serialize};
@@ -641,10 +641,15 @@ impl Store {
         store
     }
 
+    /// Whether there was a proxy or not is unknown, so nothing connects until somebody says.
+    pub fn proxy_lost(&self) -> bool {
+        self.data.settings.proxy.starts_with(UNREADABLE)
+    }
+
     /// Keeps a copy of what couldn't be read in the library, and says what it was.
     fn mind_unread(&mut self) {
         let unread = std::mem::take(&mut self.data.unread);
-        if self.read_only {
+        if self.read_only || self.unsaved() {
             return;
         }
         for (name, text) in unread.texts {
@@ -657,7 +662,7 @@ impl Store {
                 "Some settings couldn't be read: {}. They are back to the usual, or to the more private choice where that matters.",
                 unread.settings.join(", ")
             );
-            if self.data.settings.proxy.starts_with(UNREADABLE) {
+            if self.proxy_lost() {
                 said +=
                     " HomeTube connects to nothing until you have checked the proxy in Settings.";
             }
@@ -734,9 +739,34 @@ impl Store {
         done
     }
 
-    /// True when the library file can't be opened: this run starts empty and saves nothing.
+    /// True when the library can't be used: this run saves nothing.
     pub fn unsaved(&self) -> bool {
-        self.db.unsaved()
+        self.db.closed().is_some()
+    }
+
+    /// Why that is.
+    pub fn closed(&self) -> Option<&Trouble> {
+        self.db.closed()
+    }
+
+    /// Begins a new library with what could be read of the damaged one, which is kept.
+    pub fn mend(&mut self) -> Result<(), String> {
+        if self.read_only || self.closed() != Some(&Trouble::Damaged) {
+            return Err("There is nothing to mend.".into());
+        }
+        crate::db::put_aside(&self.dir)?;
+        let (db, _) = Db::open(&self.dir, false, self.key.as_ref());
+        self.db = db;
+        if self.unsaved() {
+            return Err("A new library couldn't be made.".into());
+        }
+        self.db.send(DbOp::ReplaceAll(Box::new(self.data.clone())));
+        self.settings_dirty = false;
+        if self.db.flush() {
+            Ok(())
+        } else {
+            Err(self.why_not_saved())
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -2753,5 +2783,46 @@ mod tests {
         drop(s);
         assert_eq!(Store::open(&dir, false, None).accounts.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_library_goes_on_with_what_is_left() {
+        for password in [false, true] {
+            let dir = tmp_dir("mend");
+            let mut s = Store::open(&dir, false, None);
+            for i in 0..200 {
+                s.toggle_sub(Sub {
+                    id: format!("UC{i}"),
+                    ..Default::default()
+                });
+            }
+            s.searched("a word");
+            assert!(s.all_saved());
+            drop(s);
+            sql(&dir, "DROP TABLE searches;");
+            if password {
+                // The encrypted one holds the same damage.
+                let new = crate::vault::prepare(&dir, "a password", &Default::default()).unwrap();
+                crate::db::seal_dir(&dir, &new.key).unwrap();
+                new.save(&dir).unwrap();
+                crate::db::drop_readable(&dir).unwrap();
+            }
+            let key = || password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            let mut s = Store::open(&dir, false, key());
+            assert_eq!(s.closed(), Some(&Trouble::Damaged));
+            assert_eq!(s.data.subs.len(), 200, "what can be read is shown");
+            s.mend().unwrap();
+            assert!(!s.unsaved());
+            s.new_list("After", None);
+            drop(s);
+            let kept = std::fs::read_dir(dir.join("backups")).unwrap().count();
+            assert!(kept > 0, "the damaged file is kept");
+            let s = Store::open(&dir, false, key());
+            assert!(!s.unsaved());
+            assert_eq!((s.data.subs.len(), s.data.lists.len()), (200, 1));
+            assert_eq!(dir.join("library.db").exists(), !password);
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

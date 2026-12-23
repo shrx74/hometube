@@ -1,6 +1,7 @@
 //! The window: top bar, side menu, moving between pages, and carrying out what was pressed.
 
 use crate::api::*;
+use crate::db::Trouble;
 use crate::dearrow::DeArrowCache;
 use crate::downloads::{self, Downloads, Rules};
 use crate::downloads_ui::Sheet;
@@ -215,6 +216,8 @@ pub enum Dialog {
     RenameProfile(String),
     DeleteGroup(String),
     ImportSubs(Vec<Sub>),
+    /// The library can't be used, and what can be done about it.
+    Closed(Trouble),
     /// What happened to the library. It stays until it is closed.
     Notes(Vec<String>),
     /// A backup, and what of it can't be taken over.
@@ -422,12 +425,6 @@ impl App {
         if locked {
             crate::lock::make_private(&crate::vault::private_cache());
         }
-        let toast = store.unsaved().then(|| {
-            (
-                "Your library couldn't be opened, so nothing is saved this time. Check that the disk isn't full or read-only, then restart HomeTube.".into(),
-                -1.0,
-            )
-        });
         // Respect the OS display scaling (`native_pixels_per_point`) and apply any user zoom on top.
         let zoom = opts
             .zoom
@@ -577,7 +574,7 @@ impl App {
             account_avatars: HashMap::new(),
             account_counts_cache: HashMap::new(),
             choosing_for: None,
-            toast,
+            toast: None,
             undo: None,
             told_unsaved: None,
             note_timed: false,
@@ -629,6 +626,7 @@ impl App {
             // Usually long gone, unless HomeTube was cut off while the password was being set.
             app.clear_watched_traces();
         }
+        app.look_at_library();
         let first = app.opts.open.clone();
         app.downloads.library.look(&app.download_root(), 0);
         app.open_tabs(ctx, first.as_deref());
@@ -2701,6 +2699,12 @@ impl App {
                     out
                 };
                 let two = |ui: &mut Ui, ok: &str, enabled: bool| either(ui, "Cancel", ok, enabled);
+                let ok = |ui: &mut Ui| {
+                    ui.add_space(16.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
+                    let at = pos2(r.right() - pill_width(ui, false, "OK"), r.top());
+                    pill(ui, at, None, "OK", Tone::Strong, &pal).clicked()
+                };
                 match &dialog {
                     Dialog::Password(what) => keep = self.password_dialog(ui, *what),
                     Dialog::ClearStats => {
@@ -3074,15 +3078,49 @@ impl App {
                             keep = false;
                         }
                     }
+                    Dialog::Closed(why) => {
+                        let words = match why {
+                            Trouble::Blocked(e) => {
+                                title(ui, "Your library can't be opened");
+                                format!("Nothing is saved this time, because {e}. Check that the disk isn't full or read-only, then restart HomeTube.")
+                            }
+                            Trouble::NoLock => {
+                                title(ui, "Your library can't be opened");
+                                "It is encrypted, but \"lock.json\" is missing from HomeTube's folder. Without that file no password opens it. Put it back if you have a copy, then restart HomeTube. Nothing is saved this time.".into()
+                            }
+                            Trouble::Damaged => {
+                                title(ui, "Your library is damaged");
+                                let left = crate::import::contents(&self.store.data);
+                                format!("Its file can't be read completely. What is left: {left}. You can go on with that. The damaged file is kept in the \"backups\" folder in HomeTube's folder. Until you choose, nothing is saved.")
+                            }
+                        };
+                        note(ui, &words, &pal);
+                        if self.store.proxy_lost() {
+                            ui.add_space(8.0);
+                            note(ui, "Your settings can't be read either, so HomeTube connects to nothing until you have checked the proxy in Settings.", &pal);
+                        }
+                        if *why == Trouble::Damaged {
+                            if let Some(yes) = either(ui, "Not now", "Keep what's left", true) {
+                                if yes {
+                                    let said = match self.store.mend() {
+                                        Ok(()) => "Your library is saved again".to_string(),
+                                        Err(e) => e,
+                                    };
+                                    self.toast(&said);
+                                }
+                                keep = false;
+                            }
+                        } else {
+                            keep = !ok(ui);
+                        }
+                    }
                     Dialog::Notes(notes) => {
                         title(ui, "About your library");
                         for n in notes {
                             note(ui, n, &pal);
                             ui.add_space(8.0);
                         }
-                        let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
-                        let at = pos2(r.right() - pill_width(ui, false, "OK"), r.top());
-                        keep = !pill(ui, at, None, "OK", Tone::Strong, &pal).clicked();
+                        keep = !ok(ui);
                     }
                     Dialog::Restore(data, sifted) => {
                         title(ui, "Replace your library?");
@@ -3335,6 +3373,13 @@ impl App {
         }
         if let Some((data, kept)) = restore {
             self.restore(ctx, *data, &kept);
+        }
+    }
+
+    /// Says so if the library that was just opened can't be used.
+    fn look_at_library(&mut self) {
+        if let Some(why) = self.store.closed() {
+            self.dialog = Some(Dialog::Closed(why.clone()));
         }
     }
 

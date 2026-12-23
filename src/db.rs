@@ -6,7 +6,7 @@ use crate::backups::Why;
 use crate::store::{BlockedChannel, Data, List, Note, Profile, Seen, Settings, Sub};
 use crate::vault::{self, Key};
 use rusqlite::{params, Connection, OpenFlags};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -102,6 +102,32 @@ pub enum DbOp {
     Shutdown,
 }
 
+/// Why a library isn't used. Nothing is written to it then.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trouble {
+    /// Its file can't be opened, or not for writing.
+    Blocked(String),
+    /// Parts of it can't be read.
+    Damaged,
+    /// It is encrypted, but the lock that goes with it is gone.
+    NoLock,
+}
+
+impl Trouble {
+    fn of(e: &rusqlite::Error) -> Self {
+        if is_damage(e) {
+            Self::Damaged
+        } else {
+            Self::Blocked(in_words(e))
+        }
+    }
+}
+
+fn is_damage(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
+}
+
 /// How often saving is tried again while it doesn't work.
 const AGAIN: Duration = Duration::from_secs(5);
 
@@ -148,6 +174,9 @@ fn in_words(e: &rusqlite::Error) -> String {
         Some(DiskFull) => "the disk is full".into(),
         Some(DatabaseBusy | DatabaseLocked) => "another program is using the library".into(),
         Some(ReadOnly | CannotOpen | PermissionDenied) => "its file can't be written".into(),
+        Some(DatabaseCorrupt | NotADatabase) => {
+            "its file is damaged. Restart HomeTube to mend it".into()
+        }
         _ => e.to_string(),
     }
 }
@@ -190,9 +219,19 @@ impl Waiting {
 fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving) {
     let mut waiting = Waiting::default();
     let mut all_done = 0;
+    // Once the file turns out to be damaged nothing more goes into it.
+    let stopped = std::cell::Cell::new(false);
     let go = |conn: &mut Connection, waiting: &mut Waiting, seen: u64| -> bool {
         while let Some(op) = waiting.0.front() {
+            if stopped.get() {
+                return false;
+            }
             match apply_op(conn, op) {
+                Err(e) if is_damage(&e) => {
+                    saving.set(Some(in_words(&e)));
+                    stopped.set(true);
+                    return false;
+                }
                 Err(e) if may_pass(&e) => {
                     saving.set(Some(in_words(&e)));
                     return false;
@@ -255,7 +294,7 @@ pub struct Db {
     read_only: bool,
     tx: Option<Sender<DbOp>>,
     worker: Option<JoinHandle<()>>,
-    broken: bool,
+    closed: Option<Trouble>,
     locked: bool,
     saving: Arc<Saving>,
 }
@@ -271,31 +310,35 @@ impl Db {
         let path = dir.join(DB_FILE);
         let legacy = dir.join(LEGACY_FILE);
 
-        if read_only {
-            let data = if path.exists() {
-                open_ro(&path)
-                    .ok()
-                    .and_then(|c| load_all(&c).ok())
-                    .unwrap_or_default()
-            } else if legacy.exists() {
-                parse_legacy_json(&legacy).unwrap_or_default()
-            } else {
-                Data::default()
-            };
-            return (Self::without_file(path, false), data);
+        let exists = path.exists();
+        if !exists && dir.join(VAULT_FILE).exists() {
+            // Encrypted, and the lock that goes with it is gone: never start a new one over it.
+            return Self::not_used(path, Trouble::NoLock, unknown());
+        }
+        if exists {
+            // Looked through before anything is written, not even an empty table.
+            let look = open_ro(&path).map_err(|e| Trouble::of(&e));
+            match look.map(|c| view(&c)) {
+                Err(t) => return Self::not_used(path, t, unknown()),
+                Ok((data, Some(t))) => return Self::not_used(path, t, data),
+                Ok((data, None)) if read_only => return (Self::without_file(path, None), data),
+                Ok(_) => {}
+            }
+        } else if read_only {
+            let data = parse_legacy_json(&legacy).unwrap_or_default();
+            return (Self::without_file(path, None), data);
         }
 
         let _ = std::fs::create_dir_all(dir);
-        if !path.exists() && dir.join(VAULT_FILE).exists() {
-            // Encrypted, and the lock that goes with it is gone: never start a new one over it.
-            return (Self::without_file(path, true), Data::default());
-        }
-        let needs_migration = !path.exists() && legacy.exists();
-
+        let needs_migration = !exists && legacy.exists();
         let conn = match open_rw(&path) {
             Ok(c) => c,
-            Err(_) => {
-                return (Self::without_file(path, true), Data::default());
+            Err(e) => {
+                if !exists {
+                    // Half a new library would look like a damaged one next time.
+                    remove_db(&path);
+                }
+                return Self::not_used(path, Trouble::of(&e), unknown());
             }
         };
 
@@ -315,7 +358,10 @@ impl Db {
             }
         }
 
-        let data = load_all(&conn).unwrap_or_default();
+        let (data, trouble) = view(&conn);
+        if let Some(t) = trouble {
+            return Self::not_used(path, t, data);
+        }
 
         let (tx, rx) = mpsc::channel::<DbOp>();
         let saving = Arc::new(Saving::default());
@@ -328,7 +374,7 @@ impl Db {
                 read_only: false,
                 tx: Some(tx),
                 worker: Some(worker),
-                broken: false,
+                closed: None,
                 locked: false,
                 saving,
             },
@@ -336,14 +382,18 @@ impl Db {
         )
     }
 
-    /// Nothing is written: only for looking, or because the file can't be opened.
-    fn without_file(path: PathBuf, broken: bool) -> Self {
+    fn not_used(path: PathBuf, why: Trouble, data: Data) -> (Self, Data) {
+        (Self::without_file(path, Some(why)), data)
+    }
+
+    /// Nothing is written: only for looking, or because the library can't be used.
+    fn without_file(path: PathBuf, closed: Option<Trouble>) -> Self {
         Self {
             path,
             read_only: true,
             tx: None,
             worker: None,
-            broken,
+            closed,
             locked: false,
             saving: Default::default(),
         }
@@ -360,20 +410,30 @@ impl Db {
         // Not encrypted yet, because there was no room for that so far.
         let still_readable = !path.exists() && plain.exists();
         let conn = if path.exists() {
-            read_vault(&path, key)
+            match std::fs::read(&path) {
+                Err(e) => return Self::not_used(path, Trouble::Blocked(e.to_string()), unknown()),
+                // The key is the right one, or nobody would have come this far.
+                Ok(sealed) => vault::unseal(key, FOR_LIBRARY, &sealed)
+                    .ok_or_else(|| "damaged".to_string())
+                    .and_then(|img| from_image(&img)),
+            }
         } else if still_readable {
             image_of_file(&plain).and_then(|img| from_image(&img))
         } else {
-            Connection::open_in_memory()
-                .map_err(|e| e.to_string())
-                .and_then(|c| init_schema(&c).map(|_| c).map_err(|e| e.to_string()))
+            Connection::open_in_memory().map_err(|e| e.to_string())
         };
         let Ok(mut conn) = conn else {
-            return (Self::without_file(path, true), Data::default());
+            return Self::not_used(path, Trouble::Damaged, unknown());
         };
-        let data = load_all(&conn).unwrap_or_default();
-        if read_only {
-            return (Self::without_file(path, false), data);
+        let (mut data, mut trouble) = view(&conn);
+        if trouble.is_none() && !read_only {
+            match init_schema(&conn) {
+                Ok(()) => (data, trouble) = view(&conn),
+                Err(e) => trouble = Some(Trouble::of(&e)),
+            }
+        }
+        if trouble.is_some() || read_only {
+            return (Self::without_file(path, trouble), data);
         }
         let (tx, rx) = mpsc::channel::<DbOp>();
         let (to, key) = (path.clone(), key.clone());
@@ -427,6 +487,16 @@ impl Db {
                         };
                         asked += 1;
                         if let Err(e) = apply_op(&mut conn, &op) {
+                            if is_damage(&e) {
+                                // What is in memory is spoilt; the file is not.
+                                seen.set(Some(in_words(&e)));
+                                for op in rx {
+                                    if let DbOp::Shutdown = op {
+                                        break;
+                                    }
+                                }
+                                return;
+                            }
                             *seen.lost.lock().unwrap() = Some(in_words(&e));
                         }
                         let at = Instant::now() + Duration::from_secs(wait);
@@ -444,7 +514,7 @@ impl Db {
                 read_only: false,
                 tx: Some(tx),
                 worker: Some(worker),
-                broken: false,
+                closed: None,
                 locked: true,
                 saving,
             },
@@ -464,9 +534,9 @@ impl Db {
         rx.recv().ok()
     }
 
-    /// The library couldn't be opened, so nothing from this run will be kept.
-    pub fn unsaved(&self) -> bool {
-        self.broken
+    /// Why the library isn't used. Nothing from this run will be kept then.
+    pub fn closed(&self) -> Option<&Trouble> {
+        self.closed.as_ref()
     }
 
     pub fn send(&self, op: DbOp) {
@@ -560,7 +630,6 @@ fn from_image(img: &[u8]) -> Result<Connection, String> {
     let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
     conn.deserialize_read_exact("main", img, img.len(), false)
         .map_err(|e| e.to_string())?;
-    init_schema(&conn).map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -583,14 +652,57 @@ pub fn can_be_read(dir: &Path, key: Option<&Key>) -> bool {
     dir.join(DB_FILE).exists() || key.is_some_and(|k| read_vault(&dir.join(VAULT_FILE), k).is_ok())
 }
 
-/// The readable library as one piece, with what its write-ahead log still holds.
+/// The readable library as one piece, with what its write-ahead log still holds. A damaged one
+/// comes as it is.
 fn image_of_file(plain: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
-    let from = open_rw(plain).map_err(|e| e.to_string())?;
-    let mut mem = Connection::open_in_memory().map_err(|e| e.to_string())?;
-    rusqlite::backup::Backup::new(&from, &mut mem)
-        .and_then(|b| b.run_to_completion(1000, Duration::ZERO, None))
-        .map_err(|e| e.to_string())?;
-    image_of(&mut mem)
+    let copied = || -> rusqlite::Result<Connection> {
+        let from = Connection::open_with_flags(plain, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        from.busy_timeout(Duration::from_secs(5))?;
+        let mut mem = Connection::open_in_memory()?;
+        rusqlite::backup::Backup::new(&from, &mut mem)?.run_to_completion(
+            1000,
+            Duration::ZERO,
+            None,
+        )?;
+        Ok(mem)
+    };
+    match copied() {
+        Ok(mut mem) => image_of(&mut mem),
+        Err(e) if is_damage(&e) => std::fs::read(plain)
+            .map(zeroize::Zeroizing::new)
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(in_words(&e)),
+    }
+}
+
+/// Moves a library that can't be used into the folder with the copies, so that a new one can
+/// begin in its place.
+pub fn put_aside(dir: &Path) -> Result<(), String> {
+    let path = dir.join(DB_FILE);
+    if path.exists() {
+        let to = crate::backups::set_aside(dir, &path)?;
+        for end in ["-wal", "-shm"] {
+            let part = path.with_file_name(format!("{DB_FILE}{end}"));
+            let mut name = to.clone().into_os_string();
+            name.push(end);
+            // Named like the library it belongs to, or SQLite wouldn't find it.
+            if part.exists() {
+                std::fs::rename(&part, name).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    let path = dir.join(VAULT_FILE);
+    if path.exists() {
+        crate::backups::set_aside(dir, &path)?;
+    }
+    Ok(())
+}
+
+/// Deletes a library's file and what belongs to it.
+fn remove_db(path: &Path) {
+    for end in ["-wal", "-shm", ""] {
+        let _ = std::fs::remove_file(path.with_file_name(format!("{DB_FILE}{end}")));
+    }
 }
 
 /// First step of setting a password: writes the encrypted library beside the readable one and
@@ -645,8 +757,10 @@ pub fn finish_sealing(dir: &Path, key: &Key) -> Result<Option<&'static str>, Str
             Ok(sealed) => {
                 let image = image_of_file(&plain)?;
                 if !same_content(&from_image(&image)?, &sealed) {
-                    let data = load_all(&from_image(&image)?).map_err(|e| e.to_string())?;
-                    crate::backups::keep(dir, Some(key), Why::Found, &data)?;
+                    match view(&from_image(&image)?) {
+                        (data, None) => crate::backups::keep(dir, Some(key), Why::Found, &data)?,
+                        _ => crate::backups::keep_raw(dir, key, DB_FILE, &image)?,
+                    };
                     note = Some("A readable library lay beside your encrypted one. HomeTube encrypted it and put it in the \"backups\" folder.");
                 }
             }
@@ -715,10 +829,10 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
             }
         }
         vault::write_whole(&plain, &img).map_err(|e| e.to_string())?;
-        open_rw(&plain)
-            .and_then(|c| c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)))
-            .map_err(|e| e.to_string())
-            .and_then(|s| if s == "ok" { Ok(()) } else { Err(s) })?;
+        let back = zeroize::Zeroizing::new(std::fs::read(&plain).map_err(|e| e.to_string())?);
+        if *back != *img {
+            return Err("The readable library didn't read back the same.".into());
+        }
     }
     let old = dir.join(VAULT_BACKUP);
     if let Ok(sealed) = std::fs::read(&old) {
@@ -759,6 +873,72 @@ fn open_ro(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     conn.busy_timeout(std::time::Duration::from_secs(2))?;
     Ok(conn)
+}
+
+/// The tables every released version made.
+const TABLES: [&str; 15] = [
+    "settings",
+    "profiles",
+    "subscriptions",
+    "profile_subscriptions",
+    "history",
+    "liked",
+    "watch_later",
+    "playlists",
+    "playlist_items",
+    "searches",
+    "feed_cache",
+    "feed_meta",
+    "blocked_channels",
+    "blocked_keywords",
+    "sponsor_allowlist",
+];
+
+/// Whether a library is whole. One that is still empty is, too.
+fn examine(conn: &Connection) -> Result<(), Trouble> {
+    let look = || -> rusqlite::Result<bool> {
+        let tables = tables_in(conn)?;
+        let empty = tables.is_empty() && conn.path().is_none_or(|p| !is_blank(Path::new(p)));
+        let said: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        let all = TABLES.iter().all(|t| tables.contains(*t));
+        Ok(said == "ok" && (empty || all))
+    };
+    match look() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Trouble::Damaged),
+        Err(e) => Err(Trouble::of(&e)),
+    }
+}
+
+/// SQLite never leaves a library with nothing at all in its file.
+fn is_blank(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path.metadata().is_ok_and(|m| m.len() == 0)
+}
+
+fn tables_in(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+/// What a library that can't be read counts as: nothing in it, and settings that give away
+/// nothing, because nobody knows what was chosen.
+fn unknown() -> Data {
+    Data {
+        settings: Settings::read("").0,
+        ..Default::default()
+    }
+}
+
+/// Everything in a library that can be read, and what is wrong with it.
+fn view(conn: &Connection) -> (Data, Option<Trouble>) {
+    let state = examine(conn);
+    let (data, bad) = load_all(conn);
+    match state {
+        Ok(()) if bad > 0 => (data, Some(Trouble::Damaged)),
+        Ok(()) => (data, None),
+        Err(t) => (data, Some(t)),
+    }
 }
 
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -881,183 +1061,213 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
-    let mut data = Data::default();
-
-    let kept = |name: &str| -> Option<String> {
-        let mut st = conn
-            .prepare("SELECT CAST(value AS BLOB) FROM settings WHERE key = ?1")
-            .ok()?;
-        // Whatever it is: a text that is damaged isn't a text that isn't there.
-        let bytes: Vec<u8> = st.query_row(params![name], |r| r.get(0)).ok()?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
-    };
-    if let Some(json) = kept("app") {
-        let bad;
-        (data.settings, bad) = Settings::read(&json);
-        if !bad.is_empty() {
-            data.unread.settings = bad;
-            data.unread.texts.push(("app-unread", json));
+/// Reads rows one by one and counts those that can't be read. A table that isn't there yet has
+/// none.
+fn rows<T>(
+    conn: &Connection,
+    bad: &mut usize,
+    sql: &str,
+    one: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Vec<T> {
+    let mut out = Vec::new();
+    let mut read = || -> rusqlite::Result<()> {
+        let mut st = conn.prepare(sql)?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            match one(r) {
+                Ok(t) => out.push(t),
+                Err(_) => *bad += 1,
+            }
         }
+        Ok(())
+    };
+    match read() {
+        Err(e) if e.to_string().starts_with("no such table") => {}
+        Err(_) => *bad += 1,
+        Ok(()) => {}
     }
-    data.tabs = kept("tabs").unwrap_or_default();
-    if let Some(json) = kept("alerts") {
+    out
+}
+
+/// The video a row holds as text.
+fn video_at(r: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Video> {
+    let text: String = r.get(column)?;
+    serde_json::from_str(&text).map_err(|e| {
+        let kind = rusqlite::types::Type::Text;
+        rusqlite::Error::FromSqlConversionFailure(column, kind, Box::new(e))
+    })
+}
+
+/// All that can be read, and how many things can't.
+fn load_all(conn: &Connection) -> (Data, usize) {
+    let mut data = Data::default();
+    let mut bad = 0;
+
+    // Whatever it is: a text that is damaged isn't a text that isn't there.
+    let mut kept: HashMap<String, String> = rows(
+        conn,
+        &mut bad,
+        "SELECT key, CAST(value AS BLOB) FROM settings",
+        |r| {
+            let text: Vec<u8> = r.get(1)?;
+            Ok((r.get(0)?, String::from_utf8_lossy(&text).into_owned()))
+        },
+    )
+    .into_iter()
+    .collect();
+    match kept.remove("app") {
+        Some(json) => {
+            let unread;
+            (data.settings, unread) = Settings::read(&json);
+            if !unread.is_empty() {
+                data.unread.settings = unread;
+                data.unread.texts.push(("app-unread", json));
+            }
+        }
+        // Perhaps there were none. Perhaps they are what is damaged.
+        None if bad > 0 || examine(conn).is_err() => data.settings = unknown().settings,
+        None => {}
+    }
+    data.tabs = kept.remove("tabs").unwrap_or_default();
+    if let Some(json) = kept.remove("alerts") {
         let v = serde_json::from_str(&json).unwrap_or_default();
-        let bad;
-        (data.alerts, bad) = crate::careful::read(&v);
-        if !bad.is_empty() {
-            data.unread.things += bad.len();
+        let unread;
+        (data.alerts, unread) = crate::careful::read(&v);
+        if !unread.is_empty() {
+            data.unread.things += unread.len();
             data.unread.texts.push(("alerts-unread", json));
         }
     }
 
-    if let Ok(mut st) =
-        conn.prepare("SELECT channel_id, name, avatar FROM subscriptions ORDER BY LOWER(name) ASC")
-    {
-        if let Ok(rows) = st.query_map([], |r| {
+    data.subs = rows(
+        conn,
+        &mut bad,
+        "SELECT channel_id, name, avatar FROM subscriptions ORDER BY LOWER(name) ASC",
+        |r| {
             Ok(Sub {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 avatar: r.get(2)?,
             })
-        }) {
-            data.subs = rows.flatten().collect();
-        }
-    }
+        },
+    );
 
     let mut profile_map: HashMap<String, Vec<String>> = HashMap::new();
-    if let Ok(mut st) = conn.prepare("SELECT profile_id, channel_id FROM profile_subscriptions") {
-        if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        {
-            for (pid, cid) in rows.flatten() {
-                profile_map.entry(pid).or_default().push(cid);
-            }
-        }
+    for (pid, cid) in rows(
+        conn,
+        &mut bad,
+        "SELECT profile_id, channel_id FROM profile_subscriptions",
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ) {
+        profile_map.entry(pid).or_default().push(cid);
     }
-    if let Ok(mut st) = conn
-        .prepare("SELECT id, name, color_idx FROM profiles ORDER BY position ASC, LOWER(name) ASC")
-    {
-        if let Ok(rows) = st.query_map([], |r| {
-            let id: String = r.get(0)?;
+    data.profiles = rows(
+        conn,
+        &mut bad,
+        "SELECT id, name, color_idx FROM profiles ORDER BY position ASC, LOWER(name) ASC",
+        |r| {
             Ok(Profile {
-                channels: profile_map.remove(&id).unwrap_or_default(),
-                id,
+                id: r.get(0)?,
                 name: r.get(1)?,
                 color_idx: r.get::<_, i64>(2)?.max(0) as usize,
+                channels: Vec::new(),
             })
-        }) {
-            data.profiles = rows.flatten().collect();
-        }
+        },
+    );
+    for p in &mut data.profiles {
+        p.channels = profile_map.remove(&p.id).unwrap_or_default();
     }
 
-    if let Ok(mut st) =
-        conn.prepare("SELECT video_json, pos, watched, at FROM history ORDER BY at DESC LIMIT 3000")
-    {
-        if let Ok(rows) = st.query_map([], |r| {
-            let vj: String = r.get(0)?;
-            let pos: f64 = r.get(1)?;
-            let watched: i64 = r.get(2)?;
-            let at: i64 = r.get(3)?;
-            Ok((vj, pos, watched != 0, at))
-        }) {
-            for (vj, pos, watched, at) in rows.flatten() {
-                if let Ok(video) = serde_json::from_str::<Video>(&vj) {
-                    data.history.push(Seen {
-                        video,
-                        at,
-                        pos,
-                        watched,
-                    });
-                }
-            }
-        }
-    }
+    data.history = rows(
+        conn,
+        &mut bad,
+        "SELECT video_json, pos, watched, at FROM history ORDER BY at DESC LIMIT 3000",
+        |r| {
+            Ok(Seen {
+                video: video_at(r, 0)?,
+                pos: r.get(1)?,
+                watched: r.get::<_, i64>(2)? != 0,
+                at: r.get(3)?,
+            })
+        },
+    );
+    data.liked = rows(
+        conn,
+        &mut bad,
+        "SELECT video_json FROM liked ORDER BY added_at DESC",
+        |r| video_at(r, 0),
+    );
+    data.later = rows(
+        conn,
+        &mut bad,
+        "SELECT video_json FROM watch_later ORDER BY added_at DESC",
+        |r| video_at(r, 0),
+    );
 
-    if let Ok(mut st) = conn.prepare("SELECT video_json FROM liked ORDER BY added_at DESC") {
-        if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
-            data.liked = rows
-                .flatten()
-                .filter_map(|vj| serde_json::from_str::<Video>(&vj).ok())
-                .collect();
-        }
-    }
-
-    if let Ok(mut st) = conn.prepare("SELECT video_json FROM watch_later ORDER BY added_at DESC") {
-        if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
-            data.later = rows
-                .flatten()
-                .filter_map(|vj| serde_json::from_str::<Video>(&vj).ok())
-                .collect();
-        }
-    }
-
-    if let Ok(mut st) = conn.prepare("SELECT id, name FROM playlists ORDER BY created_at DESC") {
-        let lists: Vec<(String, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map(|r| r.flatten().collect())
-            .unwrap_or_default();
-        for (id, name) in lists {
-            let mut videos = Vec::new();
-            if let Ok(mut ist) = conn.prepare(
-                "SELECT video_json FROM playlist_items WHERE playlist_id = ?1 ORDER BY position ASC",
-            ) {
-                if let Ok(rows) = ist.query_map(params![id], |r| r.get::<_, String>(0)) {
-                    videos = rows
-                        .flatten()
-                        .filter_map(|vj| serde_json::from_str::<Video>(&vj).ok())
-                        .collect();
-                }
-            }
-            data.lists.push(List { id, name, videos });
-        }
-    }
-
-    if let Ok(mut st) =
-        conn.prepare("SELECT query FROM searches ORDER BY used_at DESC, rowid DESC LIMIT 40")
-    {
-        if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
-            data.searches = rows.flatten().collect();
-        }
-    }
-
-    if let Ok(mut st) =
-        conn.prepare("SELECT channel_id, name FROM blocked_channels ORDER BY added_at DESC")
-    {
-        if let Ok(rows) = st.query_map([], |r| {
-            Ok(BlockedChannel {
+    data.lists = rows(
+        conn,
+        &mut bad,
+        "SELECT id, name FROM playlists ORDER BY created_at DESC",
+        |r| {
+            Ok(List {
                 id: r.get(0)?,
                 name: r.get(1)?,
+                videos: Vec::new(),
             })
-        }) {
-            data.blocked_channels = rows.flatten().collect();
+        },
+    );
+    let place: HashMap<String, usize> = data
+        .lists
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (l.id.clone(), i))
+        .collect();
+    for (list, video) in rows(
+        conn,
+        &mut bad,
+        "SELECT playlist_id, video_json FROM playlist_items ORDER BY playlist_id, position ASC",
+        |r| Ok((r.get::<_, String>(0)?, video_at(r, 1)?)),
+    ) {
+        if let Some(i) = place.get(&list) {
+            data.lists[*i].videos.push(video);
         }
     }
 
-    if let Ok(mut st) =
-        conn.prepare("SELECT keyword FROM blocked_keywords ORDER BY LOWER(keyword) ASC")
-    {
-        if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
-            data.blocked_keywords = rows.flatten().collect();
-        }
-    }
-
-    if let Ok(mut st) =
-        conn.prepare("SELECT channel_id, name FROM sponsor_allowlist ORDER BY LOWER(name) ASC")
-    {
-        if let Ok(rows) = st.query_map([], |r| {
-            Ok(BlockedChannel {
-                id: r.get(0)?,
-                name: r.get(1)?,
-            })
-        }) {
-            data.sponsor_allowlist = rows.flatten().collect();
-        }
-    }
-
-    if let Ok(mut st) =
-        conn.prepare("SELECT id, video_id, at, text, made FROM notes ORDER BY made ASC")
-    {
-        if let Ok(rows) = st.query_map([], |r| {
+    data.searches = rows(
+        conn,
+        &mut bad,
+        "SELECT query FROM searches ORDER BY used_at DESC, rowid DESC LIMIT 40",
+        |r| r.get(0),
+    );
+    let channel = |r: &rusqlite::Row<'_>| {
+        Ok(BlockedChannel {
+            id: r.get(0)?,
+            name: r.get(1)?,
+        })
+    };
+    data.blocked_channels = rows(
+        conn,
+        &mut bad,
+        "SELECT channel_id, name FROM blocked_channels ORDER BY added_at DESC",
+        channel,
+    );
+    data.blocked_keywords = rows(
+        conn,
+        &mut bad,
+        "SELECT keyword FROM blocked_keywords ORDER BY LOWER(keyword) ASC",
+        |r| r.get(0),
+    );
+    data.sponsor_allowlist = rows(
+        conn,
+        &mut bad,
+        "SELECT channel_id, name FROM sponsor_allowlist ORDER BY LOWER(name) ASC",
+        channel,
+    );
+    data.notes = rows(
+        conn,
+        &mut bad,
+        "SELECT id, video_id, at, text, made FROM notes ORDER BY made ASC",
+        |r| {
             Ok(Note {
                 id: r.get(0)?,
                 video: r.get(1)?,
@@ -1065,14 +1275,13 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
                 text: r.get(3)?,
                 made: r.get(4)?,
             })
-        }) {
-            data.notes = rows.flatten().collect();
-        }
-    }
-    if let Ok(mut st) =
-        conn.prepare("SELECT day, kind, key, name, amount FROM stats ORDER BY day ASC")
-    {
-        if let Ok(rows) = st.query_map([], |r| {
+        },
+    );
+    data.stats = rows(
+        conn,
+        &mut bad,
+        "SELECT day, kind, key, name, amount FROM stats ORDER BY day ASC",
+        |r| {
             Ok(crate::stats::Row {
                 day: r.get(0)?,
                 kind: r.get(1)?,
@@ -1080,12 +1289,9 @@ fn load_all(conn: &Connection) -> rusqlite::Result<Data> {
                 name: r.get(3)?,
                 amount: r.get(4)?,
             })
-        }) {
-            data.stats = rows.flatten().collect();
-        }
-    }
-
-    Ok(data)
+        },
+    );
+    (data, bad)
 }
 
 fn load_feed_cache_conn(conn: &Connection, channel_ids: &[String]) -> rusqlite::Result<Vec<Video>> {
@@ -1742,7 +1948,7 @@ mod tests {
         // A folder where the file should be.
         std::fs::create_dir_all(dir.join(DB_FILE)).unwrap();
         let (db, data) = Db::open(&dir, false, None);
-        assert!(db.unsaved());
+        assert!(db.closed().is_some());
         assert!(data.history.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1869,12 +2075,12 @@ mod tests {
         let before = std::fs::read(dir.join(VAULT_FILE)).unwrap();
         let wrong: Key = std::sync::Arc::new(zeroize::Zeroizing::new([4; 32]));
         let (db, data) = Db::open(&dir, false, Some(&wrong));
-        assert!(db.unsaved() && data.later.is_empty());
+        assert!(db.closed().is_some() && data.later.is_empty());
         db.send(DbOp::ClearHistory);
         drop(db);
         // Neither does opening it as if there were no lock.
         let (db, _) = Db::open(&dir, false, None);
-        assert!(db.unsaved());
+        assert!(db.closed().is_some());
         drop(db);
         assert_eq!(std::fs::read(dir.join(VAULT_FILE)).unwrap(), before);
 
@@ -1995,5 +2201,89 @@ mod tests {
         w.push(DbOp::ClearHistory);
         w.push(pos(4.0, false));
         assert_eq!(w.0.len(), 4, "and the order stays");
+    }
+
+    /// A library with enough in it to fill many pages, closed.
+    fn filled(dir: &Path) -> Data {
+        let mut data = Data::default();
+        data.settings.proxy = "socks5h://127.0.0.1:9050".into();
+        data.settings.strict_server_only = true;
+        let video = |i: usize| Video {
+            id: format!("video{i:06}"),
+            title: format!("A video with a longer name, number {i}"),
+            ..Default::default()
+        };
+        for i in 0..150 {
+            data.subs.push(Sub {
+                id: format!("UC{i:022}"),
+                name: format!("Channel {i:03}"),
+                avatar: String::new(),
+            });
+            data.later.push(video(i));
+            data.liked.push(video(i));
+            data.history.push(Seen {
+                video: video(i),
+                at: i as i64,
+                ..Default::default()
+            });
+        }
+        let (db, _) = Db::open(dir, false, None);
+        db.send(DbOp::ReplaceAll(Box::new(data.clone())));
+        assert!(db.flush());
+        db.send(DbOp::Read(Box::new(|c| {
+            c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap();
+        })));
+        drop(db);
+        data
+    }
+
+    /// Whatever part of the file is damaged, either everything is there all the same or the
+    /// library is known to be damaged, and then nobody writes to it.
+    #[test]
+    fn a_damaged_library_is_noticed_and_left_alone() {
+        let dir = tmp_dir("damaged");
+        let whole = filled(&dir);
+        let path = dir.join(DB_FILE);
+        let good = std::fs::read(&path).unwrap();
+        let page = 4096;
+        assert!(good.len() > 20 * page);
+        let mut kinds: Vec<Vec<u8>> = (0..good.len() / page)
+            .map(|i| {
+                let mut b = good.clone();
+                b[i * page..(i + 1) * page].fill(if i % 2 == 0 { 0 } else { 0xA5 });
+                b
+            })
+            .collect();
+        kinds.push(good[..good.len() / 2].to_vec());
+        kinds.push(Vec::new());
+        kinds.push(b"not a library at all".to_vec());
+        for (i, bytes) in kinds.iter().enumerate() {
+            std::fs::write(&path, bytes).unwrap();
+            let (db, data) = Db::open(&dir, false, None);
+            db.send(DbOp::UpsertSearch("new".into(), 1));
+            let closed = db.closed().cloned();
+            db.flush();
+            drop(db);
+            if closed.is_none() {
+                assert_eq!(data.subs, whole.subs, "damage {i} hid something");
+                assert_eq!(data.liked, whole.liked, "damage {i} hid something");
+                assert_eq!(data.later, whole.later, "damage {i} hid something");
+                assert_eq!(data.history.len(), 150, "damage {i} hid something");
+                assert_eq!(data.settings, whole.settings, "damage {i} hid something");
+            } else {
+                assert_eq!(closed, Some(Trouble::Damaged), "damage {i}");
+                assert!(
+                    std::fs::read(&path).unwrap() == *bytes,
+                    "{i} was written to"
+                );
+                assert!(
+                    data.settings.strict_server_only && !data.settings.proxy.is_empty(),
+                    "damage {i} made it less private"
+                );
+            }
+            remove_db(&path);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

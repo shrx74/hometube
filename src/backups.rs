@@ -183,3 +183,12 @@ pub fn set_aside(dir: &Path, file: &Path) -> Result<PathBuf, String> {
     std::fs::rename(file, &to).map_err(|e| e.to_string())?;
     Ok(to)
 }
+
+/// Keeps a file that can't be read as a library, encrypted.
+pub fn keep_raw(dir: &Path, key: &Key, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    crate::lock::private_folder(&folder(dir)).map_err(|e| e.to_string())?;
+    let name = format!("unread-{}-{name}", stamp(crate::util::now()));
+    let path = sealed_name(&folder(dir).join(name));
+    vault::write_sealed(&path, key, FOR_COPY, bytes)?;
+    Ok(path)
+}
