@@ -218,7 +218,7 @@ impl Screen {
         self.menu = None;
         self.drag = None;
         self.sponsor_muted = false;
-        self.sub_margin = 22;
+        self.sub_margin = player::SUB_MARGIN;
     }
 }
 
@@ -233,7 +233,7 @@ impl Default for Screen {
             flash: None,
             looping: false,
             sponsor_muted: false,
-            sub_margin: 22,
+            sub_margin: player::SUB_MARGIN,
         }
     }
 }

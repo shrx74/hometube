@@ -10,11 +10,18 @@ use crate::theme::*;
 use crate::util::*;
 use crate::widgets::*;
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CursorIcon, Rect, Sense, Ui, UiBuilder, Vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Ui, UiBuilder,
+    Vec2,
 };
 use egui_material_icons::icons::*;
 
 pub(super) const WHITE: Color32 = Color32::WHITE;
+
+/// How long a skipped part can be brought back with one click.
+const SKIP_NOTE_SECONDS: f64 = 5.0;
+
+/// Room under the subtitles while nothing is in their way, in the engine's 720-line units.
+pub(super) const SUB_MARGIN: i32 = 22;
 
 impl App {
     /// "Sponsor skipped", with a way back, or "Jump to highlight" when a POI marker exists.
@@ -32,7 +39,7 @@ impl App {
 
         if !sb_quiet {
             if let Some((i, at)) = w.skipped {
-                let left = 5.0 - (now - at);
+                let left = SKIP_NOTE_SECONDS - (now - at);
                 if let Some(seg) = all.get(i).filter(|_| left > 0.0 && !w.kept.contains(&i)) {
                     let from = seg.from;
                     ui.ctx()
@@ -84,64 +91,77 @@ impl App {
         let now = self.clock();
         let s = self.status();
         self.take_picture(&ctx, rect, &s);
-        let radius = match mode {
+        let corners = round(match mode {
             Mode::Page | Mode::Mini | Mode::Short => 12.0,
             _ => 0.0,
-        };
-        ui.painter()
-            .rect_filled(rect, round(radius), Color32::BLACK);
+        });
+        ui.painter().rect_filled(rect, corners, Color32::BLACK);
+        self.paint_picture(ui, rect, corners, &s, now);
+        self.picture_clicks(ui, rect, mode, now);
+
         let Some(w) = &self.playing.watch else { return };
-        let audio_only = self.store.data.settings.audio_only;
-        if audio_only {
-            let max_w = if ctx.pixels_per_point() > 1.25 {
-                1280
-            } else {
-                720
-            };
-            if let Some(t) = self
-                .img
-                .get(&thumb_url(&self.api.base(), &w.video.id), max_w)
-            {
-                picture(ui, rect, &t, round(radius));
-            }
-            ui.painter()
-                .rect_filled(rect, round(radius), Color32::from_black_alpha(150));
-            // Subtle cover art / audio-only badge and animated bars.
-            let c = rect.center();
-            ui.painter()
-                .circle_filled(c, 34.0, Color32::from_black_alpha(160));
-            icon(ui.painter(), c, ICON_HEADPHONES, 34.0, WHITE);
-            if !s.paused && s.loaded {
-                let t = now as f32;
-                for i in -3i32..=3 {
-                    let phase = t * 5.0 + i as f32 * 0.85;
-                    let bh = 8.0 + ((phase.sin() * 0.5 + 0.5) * 20.0);
-                    let bx = c.x + i as f32 * 10.0;
-                    let bar_r = Rect::from_center_size(pos2(bx, c.y + 52.0), vec2(5.0, bh));
-                    ui.painter().rect_filled(bar_r, round(2.0), WHITE);
-                }
-                ctx.request_repaint();
-            }
-        } else if let Some((tex_id, [tw, th])) = self.playing.screen.gl_tex {
-            picture_id(ui, rect, tex_id, vec2(tw as f32, th as f32), round(radius));
-        } else if let Some(t) = &self.playing.screen.tex {
-            picture(ui, rect, t, round(radius));
-        } else if w.problem.is_none() {
-            let max_w = if ctx.pixels_per_point() > 1.25 {
-                1280
-            } else {
-                720
-            };
-            if let Some(t) = self
-                .img
-                .get(&thumb_url(&self.api.base(), &w.video.id), max_w)
-            {
-                picture(ui, rect, &t, round(radius));
-                ui.painter()
-                    .rect_filled(rect, round(radius), Color32::from_black_alpha(90));
-            }
+        if let Some(problem) = w.problem.clone() {
+            self.player_problem(ui, rect, &problem);
+            return;
+        }
+        let over = w.ended_at.is_some() && !w.stay;
+        if !s.loaded || s.buffering {
+            spinner(ui, rect.center(), 26.0, WHITE);
+        }
+        self.paint_flash(ui, rect, now);
+        if self.playing.held.is_some_and(|h| h.fast) && mode != Mode::Mini {
+            paint_fast_note(ui, rect);
+        }
+        if over && mode != Mode::Short {
+            self.up_next_card(ui, rect, now, mode);
+        } else if mode != Mode::Mini {
+            self.skip_note(ui, rect, now);
         }
 
+        let show = self.shows_controls(ui, rect, mode, &s, now);
+        self.raise_subtitles(sub_margin(show, mode, rect.height()));
+        let a = ctx.animate_bool(ui.scope_id().with("controls"), show);
+        let mut c = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("controls-ui"));
+        c.set_clip_rect(rect.intersect(ui.clip_rect()));
+        c.multiply_opacity(a);
+        if mode == Mode::Mini {
+            self.mini_controls(&mut c, rect, &s, a);
+        } else if a > 0.01 {
+            self.controls(&mut c, rect, &s, mode);
+        }
+    }
+
+    /// The video, or its thumbnail until there is a picture and while only the sound plays.
+    fn paint_picture(&mut self, ui: &Ui, rect: Rect, corners: CornerRadius, s: &Status, now: f64) {
+        let Some(w) = &self.playing.watch else { return };
+        if self.store.data.settings.audio_only {
+            if let Some(t) = self
+                .img
+                .get(&thumb_url(&self.api.base(), &w.video.id), thumb_size(ui))
+            {
+                picture(ui, rect, &t, corners);
+            }
+            ui.painter()
+                .rect_filled(rect, corners, Color32::from_black_alpha(150));
+            paint_sound_only(ui, rect.center(), (!s.paused && s.loaded).then_some(now));
+        } else if let Some((id, [w, h])) = self.playing.screen.gl_tex {
+            picture_id(ui, rect, id, vec2(w as f32, h as f32), corners);
+        } else if let Some(t) = &self.playing.screen.tex {
+            picture(ui, rect, t, corners);
+        } else if w.problem.is_none() {
+            if let Some(t) = self
+                .img
+                .get(&thumb_url(&self.api.base(), &w.video.id), thumb_size(ui))
+            {
+                picture(ui, rect, &t, corners);
+                ui.painter()
+                    .rect_filled(rect, corners, Color32::from_black_alpha(90));
+            }
+        }
+    }
+
+    fn picture_clicks(&mut self, ui: &Ui, rect: Rect, mode: Mode, now: f64) {
+        let Some(w) = &self.playing.watch else { return };
         let surface = ui.interact(rect, ui.scope_id().with("video"), Sense::click());
         if surface.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
             self.playing.screen.moved = now;
@@ -156,102 +176,61 @@ impl App {
             }
         }
         if surface.double_clicked() && !matches!(mode, Mode::Mini | Mode::Short) {
-            self.toggle_fullscreen(&ctx);
+            self.toggle_fullscreen(ui.ctx());
         }
+    }
 
-        if let Some(problem) = self.playing.watch.as_ref().and_then(|w| w.problem.clone()) {
-            self.player_problem(ui, rect, &problem);
+    /// The sign that swells and fades in the middle after a press.
+    fn paint_flash(&mut self, ui: &Ui, rect: Rect, now: f64) {
+        let Some((ic, at)) = self.playing.screen.flash else {
+            return;
+        };
+        let t = ((now - at) / 0.5) as f32;
+        if t >= 1.0 {
+            self.playing.screen.flash = None;
             return;
         }
-        let Some(w) = &self.playing.watch else { return };
-        let waiting = !s.loaded || s.buffering;
-        if waiting {
-            spinner(ui, rect.center(), 26.0, WHITE);
-        }
-        if let Some((ic, at)) = self.playing.screen.flash {
-            let t = ((now - at) / 0.5) as f32;
-            if t < 1.0 {
-                let a = 1.0 - t;
-                let r = 30.0 + 14.0 * t;
-                ui.painter().circle_filled(
-                    rect.center(),
-                    r,
-                    Color32::from_black_alpha((130.0 * a) as u8),
-                );
-                icon(
-                    ui.painter(),
-                    rect.center(),
-                    ic,
-                    36.0,
-                    Color32::from_white_alpha((255.0 * a) as u8),
-                );
-                ctx.request_repaint();
-            } else {
-                self.playing.screen.flash = None;
-            }
-        }
-        if self.playing.held.is_some_and(|h| h.fast) && mode != Mode::Mini {
-            // Small and out of the way, for as long as the key is down.
-            let note =
-                Rect::from_center_size(rect.center_top() + vec2(0.0, 32.0), vec2(62.0, 28.0));
-            ui.painter()
-                .rect_filled(note, round(14.0), Color32::from_black_alpha(150));
-            let mid = note.center();
-            ui.painter().text(
-                mid - vec2(9.0, 0.0),
-                Align2::CENTER_CENTER,
-                "2x",
-                medium(13.0),
-                WHITE,
-            );
-            icon(
-                ui.painter(),
-                mid + vec2(12.0, 0.0),
-                ICON_FAST_FORWARD,
-                17.0,
-                WHITE,
-            );
-        }
-        if w.ended_at.is_some() && !w.stay && mode != Mode::Short {
-            self.up_next_card(ui, rect, now, mode);
-        } else if mode != Mode::Mini {
-            self.skip_note(ui, rect, now);
-        }
+        let a = 1.0 - t;
+        ui.painter().circle_filled(
+            rect.center(),
+            30.0 + 14.0 * t,
+            Color32::from_black_alpha((130.0 * a) as u8),
+        );
+        let white = Color32::from_white_alpha((255.0 * a) as u8);
+        icon(ui.painter(), rect.center(), ic, 36.0, white);
+        ui.ctx().request_repaint();
+    }
 
+    /// Whether the buttons show. Also sees to it that they go again, and in full screen the pointer
+    /// with them.
+    fn shows_controls(&self, ui: &Ui, rect: Rect, mode: Mode, s: &Status, now: f64) -> bool {
+        let screen = &self.playing.screen;
         let inside = ui
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
+        let resting = now - screen.moved;
         let show = self.opts.show_controls
             || s.paused
-            || self.playing.screen.menu.is_some()
-            || self.playing.screen.drag.is_some()
-            || (inside && now - self.playing.screen.moved < 2.5);
-        if inside && now - self.playing.screen.moved < 2.6 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            || screen.menu.is_some()
+            || screen.drag.is_some()
+            || (inside && resting < 2.5);
+        if inside && resting < 2.6 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(300));
         }
         if mode == Mode::Full && !show && inside {
-            ctx.set_cursor_icon(CursorIcon::None);
+            ui.ctx().set_cursor_icon(CursorIcon::None);
         }
-        // Like YouTube, subtitles move up while the controls are showing, so they never overlap.
-        let margin = if show && !matches!(mode, Mode::Mini | Mode::Short) && rect.height() > 0.0 {
-            22 + ((if mode == Mode::Full { 88.0 } else { 70.0 }) / rect.height() * 720.0) as i32
-        } else {
-            22
-        };
-        if margin != self.playing.screen.sub_margin {
-            if let Some(e) = &self.playing.engine {
-                e.set_sub_margin(margin);
-                self.playing.screen.sub_margin = margin;
-            }
+        show
+    }
+
+    fn raise_subtitles(&mut self, margin: i32) {
+        if margin == self.playing.screen.sub_margin {
+            return;
         }
-        let a = ctx.animate_bool(ui.scope_id().with("controls"), show);
-        let mut c = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("controls-ui"));
-        c.set_clip_rect(rect.intersect(ui.clip_rect()));
-        c.multiply_opacity(a);
-        if mode == Mode::Mini {
-            self.mini_controls(&mut c, rect, &s, a);
-        } else if a > 0.01 {
-            self.controls(&mut c, rect, &s, mode);
+        if let Some(e) = &self.playing.engine {
+            e.set_sub_margin(margin);
+            self.playing.screen.sub_margin = margin;
         }
     }
 
@@ -304,13 +283,7 @@ impl App {
     }
 
     fn mini_controls(&mut self, ui: &mut Ui, rect: Rect, s: &Status, a: f32) {
-        let done = if let Some((lo, hi, pos)) = self.live_span(s) {
-            ((pos - lo) / (hi - lo)) as f32
-        } else if s.dur > 0.0 {
-            (s.pos / s.dur) as f32
-        } else {
-            0.0
-        };
+        let done = share_done(self.live_span(s).unwrap_or((0.0, s.dur, s.pos)));
         if a > 0.01 {
             ui.painter()
                 .rect_filled(rect, round(12.0), Color32::from_black_alpha(120));
@@ -376,12 +349,8 @@ impl App {
     }
 
     pub fn miniplayer(&mut self, ctx: &egui::Context, view: Rect) {
-        let w = 400.0f32.min(view.width() * 0.45);
-        let h = w * 9.0 / 16.0;
-        let rect = Rect::from_min_size(
-            view.right_bottom() - vec2(w + 24.0, h + 72.0 + 16.0),
-            vec2(w, h + 72.0),
-        );
+        let (rect, pic) = mini_place(view);
+        let w = pic.width();
         self.moves.no_swipe_rects.push(rect);
         egui::Area::new(egui::Id::unique("miniplayer"))
             .order(egui::Order::Middle)
@@ -400,7 +369,6 @@ impl App {
                     .as_shape(rect, round(12.0)),
                 );
                 ui.painter().rect_filled(rect, round(12.0), pal.menu);
-                let pic = Rect::from_min_size(rect.min, vec2(w, h));
                 self.player(ui, pic, Mode::Mini);
                 let Some(watch) = &self.playing.watch else {
                     return;
@@ -422,10 +390,121 @@ impl App {
     }
 }
 
+/// The small sign for sound without a picture, with bars that dance while it plays.
+fn paint_sound_only(ui: &Ui, c: Pos2, playing_at: Option<f64>) {
+    ui.painter()
+        .circle_filled(c, 34.0, Color32::from_black_alpha(160));
+    icon(ui.painter(), c, ICON_HEADPHONES, 34.0, WHITE);
+    let Some(now) = playing_at else { return };
+    for i in -3i32..=3 {
+        let phase = now as f32 * 5.0 + i as f32 * 0.85;
+        let high = 8.0 + (phase.sin() * 0.5 + 0.5) * 20.0;
+        let at = pos2(c.x + i as f32 * 10.0, c.y + 52.0);
+        let bar = Rect::from_center_size(at, vec2(5.0, high));
+        ui.painter().rect_filled(bar, round(2.0), WHITE);
+    }
+    ui.ctx().request_repaint();
+}
+
+/// Says that the video goes faster. Small and out of the way, for as long as the key is down.
+fn paint_fast_note(ui: &Ui, rect: Rect) {
+    let note = Rect::from_center_size(rect.center_top() + vec2(0.0, 32.0), vec2(62.0, 28.0));
+    ui.painter()
+        .rect_filled(note, round(14.0), Color32::from_black_alpha(150));
+    let mid = note.center();
+    ui.painter().text(
+        mid - vec2(9.0, 0.0),
+        Align2::CENTER_CENTER,
+        "2x",
+        medium(13.0),
+        WHITE,
+    );
+    let at = mid + vec2(12.0, 0.0);
+    icon(ui.painter(), at, ICON_FAST_FORWARD, 17.0, WHITE);
+}
+
+/// How wide a thumbnail has to be to look sharp on this screen.
+fn thumb_size(ui: &Ui) -> u32 {
+    if ui.ctx().pixels_per_point() > 1.25 {
+        1280
+    } else {
+        720
+    }
+}
+
+/// Room under the subtitles. Like YouTube, they move up while the controls are showing, so the two
+/// never overlap.
+fn sub_margin(controls: bool, mode: Mode, high: f32) -> i32 {
+    if !controls || matches!(mode, Mode::Mini | Mode::Short) || high <= 0.0 {
+        return SUB_MARGIN;
+    }
+    let buttons = if mode == Mode::Full { 88.0 } else { 70.0 };
+    SUB_MARGIN + (buttons / high * 720.0) as i32
+}
+
+/// How far through the video this place is, from 0 to 1.
+fn share_done((from, to, pos): (f64, f64, f64)) -> f32 {
+    if to > from {
+        ((pos - from) / (to - from)) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Where the small player goes, and the picture in it. Below that is room for the title.
+fn mini_place(view: Rect) -> (Rect, Rect) {
+    let w = 400.0f32.min(view.width() * 0.45);
+    let h = w * 9.0 / 16.0;
+    let min = view.right_bottom() - vec2(w + 24.0, h + 72.0 + 16.0);
+    (
+        Rect::from_min_size(min, vec2(w, h + 72.0)),
+        Rect::from_min_size(min, vec2(w, h)),
+    )
+}
+
 pub(super) fn glass(ui: &Ui, rect: Rect, strong: bool) {
     ui.painter().rect_filled(
         rect,
         round(rect.height() / 2.0),
         Color32::from_black_alpha(if strong { 150 } else { 95 }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtitles_make_room_for_the_buttons_and_only_for_them() {
+        assert_eq!(sub_margin(false, Mode::Page, 540.0), 22);
+        // 70 points of a picture 540 high are 93 of the engine's 720 lines.
+        assert_eq!(sub_margin(true, Mode::Page, 540.0), 22 + 93);
+        assert_eq!(sub_margin(true, Mode::Full, 720.0), 22 + 88);
+        // Their buttons lie elsewhere.
+        assert_eq!(sub_margin(true, Mode::Mini, 225.0), 22);
+        assert_eq!(sub_margin(true, Mode::Short, 700.0), 22);
+        // A window that is being made has no size yet.
+        assert_eq!(sub_margin(true, Mode::Page, 0.0), 22);
+    }
+
+    #[test]
+    fn the_thin_line_fits_the_place_in_the_video() {
+        assert_eq!(share_done((0.0, 60.0, 15.0)), 0.25);
+        // What is left of a livestream begins later than zero.
+        assert_eq!(share_done((100.0, 200.0, 150.0)), 0.5);
+        assert_eq!(share_done((0.0, 0.0, 0.0)), 0.0, "nothing has loaded");
+    }
+
+    #[test]
+    fn the_small_player_stays_in_the_corner_of_any_window() {
+        for size in [vec2(1440.0, 900.0), vec2(500.0, 400.0)] {
+            let view = Rect::from_min_size(pos2(0.0, 40.0), size);
+            let (all, pic) = mini_place(view);
+            assert!(view.contains_rect(all) && all.contains_rect(pic), "{size}");
+            assert_eq!(all.max, view.max - vec2(24.0, 16.0));
+            assert!((pic.width() / pic.height() - 16.0 / 9.0).abs() < 0.01);
+        }
+        let wide = mini_place(Rect::from_min_size(Pos2::ZERO, vec2(2000.0, 900.0)));
+        assert_eq!(wide.1.width(), 400.0);
+    }
 }

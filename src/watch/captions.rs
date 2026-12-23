@@ -410,7 +410,7 @@ fn list_height(lines: Option<usize>) -> f32 {
 }
 
 /// Subtitles beside a file on this computer have their place where others have an address.
-fn own_file(c: &Caption) -> PendingCaption {
+pub(super) fn own_file(c: &Caption) -> PendingCaption {
     PendingCaption(std::path::PathBuf::from(&c.url), c.label.clone())
 }
 

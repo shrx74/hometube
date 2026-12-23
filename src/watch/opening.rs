@@ -1,7 +1,8 @@
 //! Opening a video: where it comes from, starting the stream, and renewing addresses that run out.
 
-use super::captions::caption_to_show;
-use super::{PendingCaption, Screen, Watch, NOT_FROM_YOUTUBE};
+use super::captions::{caption_to_show, own_file};
+use super::player::SUB_MARGIN;
+use super::{Screen, Watch, NOT_FROM_YOUTUBE};
 use crate::api::*;
 use crate::app::App;
 use crate::downloads;
@@ -266,7 +267,7 @@ impl App {
         }
         if let Some(e) = &self.playing.engine {
             e.stop();
-            e.set_sub_margin(22);
+            e.set_sub_margin(SUB_MARGIN);
         }
         self.playing.caption_due = None;
         self.playing.watch = None;
@@ -284,7 +285,7 @@ impl App {
         p.set_speed(self.speed_now());
         p.set_normalize(s.normalize_audio);
         p.set_subtitle_style(s.caption_size, s.caption_bg, &s.sub_style);
-        p.set_sub_margin(22);
+        p.set_sub_margin(SUB_MARGIN);
         p.set_rule(&rule_for(self.playing.watch.as_ref(), s));
     }
 
@@ -298,13 +299,13 @@ impl App {
                 return true;
             }
             let fonts = self.sub_cache_dir().with_file_name("fonts");
-            // Without it, subtitles still show, in a font the computer has.
-            let _ = crate::theme::share_fonts(&fonts);
+            crate::theme::share_fonts(&fonts)
+                .may_fail("subtitles then show in a font the computer has");
             match Player::new(ctx, self.opts.silent, self.playing.gl_init.as_ref(), &fonts) {
                 Ok(p) => {
                     self.tune(&p);
                     p.set_shown(!self.tabs.behind);
-                    self.playing.screen.sub_margin = 22;
+                    self.playing.screen.sub_margin = SUB_MARGIN;
                     self.playing.engine = Some(p);
                 }
                 Err(e) => {
@@ -345,167 +346,107 @@ impl App {
         if !self.ensure_engine(ctx) {
             return;
         }
-        let audio_only = self.store.data.settings.audio_only;
-        let audio_lang = self.store.data.settings.audio_lang.clone();
-        let cap_lang = self.store.data.settings.caption_lang.clone();
-        let captions_on = self.store.data.settings.captions;
-        let auto_subs = self.store.data.settings.auto_subtitles;
-        let limit = self.store.data.settings.quality;
-        let strict_server_only = self.store.data.settings.strict_server_only;
-        let allow_ytdlp = self.may_ask_youtube();
-        let rule = rule_for(self.playing.watch.as_ref(), &self.store.data.settings);
         let speed = self.speed_now();
-        let sub_cache = self.sub_cache_dir();
-        let mut sub_request: Option<(String, bool)> = None;
-        {
-            let (Some(w), Some(engine)) = (&mut self.playing.watch, &self.playing.engine) else {
-                return;
-            };
-            let Some(d) = w.details.ready() else { return };
-            w.started = true;
-            w.start = at;
-            w.ended_at = None;
-            engine.set_loop(self.playing.screen.looping && !d.video.live);
-            engine.set_live(d.video.live);
-            engine.set_rule(&rule);
-            engine.set_speed(if d.video.live { 1.0 } else { speed });
-            w.live = Live::default();
-            w.playing.clear();
-            let start_at = if d.video.live { 0.0 } else { at };
+        let st = &self.store.data.settings;
+        let rule = rule_for(self.playing.watch.as_ref(), st);
+        let (Some(w), Some(engine)) = (&mut self.playing.watch, &self.playing.engine) else {
+            return;
+        };
+        let Some(d) = w.details.ready() else { return };
+        let live = d.video.live;
+        w.started = true;
+        w.start = at;
+        w.ended_at = None;
+        engine.set_loop(self.playing.screen.looping && !live);
+        engine.set_live(live);
+        engine.set_rule(&rule);
+        engine.set_speed(if live { 1.0 } else { speed });
+        w.live = Live::default();
+        w.playing.clear();
+        let at = if live { 0.0 } else { at };
 
-            if !w.is_local && w.audio_track.is_none() && !d.audio_tracks.is_empty() {
-                w.audio_track = select_audio_track(&d.audio_tracks, &audio_lang);
+        if !w.is_local && w.audio_track.is_none() {
+            w.audio_track = select_audio_track(&d.audio_tracks, &st.audio_lang);
+        }
+        let Some(pick) = pick(d, w, st.quality, st.audio_only) else {
+            // Why the last address was refused says more than the guesses in `why_not`.
+            let last = engine.status();
+            let refusal = last.error.filter(|_| last.refused && !w.tried.is_empty());
+            w.problem = Some(why_not(d, refusal, w.is_local, st.strict_server_only));
+            return;
+        };
+        w.tried.push(pick.url().to_string());
+        match pick {
+            Pick::Quality(q, _) if w.is_local => {
+                engine.load_file(std::path::Path::new(&q.url), at, st.audio_only);
+                w.current = Some(q);
             }
-            let chosen_audio = w
-                .audio_track
-                .and_then(|i| d.audio_tracks.get(i))
-                .map(|t| t.url.clone())
-                .or_else(|| d.audio.clone());
-
-            let mut loaded_stream = false;
-            if w.is_local {
-                if let Some(q) = d
-                    .qualities
-                    .iter()
-                    .find(|q| !w.tried.contains(&q.url))
-                    .cloned()
-                {
-                    w.tried.push(q.url.clone());
-                    engine.load_file(std::path::Path::new(&q.url), start_at, audio_only);
-                    w.current = Some(q);
-                    loaded_stream = true;
-                }
-            } else {
-                if audio_only {
-                    if let Some(aurl) = chosen_audio.clone().filter(|u| !w.tried.contains(u)) {
-                        w.tried.push(aurl.clone());
-                        engine.load(&aurl, None, start_at, true);
-                        w.playing = vec![aurl];
-                        loaded_stream = true;
-                    }
-                }
-                if !loaded_stream {
-                    let wanted = w
-                        .current
-                        .as_ref()
-                        .filter(|q| !w.tried.contains(&q.url))
-                        .cloned()
-                        .or_else(|| {
-                            let left = d.qualities.iter().filter(|q| !w.tried.contains(&q.url));
-                            fitting(left, limit).cloned()
-                        });
-                    if let Some(q) = wanted {
-                        w.tried.push(q.url.clone());
-                        let audio = if q.has_audio { None } else { chosen_audio };
-                        engine.load(&q.url, audio.as_deref(), start_at, audio_only);
-                        w.playing = std::iter::once(q.url.clone()).chain(audio).collect();
-                        w.current = Some(q);
-                        loaded_stream = true;
-                    } else if let Some(url) = d.hls.clone().filter(|u| !w.tried.contains(u)) {
-                        w.current = None;
-                        w.tried.push(url.clone());
-                        engine.load(&url, None, 0.0, audio_only);
-                        loaded_stream = true;
-                    } else if let Some(url) = d.dash.clone().filter(|u| !w.tried.contains(u)) {
-                        w.current = None;
-                        w.tried.push(url.clone());
-                        engine.load(&url, None, start_at, audio_only);
-                        loaded_stream = true;
-                    }
-                }
+            Pick::Quality(q, sound) => {
+                engine.load(&q.url, sound.as_deref(), at, st.audio_only);
+                w.playing = std::iter::once(q.url.clone()).chain(sound).collect();
+                w.current = Some(q);
             }
-
-            if !loaded_stream {
-                // Why the last address was refused says more than the guesses below.
-                let refusal = engine.status();
-                let refusal = refusal
-                    .error
-                    .filter(|_| refusal.refused && !w.tried.is_empty());
-                w.problem = Some(match d.problem.as_ref().or(refusal.as_ref()) {
-                    Some(p) => p.clone(),
-                    None if w.is_local => {
-                        "This file couldn't be played. It may be damaged or still being copied."
-                            .into()
-                    }
-                    None if d.video.upcoming => "This video hasn't started yet.".into(),
-                    None if strict_server_only => {
-                        NOT_FROM_YOUTUBE.into()
-                    }
-                    None if d.video.live => {
-                        "This livestream couldn't be opened. It may have ended, be private, or need a newer yt-dlp.".into()
-                    }
-                    None => {
-                        "This video couldn't be played right now. It may be unavailable, private, or region-locked.".into()
-                    }
-                });
-                return;
+            Pick::Sound(url) => {
+                engine.load(&url, None, at, true);
+                w.playing = vec![url];
             }
-
-            if w.begin_paused {
-                engine.set_paused(true);
+            Pick::Hls(url) => {
+                engine.load(&url, None, 0.0, st.audio_only);
+                w.current = None;
             }
-
-            if w.is_local {
-                if captions_on && !d.captions.is_empty() {
-                    let i = caption_to_show(w.caption, &d.captions, &cap_lang);
-                    w.caption = Some(i);
-                    w.sub_wanted = true;
-                }
-                if let Some(c) = w.caption.and_then(|i| d.captions.get(i)) {
-                    self.playing.caption_due = Some(PendingCaption(
-                        std::path::PathBuf::from(&c.url),
-                        c.label.clone(),
-                    ));
-                }
-            } else if captions_on {
-                let norm = crate::subtitles::clean_lang(&cap_lang);
-                let cached =
-                    crate::subtitles::cached_path(&sub_cache, &w.video.id, &norm).is_some();
-                if cached || auto_subs {
-                    if cached || !w.sub_attempted.contains(&norm) {
-                        sub_request = Some((norm, auto_subs && allow_ytdlp));
-                    }
-                } else if !d.captions.is_empty() {
-                    let i = caption_to_show(w.caption, &d.captions, &cap_lang);
-                    w.caption = Some(i);
-                    let lang = crate::subtitles::clean_lang(&d.captions[i].lang);
-                    sub_request = Some((lang, false));
-                }
+            Pick::Dash(url) => {
+                engine.load(&url, None, at, st.audio_only);
+                w.current = None;
             }
         }
-        if let Some((lang, allow_ytdlp)) = sub_request {
-            // Those already here cost nothing. Others wait, so the video has the line to itself.
-            let id = self
-                .playing
-                .watch
-                .as_ref()
-                .map(|w| w.video.id.clone())
-                .unwrap_or_default();
-            if crate::subtitles::cached_path(&sub_cache, &id, &lang).is_some() {
-                self.request_subtitles_with(ctx, &lang, allow_ytdlp);
-            } else if let Some(w) = &mut self.playing.watch {
-                w.sub_later = Some((lang, allow_ytdlp));
+        if w.begin_paused {
+            engine.set_paused(true);
+        }
+        self.subtitles_from_start(ctx);
+    }
+
+    /// The subtitles for a video that was just started, if any are wanted.
+    fn subtitles_from_start(&mut self, ctx: &egui::Context) {
+        let allow_ytdlp = self.may_ask_youtube();
+        let cache = self.sub_cache_dir();
+        let st = &self.store.data.settings;
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
+        let Some(d) = w.details.ready() else { return };
+        if w.is_local {
+            if st.captions && !d.captions.is_empty() {
+                w.caption = Some(caption_to_show(w.caption, &d.captions, &st.caption_lang));
+                w.sub_wanted = true;
             }
+            if let Some(c) = w.caption.and_then(|i| d.captions.get(i)) {
+                self.playing.caption_due = Some(own_file(c));
+            }
+            return;
+        }
+        if !st.captions {
+            return;
+        }
+        let here = |lang: &str| crate::subtitles::cached_path(&cache, &w.video.id, lang).is_some();
+        let usual = crate::subtitles::clean_lang(&st.caption_lang);
+        let cached = here(&usual);
+        let (lang, allow_ytdlp) = if cached || st.auto_subtitles {
+            if !cached && w.sub_attempted.contains(&usual) {
+                return;
+            }
+            (usual, st.auto_subtitles && allow_ytdlp)
+        } else if !d.captions.is_empty() {
+            let i = caption_to_show(w.caption, &d.captions, &st.caption_lang);
+            w.caption = Some(i);
+            (crate::subtitles::clean_lang(&d.captions[i].lang), false)
+        } else {
+            return;
+        };
+        // Those already here cost nothing. Others wait, so the video has the line to itself.
+        if here(&lang) {
+            self.request_subtitles_with(ctx, &lang, allow_ytdlp);
+        } else {
+            w.sub_later = Some((lang, allow_ytdlp));
         }
     }
 
@@ -537,13 +478,9 @@ impl App {
         }
         let s = self.status();
         let ending = s.loaded && !s.paused && s.dur > 0.0 && s.dur - s.pos < LOOK_AHEAD;
-        let plays_on = self.store.data.settings.autoplay
-            || self
-                .playing
-                .watch
-                .as_ref()
-                .is_some_and(|w| !w.queue.is_empty());
-        if ending && plays_on && self.playing.watch.as_ref().is_some_and(|w| !w.video.live) {
+        let autoplay = self.store.data.settings.autoplay;
+        let w = self.playing.watch.as_ref();
+        if ending && w.is_some_and(|w| w.plays_on(autoplay) && !w.video.live) {
             if let Some(next) = self.up_next() {
                 self.playing.ahead.ask(ctx, &self.api, &next.id, via);
                 if s.dur - s.pos < 8.0 {
@@ -600,23 +537,8 @@ impl App {
             return;
         };
         w.renewal = None;
-        if let (Ok(new), Load::Ready(d)) = (got, &mut w.details) {
-            if !new.qualities.is_empty() {
-                let label = w.current.take().map(|q| q.label);
-                w.current = new
-                    .qualities
-                    .iter()
-                    .find(|q| Some(&q.label) == label.as_ref())
-                    .cloned();
-                if new.audio_tracks.len() != d.audio_tracks.len() {
-                    w.audio_track = None;
-                }
-                (d.qualities, d.audio, d.audio_tracks) =
-                    (new.qualities, new.audio, new.audio_tracks);
-                d.dash = new.dash;
-                w.tried.clear();
-                w.asked_at = now();
-            }
+        if let Ok(new) = got {
+            w.take_addresses(new);
         }
         self.start_stream(ctx, at);
     }
@@ -646,6 +568,99 @@ impl App {
         }
         self.start_stream_again(ctx);
     }
+}
+
+impl Watch {
+    /// Goes on with the addresses of a new answer, in the same quality and sound if it has them.
+    fn take_addresses(&mut self, new: Details) {
+        let Load::Ready(d) = &mut self.details else {
+            return;
+        };
+        if new.qualities.is_empty() {
+            return;
+        }
+        let label = self.current.take().map(|q| q.label);
+        self.current = new
+            .qualities
+            .iter()
+            .find(|q| Some(&q.label) == label.as_ref())
+            .cloned();
+        if new.audio_tracks.len() != d.audio_tracks.len() {
+            self.audio_track = None;
+        }
+        (d.qualities, d.audio, d.audio_tracks) = (new.qualities, new.audio, new.audio_tracks);
+        d.dash = new.dash;
+        self.tried.clear();
+        self.asked_at = now();
+    }
+}
+
+/// What to play, by its address.
+#[derive(Debug, PartialEq)]
+enum Pick {
+    /// A picture, with its sound if that comes from elsewhere.
+    Quality(Quality, Option<String>),
+    /// Only the sound.
+    Sound(String),
+    /// A list of pieces, as livestreams have.
+    Hls(String),
+    Dash(String),
+}
+
+impl Pick {
+    fn url(&self) -> &str {
+        match self {
+            Self::Quality(q, _) => &q.url,
+            Self::Sound(url) | Self::Hls(url) | Self::Dash(url) => url,
+        }
+    }
+}
+
+/// The best thing to play that wasn't tried yet: the chosen quality, else the best one up to
+/// `limit` lines, else a list of pieces.
+fn pick(d: &Details, w: &Watch, limit: i64, audio_only: bool) -> Option<Pick> {
+    let fresh = |url: &String| !w.tried.contains(url);
+    let mut left = d.qualities.iter().filter(|q| fresh(&q.url));
+    if w.is_local {
+        return left.next().map(|q| Pick::Quality(q.clone(), None));
+    }
+    let sound = w
+        .audio_track
+        .and_then(|i| d.audio_tracks.get(i))
+        .map(|t| &t.url)
+        .or(d.audio.as_ref());
+    if let Some(url) = sound.filter(|u| audio_only && fresh(u)) {
+        return Some(Pick::Sound(url.clone()));
+    }
+    let chosen = w.current.as_ref().filter(|q| fresh(&q.url));
+    if let Some(q) = chosen.or_else(|| fitting(left, limit)) {
+        let sound = sound.filter(|_| !q.has_audio);
+        return Some(Pick::Quality(q.clone(), sound.cloned()));
+    }
+    let list = |url: &Option<String>| url.clone().filter(fresh);
+    list(&d.hls)
+        .map(Pick::Hls)
+        .or_else(|| list(&d.dash).map(Pick::Dash))
+}
+
+/// What the person is told when nothing is left to play. `refusal` is why HomeTube itself refused
+/// the last address.
+fn why_not(d: &Details, refusal: Option<String>, is_local: bool, strict: bool) -> String {
+    if let Some(known) = d.problem.clone().or(refusal) {
+        return known;
+    }
+    if is_local {
+        "This file couldn't be played. It may be damaged or still being copied."
+    } else if d.video.upcoming {
+        "This video hasn't started yet."
+    } else if strict {
+        NOT_FROM_YOUTUBE
+    } else if d.video.live {
+        "This livestream couldn't be opened. It may have ended, be private, or need a newer yt-dlp."
+    } else {
+        "This video couldn't be played right now. It may be unavailable, private, or region-locked."
+    }
+    .into()
 }
 
 /// The best of these streams up to `limit` lines high, else the smallest.
@@ -844,5 +859,154 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("your proxy's address"), "{said}");
+    }
+    /// 1080 and 360 lines without sound, 720 with it, and two sounds.
+    fn choice() -> Details {
+        let quality = |url: &str, height, has_audio| {
+            let mut q = Quality::file(url, height);
+            q.has_audio = has_audio;
+            q
+        };
+        let sound = |url: &str| AudioTrack {
+            url: url.into(),
+            label: String::new(),
+            lang: String::new(),
+            codec: String::new(),
+            bitrate: 0,
+            is_original: false,
+            is_drc: false,
+        };
+        Details {
+            qualities: vec![
+                quality("v1080", 1080, false),
+                quality("v720", 720, true),
+                quality("v360", 360, false),
+            ],
+            audio: Some("a".into()),
+            audio_tracks: vec![sound("a-en"), sound("a-de")],
+            hls: Some("list.m3u8".into()),
+            dash: Some("list.mpd".into()),
+            ..Default::default()
+        }
+    }
+
+    fn picked(d: &Details, w: &Watch, limit: i64, audio_only: bool) -> String {
+        match pick(d, w, limit, audio_only) {
+            Some(Pick::Quality(q, Some(sound))) => format!("{} + {sound}", q.url),
+            Some(p) => p.url().into(),
+            None => "nothing".into(),
+        }
+    }
+
+    #[test]
+    fn the_best_stream_within_the_limit_is_played_then_the_next() {
+        let (d, mut w) = (choice(), Watch::default());
+        let mut order = Vec::new();
+        while let Some(p) = pick(&d, &w, 720, false) {
+            order.push(picked(&d, &w, 720, false));
+            w.tried.push(p.url().into());
+        }
+        // Above the limit only when nothing else is left, and lists of pieces last.
+        assert_eq!(
+            order,
+            ["v720", "v360 + a", "v1080 + a", "list.m3u8", "list.mpd"]
+        );
+    }
+
+    #[test]
+    fn a_chosen_quality_and_sound_count_until_they_fail() {
+        let d = choice();
+        let mut w = Watch {
+            current: Some(d.qualities[0].clone()),
+            audio_track: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(picked(&d, &w, 360, false), "v1080 + a-de");
+        w.tried = vec!["v1080".into()];
+        assert_eq!(picked(&d, &w, 360, false), "v360 + a-de");
+        // A sound the new answer doesn't have.
+        w.audio_track = Some(7);
+        assert_eq!(picked(&d, &w, 360, false), "v360 + a");
+    }
+
+    #[test]
+    fn only_the_sound_is_fetched_when_only_that_is_wanted() {
+        let (mut d, mut w) = (choice(), Watch::default());
+        assert_eq!(picked(&d, &w, 1080, true), "a");
+        // It failed, or there is none by itself: better with a picture than not at all.
+        w.tried = vec!["a".into()];
+        assert_eq!(picked(&d, &w, 720, true), "v720");
+        w.tried.clear();
+        (d.audio, d.audio_tracks) = (None, Vec::new());
+        assert_eq!(picked(&d, &w, 720, true), "v720");
+    }
+
+    #[test]
+    fn a_file_is_played_whatever_the_limit_says_and_only_once() {
+        let d = Details {
+            qualities: vec![Quality::file("/a.mp4", 2160)],
+            ..Default::default()
+        };
+        let mut w = Watch {
+            is_local: true,
+            ..Default::default()
+        };
+        assert_eq!(picked(&d, &w, 360, false), "/a.mp4");
+        w.tried.push("/a.mp4".into());
+        assert_eq!(picked(&d, &w, 360, false), "nothing");
+    }
+
+    #[test]
+    fn what_is_known_about_a_failure_comes_before_guesses() {
+        let mut d = Details::default();
+        let refused = Some("Your proxy can't be read.".to_string());
+        assert_eq!(
+            why_not(&d, refused.clone(), false, true),
+            refused.clone().unwrap()
+        );
+        assert_eq!(why_not(&d, None, false, true), NOT_FROM_YOUTUBE);
+        assert!(why_not(&d, None, true, true).contains("file"));
+        d.video.live = true;
+        assert!(why_not(&d, None, false, false).contains("livestream"));
+        d.video.upcoming = true;
+        assert!(why_not(&d, None, false, true).contains("hasn't started"));
+        d.problem = Some("This video is private".into());
+        assert_eq!(why_not(&d, refused, false, true), "This video is private");
+    }
+
+    #[test]
+    fn new_addresses_keep_the_quality_and_the_sound() {
+        let old = choice();
+        let mut w = Watch {
+            current: Some(old.qualities[2].clone()),
+            audio_track: Some(1),
+            tried: vec!["v360".into()],
+            details: Load::Ready(old),
+            ..Default::default()
+        };
+        // An answer without streams is no help.
+        w.take_addresses(Details::default());
+        assert_eq!(w.tried.len(), 1);
+        let mut new = choice();
+        new.qualities[2].url = "v360-new".into();
+        w.take_addresses(new.clone());
+        assert_eq!(w.current.as_ref().unwrap().url, "v360-new");
+        assert!(w.audio_track == Some(1) && w.tried.is_empty());
+        // With another number of sounds, the second may be another one.
+        new.audio_tracks.pop();
+        new.qualities.pop();
+        w.take_addresses(new);
+        assert!(w.audio_track.is_none() && w.current.is_none());
+    }
+
+    #[test]
+    fn a_stream_is_never_higher_than_wanted_unless_all_are() {
+        let all = [1080, 720, 360].map(|h| Quality::file("x", h));
+        let best = |limit| fitting(all.iter(), limit).map(|q| q.height);
+        assert_eq!(
+            (best(2160), best(719), best(144)),
+            (Some(1080), Some(360), Some(360))
+        );
+        assert_eq!(fitting([].iter(), 720), None);
     }
 }
