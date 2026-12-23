@@ -344,13 +344,14 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx, c: &Channel, pic_w: f32) {
     if !ui.is_rect_visible(r) {
         return;
     }
-    let at = Rect::from_center_size(
-        pos2(r.left() + pic_w / 2.0, r.top() + 76.0),
-        Vec2::splat(136.0),
-    );
+    // With little room the button goes below the words, and the picture is small.
+    let small = r.width() < 520.0;
+    let (pic_w, face_w) = if small { (96.0, 96.0) } else { (pic_w, 136.0) };
+    let middle = pos2(r.left() + pic_w / 2.0, r.top() + 76.0);
+    let at = Rect::from_center_size(middle, Vec2::splat(face_w));
     face(ui, cx, at, &c.avatar, &c.name);
     let x = r.left() + pic_w + 16.0;
-    let w = r.right() - x - 160.0;
+    let w = r.right() - x - if small { 24.0 } else { 160.0 };
     let nw = text(
         ui.painter(),
         pos2(x, r.top() + 30.0),
@@ -381,7 +382,11 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx, c: &Channel, pic_w: f32) {
     subscribe_button(
         ui,
         cx,
-        pos2(r.right() - label, r.top() + 58.0),
+        if small {
+            pos2(x, r.top() + 126.0)
+        } else {
+            pos2(r.right() - label, r.top() + 58.0)
+        },
         Sub {
             id: c.id.clone(),
             name: c.name.clone(),

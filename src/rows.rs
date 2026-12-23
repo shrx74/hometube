@@ -193,28 +193,31 @@ pub fn sub_heading(ui: &mut Ui, title: &str, pal: &Pal) {
 
 /// The label of a row with what is said about it below.
 struct Words {
+    label: std::sync::Arc<egui::Galley>,
     about: Option<std::sync::Arc<egui::Galley>>,
-    width: f32,
     height: f32,
 }
 
 impl Words {
-    fn new(ui: &Ui, about: &str, width: f32, lines: usize, pal: &Pal) -> Self {
-        let look = spec(regular(12.5), pal.sub, width, lines, 17.0);
+    /// As many lines as they need: what a setting does isn't cut off in a small window.
+    fn new(ui: &Ui, label: &str, about: &str, width: f32, pal: &Pal) -> Self {
+        let look = spec(medium(14.5), pal.text, width, 3, 20.0);
+        let label = galley(ui.painter(), label, &look);
+        let look = spec(regular(12.5), pal.sub, width, 12, 17.0);
         let about = (!about.is_empty()).then(|| galley(ui.painter(), about, &look));
-        let height = 20.0 + about.as_ref().map_or(0.0, |g| g.size().y + 1.0);
+        let height = label.size().y + about.as_ref().map_or(0.0, |g| g.size().y + 1.0);
         Self {
+            label,
             about,
-            width,
             height,
         }
     }
 
-    fn draw(self, ui: &Ui, at: egui::Pos2, label: &str, pal: &Pal) {
-        let look = spec(medium(14.5), pal.text, self.width, 1, 20.0);
-        text(ui.painter(), at, label, look);
+    fn draw(self, ui: &Ui, at: egui::Pos2, pal: &Pal) {
+        let below = self.label.size().y + 1.0;
+        ui.painter().galley(at, self.label, pal.text);
         if let Some(g) = self.about {
-            ui.painter().galley(at + vec2(0.0, 21.0), g, pal.sub);
+            ui.painter().galley(at + vec2(0.0, below), g, pal.sub);
         }
     }
 }
@@ -254,11 +257,11 @@ fn lay_row(ui: &mut Ui, label: &str, about: &str, control: Vec2, pal: &Pal) -> (
     });
     let beside = w - control.x - 20.0;
     let below = beside < need;
-    let words = Words::new(ui, about, if below { w } else { beside }, 3, pal);
+    let words = Words::new(ui, label, about, if below { w } else { beside }, pal);
     let spots = spots(w, words.height, control, below);
     let (r, _) = ui.allocate_exact_size(vec2(w, spots.height), Sense::hover());
     mark(ui, r, label, about, pal);
-    words.draw(ui, r.min + vec2(0.0, spots.words), label, pal);
+    words.draw(ui, r.min + vec2(0.0, spots.words), pal);
     let size = vec2(control.x.min(w), control.y);
     (r, Rect::from_min_size(r.min + spots.control, size))
 }
@@ -279,9 +282,9 @@ fn toggle_cell(ui: &Ui, r: Rect, label: &str, about: &str, value: &mut bool, pal
             mix(pal.card, pal.fill_hover, t * 0.45),
         );
     }
-    let words = Words::new(ui, about, beside_switch(r.width()), 2, pal);
+    let words = Words::new(ui, label, about, beside_switch(r.width()), pal);
     let top = r.center().y - words.height / 2.0;
-    words.draw(ui, pos2(r.left(), top), label, pal);
+    words.draw(ui, pos2(r.left(), top), pal);
     if resp.clicked() {
         *value = !*value;
     }
@@ -297,16 +300,14 @@ fn beside_switch(width: f32) -> f32 {
     (width - 60.0).max(80.0)
 }
 
-fn toggle_height(ui: &Ui, about: &str, width: f32, pal: &Pal) -> f32 {
-    if about.is_empty() {
-        return 46.0;
-    }
-    Words::new(ui, about, beside_switch(width), 2, pal).height + 18.0
+fn toggle_height(ui: &Ui, label: &str, about: &str, width: f32, pal: &Pal) -> f32 {
+    let words = Words::new(ui, label, about, beside_switch(width), pal);
+    (words.height + 18.0).max(46.0)
 }
 
 pub fn toggle_row(ui: &mut Ui, label: &str, about: &str, value: &mut bool, pal: &Pal) {
     let w = ui.available_width();
-    let h = toggle_height(ui, about, w, pal);
+    let h = toggle_height(ui, label, about, w, pal);
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     toggle_cell(ui, r, label, about, value, pal);
 }
@@ -325,7 +326,7 @@ pub fn toggle_grid(ui: &mut Ui, pal: &Pal, items: &mut [(&str, &str, &mut bool)]
     for pair in items.chunks_mut(2) {
         let h = pair
             .iter()
-            .map(|(_, about, _)| toggle_height(ui, about, col, pal))
+            .map(|(label, about, _)| toggle_height(ui, label, about, col, pal))
             .fold(46.0, f32::max);
         let (r, _) = ui.allocate_exact_size(vec2(avail, h), Sense::hover());
         for (i, (label, about, val)) in pair.iter_mut().enumerate() {
@@ -1401,12 +1402,10 @@ pub fn shortcut_row(ui: &mut Ui, label: &str, combos: &[&[&str]], pal: &Pal) {
     let widths: Vec<f32> = combos.iter().map(|c| combo_width(ui, c, plus)).collect();
     let total_w = widths.iter().sum::<f32>() + or * combos.len().saturating_sub(1) as f32;
     let tw = (r.width() - total_w - 16.0).max(80.0);
-    text(
-        ui.painter(),
-        pos2(r.left(), r.center().y - 9.5),
-        label,
-        spec(regular(14.0), pal.text, tw, 1, 19.0),
-    );
+    let look = spec(regular(14.0), pal.text, tw, 2, 19.0);
+    let g = galley(ui.painter(), label, &look);
+    let top = pos2(r.left(), r.center().y - g.size().y / 2.0);
+    ui.painter().galley(top, g, pal.text);
 
     let mut x = r.right() - total_w;
     for (i, (combo, w)) in combos.iter().zip(&widths).enumerate() {

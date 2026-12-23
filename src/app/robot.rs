@@ -341,7 +341,9 @@ fn read(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
             let at = t.galley.rect.translate(t.pos.to_vec2());
             if clip.intersects(at) && !t.galley.is_empty() && t.opacity_factor > 0.05 {
                 // Only the part that shows.
-                out.push((t.galley.job.text.clone(), at.intersect(clip)));
+                let cut = if t.galley.elided { "…" } else { "" };
+                let words = format!("{}{cut}", t.galley.job.text);
+                out.push((words, at.intersect(clip)));
             }
         }
         _ => {}
@@ -755,6 +757,51 @@ mod tests {
         });
         let wrong: Vec<String> = wrong.map(|f| format!("{}: {}", f.label, f.about)).collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn nothing_the_settings_say_is_cut_off_in_a_small_window() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.size = vec2(400.0, 9000.0);
+        r.go(Route::Settings);
+        let mut cut = Vec::new();
+        for tab in [
+            "General",
+            "Appearance",
+            "Playback",
+            "Downloads",
+            "Profiles",
+            "Focus",
+            "Privacy",
+            "SponsorBlock & DeArrow",
+            "Shortcuts",
+            "Advanced",
+        ] {
+            let t = r.find(tab).unwrap_or_else(|| panic!("no {tab}")).id;
+            for _ in 0..60 {
+                if r.focused().is_some_and(|f| f.id == t) {
+                    break;
+                }
+                r.key(Key::Tab, Modifiers::NONE);
+            }
+            r.key(Key::Enter, Modifiers::NONE);
+            r.frames(6);
+            let short = r.words.iter().filter(|(w, _)| w.ends_with('…'));
+            // How long the name of a profile is, is up to the person.
+            let short = short.filter(|(w, _)| !w.starts_with("Tech"));
+            cut.extend(short.map(|(w, _)| format!("{tab}: {w}")));
+        }
+        assert!(cut.is_empty(), "{}", cut.join("\n"));
+    }
+
+    #[test]
+    fn a_channel_found_keeps_its_name_in_a_small_window() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.size = vec2(400.0, 800.0);
+        r.go(Route::Search("cabin".into()));
+        r.until("a channel is found", |r| r.find("Subscribed").is_some());
+        let cut = r.words.iter().find(|(w, _)| w.starts_with("Channel 1"));
+        assert!(cut.is_some_and(|(w, _)| !w.ends_with('…')), "{:?}", r.words);
     }
 
     #[test]
