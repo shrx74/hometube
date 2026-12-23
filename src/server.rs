@@ -201,7 +201,8 @@ services:
       - no-new-privileges:true
 
   invidious-db:
-    image: docker.io/library/postgres:14
+    # One exact version, unlike the other two: it holds the data. Stay on 14, which is what wrote it.
+    image: docker.io/library/postgres:14.25@sha256:c0e9c0e9bac7e4c1834b698217a03ee5c708de30d313c84a506972de0e24b059
     restart: unless-stopped
     volumes:
       - postgresdata:/var/lib/postgresql/data
@@ -654,7 +655,9 @@ mod tests {
     #[test]
     fn setup_file_has_matching_keys() {
         let t = compose_text();
-        assert!(!t.contains('@'));
+        assert!(!["@PORTS@", "@COMPANION@", "@HMAC@"]
+            .iter()
+            .any(|p| t.contains(p)));
         let key = t
             .split("invidious_companion_key: \"")
             .nth(1)
@@ -682,6 +685,55 @@ mod tests {
             assert!(h.on_new_port());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), now);
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_the_database_has_a_fixed_version() {
+        let t = compose_text();
+        let images: Vec<_> = t
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("image: "))
+            .collect();
+        assert_eq!(
+            images[..2],
+            [
+                "quay.io/invidious/invidious:latest",
+                "quay.io/invidious/invidious-companion:latest"
+            ]
+        );
+        assert_eq!(images.len(), 3);
+        // Another number before the dot couldn't read the database that people already have.
+        let exact = images[2]
+            .strip_prefix("docker.io/library/postgres:14.")
+            .expect("version 14, down to the number after the dot");
+        let (minor, digest) = exact.split_once("@sha256:").unwrap();
+        assert!(minor.parse::<u32>().is_ok());
+        assert!(digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()));
+        // The names under which Docker finds the database again.
+        assert!(t.contains("\nname: hometube-invidious\n"));
+        assert!(t.contains("      - postgresdata:/var/lib/postgresql/data\n"));
+    }
+
+    #[test]
+    fn a_server_that_is_set_up_already_stays_as_it_is() {
+        let root = std::env::temp_dir().join(format!("hometube-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let h = Helper::new(&root);
+        std::fs::create_dir_all(&h.dir).unwrap();
+        // As written before the database had a fixed version.
+        let mut old = String::new();
+        for line in compose_text().lines() {
+            match line.split_once("postgres:14") {
+                Some((before, _)) => old += &format!("{before}postgres:14\n"),
+                None => old += &format!("{line}\n"),
+            }
+        }
+        assert!(old.contains("image: docker.io/library/postgres:14\n"));
+        let file = h.dir.join("docker-compose.yml");
+        std::fs::write(&file, &old).unwrap();
+        h.write_files().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
         let _ = std::fs::remove_dir_all(&root);
     }
 
