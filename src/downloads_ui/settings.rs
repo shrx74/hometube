@@ -11,6 +11,15 @@ const LIMITS: [(u32, &str); 6] = [
     (10000, "10 MB/s"),
 ];
 
+/// What is said about yt-dlp.
+fn about_tool(version: Option<&str>, updates: bool) -> String {
+    match version {
+        Some(v) if updates => format!("Version {v}. Looks for updates weekly."),
+        Some(v) => format!("Version {v}. Automatic updates are off."),
+        None => "HomeTube fetches it with your first download.".into(),
+    }
+}
+
 impl App {
     pub fn tab_downloads(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
@@ -75,28 +84,18 @@ impl App {
             ) {
                 s.dl_at_once = (at_once.round() as usize).clamp(1, 5);
             }
-            let names: Vec<&str> = LIMITS.iter().map(|l| l.1).collect();
-            let on = LIMITS.iter().position(|l| l.0 == s.dl_limit).unwrap_or(0);
-            if let Some(i) = dropdown_row(
+            Row::menu("dl-limit", "Speed limit for each download").show(
                 ui,
-                "dl-limit",
-                "Speed limit for each download",
-                "",
-                &names,
-                on,
+                &LIMITS,
+                0,
+                &mut s.dl_limit,
                 &pal,
-            ) {
-                s.dl_limit = LIMITS[i].0;
-            }
+            );
         });
         ui.add_space(16.0);
         panel_card(ui, &pal, "Downloader", "tab-dl-tool", |ui| {
             let version = self.downloads.version();
-            let about = match &version {
-                Some(v) if s.auto_update_tools => format!("Version {v}. Looks for updates weekly."),
-                Some(v) => format!("Version {v}. Automatic updates are off."),
-                None => "HomeTube fetches it with your first download.".into(),
-            };
+            let about = about_tool(version.as_deref(), s.auto_update_tools);
             let label = match (&self.saving.update, &version) {
                 (Some(_), _) => "Working…",
                 (_, Some(_)) => "Check for an update",
@@ -130,5 +129,18 @@ impl App {
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_says_whether_yt_dlp_is_kept_new() {
+        assert!(about_tool(Some("2026.1"), true).ends_with("Looks for updates weekly."));
+        assert!(about_tool(Some("2026.1"), false).ends_with("updates are off."));
+        // Before the first download there is no version, whatever the setting is.
+        assert_eq!(about_tool(None, true), about_tool(None, false));
     }
 }

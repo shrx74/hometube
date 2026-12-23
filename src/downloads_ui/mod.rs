@@ -8,18 +8,34 @@ mod sheet;
 
 use crate::api::*;
 use crate::app::{cx, note, text_field, App};
-use crate::downloads::{self, bytes_text, DlOptions, Job, News, Probe, Rules, State};
+use crate::downloads::{
+    self, bytes_text, Batch, BatchSummary, DlOptions, Job, News, Probe, Rules, State,
+};
 use crate::rows::*;
 use crate::store::Settings;
 use crate::theme::*;
 use crate::util::*;
 use crate::widgets::*;
 use eframe::egui::{self, pos2, vec2, Id, Rect, Sense, Stroke, Ui, UiBuilder};
-use egui_material_icons::icons::*;
+use egui_material_icons::{icons::*, MaterialIcon};
 use std::path::PathBuf;
 
-use choices::options_form;
+use choices::{options_form, Row};
 pub use sheet::Sheet;
+
+fn can_be_saved(v: &Video) -> bool {
+    is_id(&v.id) && !v.live && !v.upcoming
+}
+
+/// What to say once a playlist is in the queue.
+fn queued_words(title: &str, s: BatchSummary) -> String {
+    let queued = count(s.queued, "video");
+    match (s.queued, s.skipped) {
+        (0, _) => format!("Everything in \"{title}\" is already downloaded."),
+        (_, 0) => format!("Queued {queued}"),
+        (_, skipped) => format!("Queued {queued} ({skipped} already saved)"),
+    }
+}
 
 impl App {
     pub fn download_root(&self) -> PathBuf {
@@ -39,7 +55,7 @@ impl App {
         let videos: Vec<Video> = videos
             .iter()
             .map(downloads::online)
-            .filter(|v| crate::util::is_id(&v.id) && !v.live && !v.upcoming)
+            .filter(can_be_saved)
             .collect();
         if videos.is_empty() {
             self.toast("Live and upcoming videos can't be downloaded yet");
@@ -81,23 +97,11 @@ impl App {
         }
         let root = self.download_root();
         if videos.len() > 1 {
-            match self
+            let added = self
                 .downloads
-                .add_batch(videos, opts, root, title, skip_existing)
-            {
-                Ok(summary) => {
-                    if summary.queued == 0 {
-                        self.toast(&format!("Everything in \"{title}\" is already downloaded."));
-                    } else if summary.skipped > 0 {
-                        self.toast(&format!(
-                            "Queued {} ({} already saved)",
-                            count(summary.queued, "video"),
-                            summary.skipped
-                        ));
-                    } else {
-                        self.toast(&format!("Queued {}", count(summary.queued, "video")));
-                    }
-                }
+                .add_batch(videos, opts, root, title, skip_existing);
+            match added {
+                Ok(s) => self.toast(&queued_words(title, s)),
                 Err(e) => self.toast(&e),
             }
             return;
@@ -168,5 +172,32 @@ impl App {
             let now = self.download_root();
             self.saving.pick = Some(Fetch::run(ctx, move || downloads::choose_folder(&now)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_and_upcoming_videos_are_not_downloaded() {
+        let v = Video {
+            id: "jNQXAC9IVRw".into(),
+            ..Default::default()
+        };
+        assert!(can_be_saved(&v));
+        let live = true;
+        assert!(!can_be_saved(&Video { live, ..v.clone() }));
+        let upcoming = true;
+        assert!(!can_be_saved(&Video { upcoming, ..v }));
+        assert!(!can_be_saved(&Video::default()));
+    }
+
+    #[test]
+    fn a_queued_playlist_says_what_was_left_out() {
+        let words = |queued, skipped| queued_words("List", BatchSummary { queued, skipped });
+        assert_eq!(words(2, 0), "Queued 2 videos");
+        assert_eq!(words(1, 3), "Queued 1 video (3 already saved)");
+        assert_eq!(words(0, 3), "Everything in \"List\" is already downloaded.");
     }
 }

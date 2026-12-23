@@ -65,13 +65,7 @@ pub struct Job {
 
 impl Job {
     /// One that waits its turn.
-    pub(super) fn new(
-        id: u64,
-        video: Video,
-        opts: DlOptions,
-        root: PathBuf,
-        folder: String,
-    ) -> Self {
+    pub fn new(id: u64, video: Video, opts: DlOptions, root: PathBuf, folder: String) -> Self {
         Self {
             id,
             video,

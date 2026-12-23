@@ -18,7 +18,7 @@ pub use library::{
     cover_in, is_audio, local_details, local_path, online, real_id, short_path, Item,
 };
 pub use options::{DlOptions, Rules};
-pub use queue::{Downloads, Job, News, State};
+pub use queue::{Batch, BatchSummary, Downloads, Job, News, State};
 use std::time::Duration;
 pub(crate) use tools::fetch_bytes;
 pub use tools::{has_ffmpeg, quiet};
@@ -39,7 +39,7 @@ const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[cfg(test)]
 pub use {
-    answers::{parse_ytdlp_details, read_probe},
+    answers::{parse_ytdlp_details, read_probe, Stream},
     library::cover,
 };
 #[cfg(test)]
