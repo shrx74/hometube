@@ -5,6 +5,7 @@
 
 use crate::locks::{Condvar, Mutex};
 use crate::net::{Client, Patience, Rule};
+use crate::util::MayFail;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::Read;
@@ -80,7 +81,9 @@ impl Order {
     /// The name under which the engine can open this address. Fetching begins at once.
     pub fn name(&self, url: &str, rule: &Rule) -> String {
         let s = open(url, rule);
-        let _ = s.order.set(self.clone());
+        s.order
+            .set(self.clone())
+            .may_fail("`open` never gives one that somebody has already");
         s.taken.store(true, Ordering::SeqCst);
         format!("{}://{}", PROTOCOL.to_str().unwrap_or("hometube"), s.id)
     }
@@ -471,8 +474,9 @@ struct Reader {
 }
 
 impl Reader {
-    /// Copies what is there at the current place, waiting for the first of it. 0 is the end.
-    fn read(&self, out: &mut [u8]) -> Option<usize> {
+    /// Gives what is there at the current place, at most `room` bytes, waiting for the first of it.
+    /// 0 is the end.
+    fn read(&self, room: usize, give: impl FnOnce(&[u8])) -> Option<usize> {
         let s = &self.from;
         let pos = self.pos.load(Ordering::SeqCst);
         let (n, off) = (pos / PIECE, (pos % PIECE) as usize);
@@ -481,7 +485,7 @@ impl Reader {
             if self.stop.load(Ordering::SeqCst) || st.closed {
                 return None;
             }
-            if st.size.is_some_and(|size| pos >= size) || out.is_empty() {
+            if st.size.is_some_and(|size| pos >= size) || room == 0 {
                 return Some(0);
             }
             if st.failed {
@@ -493,10 +497,10 @@ impl Reader {
             s.want(&mut st, pos, if steady { AHEAD } else { 1 });
             if let Some(p) = st.pieces.get(&n) {
                 let off = off - p.from as usize;
-                let there = p.data.len().saturating_sub(off).min(out.len());
+                let there = p.data.len().saturating_sub(off).min(room);
                 if there > 0 {
                     self.run.fetch_add(there as u64, Ordering::SeqCst);
-                    out[..there].copy_from_slice(&p.data[off..off + there]);
+                    give(&p.data[off..off + there]);
                     self.pos.store(pos + there as u64, Ordering::SeqCst);
                     return Some(there);
                 }
@@ -525,7 +529,10 @@ impl Reader {
     }
 }
 
+/// # Safety
+/// `uri` has to be a text that ends with a zero, and `info` a place for an `Info`.
 unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) -> c_int {
+    // SAFETY: what this function asks for; mpv keeps the text until it returns.
     let id = unsafe { CStr::from_ptr(uri) }
         .to_str()
         .ok()
@@ -543,7 +550,7 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
         // Opened before and let go, as when a video repeats.
         let rule = from.client.lock().1.rule().clone();
         from = Source::new(&from.url.clone(), &rule);
-        let _ = from.order.set(order);
+        from.order.set(order).may_fail("a new one has no order yet");
         from.taken.store(true, Ordering::SeqCst);
         from.want(&mut from.state.lock(), 0, 1);
     }
@@ -558,46 +565,53 @@ unsafe extern "C" fn on_open(_: *mut c_void, uri: *mut c_char, info: *mut Info) 
         return LOADING_FAILED;
     }
     r.from.in_use.store(true, Ordering::SeqCst);
-    unsafe {
-        *info = Info {
-            cookie: hand_out(r),
-            read: Some(on_read),
-            seek: Some(on_seek),
-            size: Some(on_size),
-            close: Some(on_close),
-            cancel: Some(on_cancel),
-        };
-    }
+    let answer = Info {
+        cookie: hand_out(r),
+        read: Some(on_read),
+        seek: Some(on_seek),
+        size: Some(on_size),
+        close: Some(on_close),
+        cancel: Some(on_cancel),
+    };
+    // SAFETY: what this function asks for; mpv has the place ready until it returns. The struct is
+    // the one in stream_cb.h.
+    unsafe { info.write(answer) };
     0
 }
 
+/// # Safety
+/// `buf` has to have room for `len` bytes. `n` is only a number, here and below.
 unsafe extern "C" fn on_read(n: *mut c_void, buf: *mut c_char, len: u64) -> i64 {
-    let out = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+    let give = |data: &[u8]| {
+        // SAFETY: `read` gives at most `len` bytes, for which `buf` has room. They are ours, so the
+        // two don't overlap. `buf` is never read, as nothing may be in it yet.
+        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), buf.cast(), data.len()) }
+    };
     opened(n)
-        .and_then(|r| r.read(out))
+        .and_then(|r| r.read(len as usize, give))
         .map_or(-1, |got| got as i64)
 }
 
-unsafe extern "C" fn on_seek(n: *mut c_void, to: i64) -> i64 {
+extern "C" fn on_seek(n: *mut c_void, to: i64) -> i64 {
     let Some(r) = opened(n) else { return -1 };
     r.pos.store(to.max(0) as u64, Ordering::SeqCst);
     r.run.store(0, Ordering::SeqCst);
     to.max(0)
 }
 
-unsafe extern "C" fn on_size(n: *mut c_void) -> i64 {
+extern "C" fn on_size(n: *mut c_void) -> i64 {
     let size = opened(n).and_then(|r| r.from.state.lock().size);
     size.map_or(-1, |s| s as i64)
 }
 
-unsafe extern "C" fn on_cancel(n: *mut c_void) {
+extern "C" fn on_cancel(n: *mut c_void) {
     let Some(r) = opened(n) else { return };
     r.stop.store(true, Ordering::SeqCst);
     let _st = r.from.state.lock();
     r.from.news.notify_all();
 }
 
-unsafe extern "C" fn on_close(n: *mut c_void) {
+extern "C" fn on_close(n: *mut c_void) {
     let r = open_files().lock().remove(&(n as usize));
     if let Some(r) = r {
         r.from.close();
@@ -609,6 +623,8 @@ unsafe extern "C" fn on_close(n: *mut c_void) {
 /// # Safety
 /// `add` has to be `mpv_stream_cb_add_ro` and `handle` an engine that is running.
 pub unsafe fn teach(add: AddFn, handle: *mut c_void) {
+    // SAFETY: what this function asks for. The name and `on_open` are there for ever, and `on_open`
+    // doesn't look at the null.
     unsafe { add(handle, PROTOCOL.as_ptr(), std::ptr::null_mut(), on_open) };
 }
 
@@ -680,10 +696,8 @@ mod tests {
     }
 
     fn all(r: &Reader) -> Vec<u8> {
-        let (mut out, mut buf) = (Vec::new(), vec![0; 100_000]);
-        while let Some(n @ 1..) = r.read(&mut buf) {
-            out.extend_from_slice(&buf[..n]);
-        }
+        let mut out = Vec::new();
+        while let Some(1..) = r.read(100_000, |d| out.extend_from_slice(d)) {}
         out
     }
 
@@ -716,14 +730,12 @@ mod tests {
         let n = hand_out(reader(&format!("{}/b", serve(data.clone(), 0, true))));
         let r = opened(n).unwrap();
         for at in [2_000_000usize, 5, 1_048_570, data.len() - 3, data.len()] {
-            unsafe { on_seek(n, at as i64) };
-            let mut buf = [0; 3];
+            on_seek(n, at as i64);
             let mut got = Vec::new();
             while got.len() < 3 {
-                match r.read(&mut buf) {
-                    Some(n @ 1..) => got.extend_from_slice(&buf[..n]),
-                    _ => break,
-                }
+                let Some(1..) = r.read(3, |d| got.extend_from_slice(d)) else {
+                    break;
+                };
             }
             let end = (at + got.len()).min(data.len());
             assert_eq!(got, data[at..end], "{at}");
@@ -739,7 +751,7 @@ mod tests {
         assert!(refused(&url) && lost(&url));
         let r = reader(&format!("{base}/c"));
         r.stop.store(true, Ordering::SeqCst);
-        assert_eq!(r.read(&mut [0; 10]), None);
+        assert_eq!(r.read(10, |_| ()), None);
     }
 
     fn empty() -> Info {
@@ -776,19 +788,19 @@ mod tests {
                 let at_once = here.clone();
                 let other = std::thread::spawn(move || {
                     at_once.wait();
-                    unsafe { on_cancel(there as *mut c_void) };
+                    on_cancel(there as *mut c_void);
                 });
                 here.wait();
-                unsafe { on_close(n) };
+                on_close(n);
                 other.join().unwrap();
             } else {
-                unsafe { on_close(n) };
+                on_close(n);
             }
             // Whatever takes the place of the closed file in memory must stay as it is.
             let next: Vec<_> = (0..8)
                 .map(|_| Box::new([0x55u8; size_of::<Reader>()]))
                 .collect();
-            unsafe { on_cancel(n) };
+            on_cancel(n);
             assert!(next.iter().all(|b| b.iter().all(|x| *x == 0x55)));
             assert!(opened(n).is_none());
         }
@@ -870,9 +882,9 @@ mod tests {
         });
         let r = reader(&url);
         assert!(r.ready());
-        let mut buf = vec![0; 1000];
-        let got = r.read(&mut buf).unwrap();
-        assert!(buf[..got] == data[..got]);
+        let mut first = Vec::new();
+        let got = r.read(1000, |d| first.extend_from_slice(d)).unwrap();
+        assert!(first == data[..got]);
         away.store(true, Ordering::SeqCst);
         std::thread::spawn(move || {
             std::thread::sleep(gone);
@@ -939,9 +951,8 @@ mod tests {
             let _ = c.write_all(&vec![7; PIECE as usize]);
         });
         let r = reader(&format!("{url}/half"));
-        let mut buf = vec![0; 32 << 10];
         let mut got = 0;
-        while let Some(n @ 1..) = r.read(&mut buf) {
+        while let Some(n @ 1..) = r.read(32 << 10, |_| ()) {
             got += n as u64;
             // About as fast as a video is read.
             std::thread::sleep(Duration::from_millis(5));

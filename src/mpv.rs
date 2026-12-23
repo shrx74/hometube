@@ -5,6 +5,7 @@ use crate::bridge::Pass;
 use crate::locks::{Condvar, Mutex};
 use crate::net::Rule;
 use crate::stream::Order;
+use crate::util::MayFail;
 use eframe::egui::{Color32, ColorImage, Context, TextureId};
 use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
@@ -74,10 +75,13 @@ pub type GetProcAddress = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
 
 #[derive(Clone)]
 pub struct GlInit {
+    /// Current on the thread that draws the app from its start to its end, as there is only one
+    /// window. Players are made and dropped on that thread.
     pub gl: Arc<glow::Context>,
     pub get_proc_address: GetProcAddress,
 }
 
+/// The engine's functions, as mpv's client.h, render.h and stream_cb.h declare them.
 #[derive(Clone, Copy)]
 struct Fns {
     create: unsafe extern "C" fn() -> Handle,
@@ -117,13 +121,17 @@ fn load_fns_uncached() -> Result<Fns, String> {
         "/usr/local/lib/libmpv.2.dylib",
     ];
     for name in names {
+        // SAFETY: this runs the start-up code of the library, which is the computer's own mpv, found
+        // the way any program finds it. Nobody else can choose the name.
         let Ok(lib) = (unsafe { libloading::Library::new(name) }) else {
             continue;
         };
-        // The engine stays loaded for the life of the program.
+        // The engine stays loaded for the life of the program, and so do the functions below.
         let lib: &'static libloading::Library = Box::leak(Box::new(lib));
         macro_rules! sym {
             ($n:literal) => {
+                // SAFETY: the types in `Fns` are those of the same names in mpv's client.h, render.h
+                // and stream_cb.h.
                 *unsafe { lib.get($n) }.map_err(|e| format!("The video engine is too old: {e}"))?
             };
         }
@@ -212,12 +220,19 @@ impl Shared {
     }
 }
 
+/// # Safety
+/// `data` has to be a `Shared` that lives until this callback is taken away again. The engine calls
+/// it from threads of its own.
 unsafe extern "C" fn on_render_update(data: *mut c_void) {
+    // SAFETY: what this function asks for. `Shared` may be used from several threads.
     let shared = unsafe { &*(data as *const Shared) };
     shared.poke();
 }
 
+/// # Safety
+/// As for `on_render_update`.
 unsafe extern "C" fn on_gl_render_update(data: *mut c_void) {
+    // SAFETY: what this function asks for. `Shared` may be used from several threads.
     let shared = unsafe { &*(data as *const Shared) };
     shared.gl_dirty.store(true, Ordering::Release);
     if shared.shown.load(Ordering::Relaxed) {
@@ -225,20 +240,27 @@ unsafe extern "C" fn on_gl_render_update(data: *mut c_void) {
     }
 }
 
+/// # Safety
+/// `ctx` has to be null or a `GetProcAddress`, and `name` null or a text that ends with a zero.
 unsafe extern "C" fn gl_proc_trampoline(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
     if ctx.is_null() || name.is_null() {
         return std::ptr::null_mut();
     }
-    let f = unsafe { &*(ctx as *const GetProcAddress) };
-    let cname = unsafe { CStr::from_ptr(name) };
+    // SAFETY: neither is null, and the rest is what this function asks for. `init_gl_render` gives
+    // the box that `GlState` keeps for as long as the engine draws, and mpv the name.
+    let (f, cname) = unsafe { (&*(ctx as *const GetProcAddress), CStr::from_ptr(name)) };
     f(cname) as *mut c_void
 }
 
+/// An engine, or what draws its pictures in software, on its way into a thread.
 #[derive(Clone, Copy)]
 struct Ptr(Handle);
+// SAFETY: neither belongs to a thread. client.h, "Multithreading": the client API is thread-safe,
+// except that only one thread may wait for events, which is `event_loop`. render.h, "Threading":
+// drawing may happen on any thread, but only on one at a time, which is `render_loop`.
 unsafe impl Send for Ptr {}
-unsafe impl Sync for Ptr {}
 impl Ptr {
+    /// With this a thread takes the whole `Ptr` along, not only the bare address in it.
     fn get(self) -> Handle {
         self.0
     }
@@ -246,7 +268,8 @@ impl Ptr {
 
 struct GlState {
     gl: Arc<glow::Context>,
-    render: Ptr,
+    /// Only for the thread that made it, because of OpenGL. A bare address can't go to another.
+    render: Handle,
     fbo: glow::Framebuffer,
     tex: glow::Texture,
     tex_id: Option<TextureId>,
@@ -274,6 +297,13 @@ fn engine_volume(slider: f32) -> f64 {
 
 fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+/// `handle` has to be an engine that has started and hasn't ended.
+fn set_property(fns: Fns, handle: Handle, name: &str, value: &str) {
+    // SAFETY: only `Player` calls this, between starting its engine and `drop`. mpv copies both
+    // texts, which live until the end of this line.
+    unsafe { (fns.set_property_string)(handle, c(name).as_ptr(), c(value).as_ptr()) };
 }
 
 impl Player {
@@ -358,25 +388,30 @@ impl Player {
         initial_want: [usize; 2],
     ) -> Result<Self, String> {
         let fns = load_fns()?;
+        // SAFETY: it may be called at any time. It gives null when it can't start, seen to below.
         let handle = unsafe { (fns.create)() };
         if handle.is_null() {
             return Err("The video engine didn't start.".into());
         }
         for (k, v) in options {
+            // SAFETY: `handle` is the engine from above. mpv copies both texts, which live until the
+            // end of this line.
             unsafe { (fns.set_option_string)(handle, c(k).as_ptr(), c(v).as_ptr()) };
         }
+        // SAFETY: `handle` is the engine from above, and this is the only time it is started.
         if unsafe { (fns.initialize)(handle) } < 0 {
+            // SAFETY: nothing else has the handle yet, and it isn't used again.
             unsafe { (fns.terminate)(handle) };
             return Err("The video engine didn't start.".into());
         }
+        // SAFETY: that is the function it asks for, and the engine has just started.
         unsafe { crate::stream::teach(fns.add_stream, handle) };
 
         // Until it is told otherwise, it stays away from YouTube.
         let rule = Rule::default();
         let pass = Pass::new(&rule);
         if let Ok(p) = &pass {
-            let at = c(&p.address());
-            unsafe { (fns.set_property_string)(handle, c("http-proxy").as_ptr(), at.as_ptr()) };
+            set_property(fns, handle, "http-proxy", &p.address());
         }
         let shared = Arc::new(Shared {
             status: Mutex::new(Status::default()),
@@ -400,9 +435,7 @@ impl Player {
 
         if gl_state.is_none() {
             // Fall back cleanly to `"sw"` software rendering (e.g. wgpu or headless GL failure).
-            unsafe {
-                (fns.set_property_string)(handle, c("hwdec").as_ptr(), c("auto-copy-safe").as_ptr())
-            };
+            set_property(fns, handle, "hwdec", "auto-copy-safe");
             let api = c("sw");
             let mut params = [
                 RenderParam {
@@ -415,17 +448,14 @@ impl Player {
                 },
             ];
             let mut render: Handle = std::ptr::null_mut();
+            // SAFETY: the engine runs and has nothing yet that draws. The list ends with the empty
+            // entry, and like the name in it, it is only read during the call.
             if unsafe { (fns.render_create)(&mut render, handle, params.as_mut_ptr()) } < 0 {
+                // SAFETY: no thread has the handle yet, nothing that draws was made, and it isn't
+                // used again.
                 unsafe { (fns.terminate)(handle) };
                 return Err("The video engine can't draw on this computer.".into());
             }
-            unsafe {
-                (fns.render_callback)(
-                    render,
-                    Some(on_render_update),
-                    Arc::as_ptr(&shared) as *mut c_void,
-                )
-            };
             let (shared_c, ctx_c, r) = (shared.clone(), ctx.clone(), Ptr(render));
             threads.push(std::thread::spawn(move || {
                 render_loop(fns, r.get(), &shared_c, &ctx_c)
@@ -447,6 +477,7 @@ impl Player {
             ("dwidth", FMT_DOUBLE),
             ("dheight", FMT_DOUBLE),
         ] {
+            // SAFETY: the engine runs, and mpv copies the name.
             unsafe { (fns.observe)(handle, 0, c(name).as_ptr(), format) };
         }
 
@@ -491,13 +522,19 @@ impl Player {
         let resized = [w, h] != gs.size;
         let dirty = self.shared.gl_dirty.swap(false, Ordering::AcqRel);
         let needs_update = if dirty || resized || !gs.has_frame {
-            let new_frame = unsafe { (self.fns.render_update)(gs.render.get()) & 1 != 0 };
+            // SAFETY: `render` lives as long as `gs` and can't have left the thread that made it,
+            // where OpenGL is current (see `GlInit`).
+            let new_frame = unsafe { (self.fns.render_update)(gs.render) & 1 != 0 };
             new_frame || resized || !gs.has_frame
         } else {
             false
         };
 
         if needs_update {
+            // SAFETY: OpenGL is current on this thread, as above, and the texture and the
+            // framebuffer are ours until `gs` goes. The list for mpv ends with the empty entry; it
+            // and the numbers it points at live until the end of this block, and mpv only needs
+            // them during the call. The kinds and types are those in render.h and render_gl.h.
             unsafe {
                 if resized {
                     gs.gl.bind_texture(glow::TEXTURE_2D, Some(gs.tex));
@@ -543,7 +580,7 @@ impl Player {
                         data: std::ptr::null_mut(),
                     },
                 ];
-                if (self.fns.render)(gs.render.get(), params.as_mut_ptr()) >= 0 {
+                if (self.fns.render)(gs.render, params.as_mut_ptr()) >= 0 {
                     gs.has_frame = true;
                 }
                 // Restore default framebuffer so egui_glow renders cleanly.
@@ -558,6 +595,8 @@ impl Player {
         let owned: Vec<CString> = args.iter().map(|a| c(a)).collect();
         let mut ptrs: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).collect();
         ptrs.push(std::ptr::null());
+        // SAFETY: the engine runs until `drop`. The list ends with null, its texts live in `owned`
+        // until after the call, and mpv copies them, also when it carries this out later.
         unsafe {
             if wait {
                 (self.fns.command)(self.handle.0, ptrs.as_ptr());
@@ -568,9 +607,7 @@ impl Player {
     }
 
     fn set(&self, name: &str, value: &str) {
-        unsafe {
-            (self.fns.set_property_string)(self.handle.0, c(name).as_ptr(), c(value).as_ptr())
-        };
+        set_property(self.fns, self.handle.0, name, value);
     }
 
     fn load_inner(
@@ -873,6 +910,9 @@ fn init_gl_render(
         },
     ];
     let mut render: Handle = std::ptr::null_mut();
+    // SAFETY: the engine runs and has nothing yet that draws, and OpenGL is current (see `GlInit`).
+    // The list ends with the empty entry and is only read during the call.
+    // What `gl_params` leads to is used for longer, so its box goes into `GlState`.
     if unsafe { (fns.render_create)(&mut render, handle, params.as_mut_ptr()) } < 0
         || render.is_null()
     {
@@ -880,6 +920,8 @@ fn init_gl_render(
     }
 
     let gl = &init.gl;
+    // SAFETY: OpenGL is current, as above. Whatever is used was made in this block, and what is
+    // taken back in it (`render` too) isn't used again.
     let (fbo, tex) = unsafe {
         let Ok(fbo) = gl.create_framebuffer() else {
             (fns.render_free)(render);
@@ -942,6 +984,8 @@ fn init_gl_render(
         (fbo, tex)
     };
 
+    // SAFETY: `Player` keeps `shared` until after `drop`, which takes the callback away before
+    // anything else goes.
     unsafe {
         (fns.render_callback)(
             render,
@@ -952,7 +996,7 @@ fn init_gl_render(
 
     Some(GlState {
         gl: init.gl.clone(),
-        render: Ptr(render),
+        render,
         fbo,
         tex,
         tex_id: None,
@@ -967,11 +1011,16 @@ impl Drop for Player {
         self.shared.quit.store(true, Ordering::SeqCst);
         self.shared.poke();
         self.now_playing(Order::default());
+        // SAFETY: the engine runs until the end of this function.
         unsafe { (self.fns.wakeup)(self.handle.0) };
         if let Some(gs) = self.gl_state.take() {
+            // SAFETY: it can't have left the thread that made it, where OpenGL is current (see
+            // `GlInit`); eframe closes the app before it takes that down. Once the callback is
+            // gone, mpv no longer calls it. `render` goes before the engine, as render.h asks, and
+            // before its box, which goes with `gs`. None of it is used again.
             unsafe {
-                (self.fns.render_callback)(gs.render.get(), None, std::ptr::null_mut());
-                (self.fns.render_free)(gs.render.get());
+                (self.fns.render_callback)(gs.render, None, std::ptr::null_mut());
+                (self.fns.render_free)(gs.render);
                 gs.gl.delete_framebuffer(gs.fbo);
                 // If the texture was never registered with egui_glow, delete it ourselves.
                 if gs.tex_id.is_none() {
@@ -980,8 +1029,10 @@ impl Drop for Player {
             }
         }
         for t in self.threads.drain(..) {
-            let _ = t.join();
+            t.join().may_fail("one that crashed has ended as well");
         }
+        // SAFETY: the threads that used the handle have ended, whatever drew for it is gone, and
+        // nobody can call a player that is being dropped.
         unsafe { (self.fns.terminate)(self.handle.0) };
     }
 }
@@ -1163,14 +1214,20 @@ fn ranges(state: &str) -> Option<Vec<(f64, f64)>> {
 
 fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
     while !shared.quit.load(Ordering::SeqCst) {
+        // SAFETY: the engine runs until this thread has ended, and only this thread waits for its
+        // events. mpv never gives null, and what it gives stays until the next wait, so `ev` and all
+        // it leads to are used up in this round. The structs here are the beginning of those in
+        // client.h.
         let ev = unsafe { &*(fns.wait_event)(handle, 0.5) };
         let mut repaint = true;
         match ev.id {
             0 => repaint = false,
             1 => break,
             7 if !ev.data.is_null() => {
+                // SAFETY: it isn't null, and that is what this kind of event brings.
                 let end = unsafe { &*(ev.data as *const EventEndFile) };
                 if end.reason == 4 {
+                    // SAFETY: mpv has a fixed text for every number, also for unknown ones.
                     let msg = unsafe { CStr::from_ptr((fns.error_string)(end.error)) };
                     let why = shared.pass.as_ref().ok().and_then(Pass::refusal);
                     let mut s = shared.status.lock();
@@ -1180,17 +1237,21 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
             }
             8 => shared.status.lock().loaded = true,
             22 if !ev.data.is_null() => {
-                let p = unsafe { &*(ev.data as *const EventProperty) };
-                let name = unsafe { CStr::from_ptr(p.name) }.to_str().unwrap_or("");
-                let num = (p.format == FMT_DOUBLE && !p.data.is_null())
-                    .then(|| unsafe { *(p.data as *const f64) });
-                let flag = (p.format == FMT_FLAG && !p.data.is_null())
-                    .then(|| unsafe { *(p.data as *const c_int) } != 0);
-                let from = (p.format == FMT_STRING
-                    && !p.data.is_null()
-                    && shared.live.load(Ordering::SeqCst))
-                .then(|| unsafe { CStr::from_ptr(*(p.data as *const *const c_char)) })
-                .and_then(|t| ranges(&t.to_string_lossy()));
+                // SAFETY: it isn't null, and that is what this kind of event brings. The name always
+                // ends with a zero.
+                let (p, name) = unsafe {
+                    let p = &*(ev.data as *const EventProperty);
+                    (p, CStr::from_ptr(p.name).to_str().unwrap_or(""))
+                };
+                let has = |format| p.format == format && !p.data.is_null();
+                // SAFETY: with this format, client.h says, `data` leads to a double.
+                let num = has(FMT_DOUBLE).then(|| unsafe { *(p.data as *const f64) });
+                // SAFETY: with this one it leads to an int.
+                let flag = has(FMT_FLAG).then(|| unsafe { *(p.data as *const c_int) } != 0);
+                let from = (has(FMT_STRING) && shared.live.load(Ordering::SeqCst))
+                    // SAFETY: with this one it leads to the address of a text that ends with a zero.
+                    .then(|| unsafe { CStr::from_ptr(*(p.data as *const *const c_char)) })
+                    .and_then(|t| ranges(&t.to_string_lossy()));
                 let mut s = shared.status.lock();
                 match name {
                     "demuxer-cache-state" => {
@@ -1237,7 +1298,14 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
 #[derive(Clone, Copy)]
 struct Block([u8; 64]);
 
+/// Draws in software. `render` belongs to this thread alone, which also lets go of it.
 fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
+    // SAFETY: `shared` stays until this function ends, which takes the callback away again. mpv
+    // calls it right away once, so nothing that happened before is missed.
+    unsafe {
+        let data = shared as *const Shared as *mut c_void;
+        (fns.render_callback)(render, Some(on_render_update), data);
+    }
     let mut buf: Vec<Block> = Vec::new();
     let mut last = [0usize; 2];
     let mut have_video = false;
@@ -1254,6 +1322,7 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
         if shared.quit.load(Ordering::SeqCst) {
             break;
         }
+        // SAFETY: `render` stays until the end of this function, and only this thread uses it.
         let new_picture = unsafe { (fns.render_update)(render) } & 1 != 0;
         have_video |= new_picture;
         if !shared.shown.load(Ordering::SeqCst) {
@@ -1302,9 +1371,14 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
                 data: std::ptr::null_mut(),
             },
         ];
+        // SAFETY: `render` as above. The list ends with the empty entry, its kinds and types are those
+        // in render.h, and all it leads to lives until after the call. mpv writes `h` rows of
+        // `stride` bytes, for which `buf` has room: `stride` is as long as `blocks_per_row` blocks.
         if unsafe { (fns.render)(render, params.as_mut_ptr()) } < 0 {
             continue;
         }
+        // SAFETY: `buf` has at least that many bytes, as above, all of them filled by `resize`, and
+        // nothing writes to it while `bytes` is in use. Bytes may lie anywhere.
         let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, stride * h) };
         let mut pixels = Vec::with_capacity(w * h);
         for row in bytes.chunks_exact(stride) {
@@ -1322,6 +1396,8 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
             ctx.request_repaint();
         }
     }
+    // SAFETY: `render` as above, and it isn't used again. Without a callback mpv no longer looks at
+    // `shared`. `Player` waits for this thread before it ends the engine, as render.h asks.
     unsafe {
         (fns.render_callback)(render, None, std::ptr::null_mut());
         (fns.render_free)(render);
