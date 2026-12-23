@@ -430,8 +430,14 @@ pub fn next_command(engine: &Engine) -> Option<&'static str> {
 
 impl Helper {
     pub fn new(data_dir: &Path) -> Self {
+        let dir = data_dir.join("invidious");
+        // It holds the server's keys, and older versions let everybody on the computer read it.
+        let file = dir.join("docker-compose.yml");
+        if file.exists() {
+            crate::util::restrict_private_file(&file);
+        }
         Self {
-            dir: data_dir.join("invidious"),
+            dir,
             engine: Arc::new(Mutex::new(Engine::Checking)),
             progress: Arc::default(),
             looking: Arc::default(),
@@ -676,6 +682,25 @@ mod tests {
             assert!(h.on_new_port());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), now);
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_the_servers_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hometube-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("invidious/docker-compose.yml");
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        Helper::new(&root).write_files().unwrap();
+        assert_eq!(mode(), 0o600);
+        // As an older version left it: put right as soon as the app opens, not only at Start.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let text = std::fs::read(&file).unwrap();
+        Helper::new(&root);
+        assert_eq!(mode(), 0o600);
+        assert_eq!(std::fs::read(&file).unwrap(), text);
         let _ = std::fs::remove_dir_all(&root);
     }
 
