@@ -239,15 +239,16 @@ impl App {
         let pal = self.pal;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
         let dot = pos2(r.left() + 12.0, r.center().y);
+        // A library from elsewhere can have any number here.
+        let tint = p.color_idx % TINTS.len();
         let around = Rect::from_center_size(dot, Vec2::splat(24.0));
         if hit(ui, around, ("pcol", &p.id))
             .on_hover_text("Change color")
             .clicked()
         {
-            let next = (p.color_idx + 1) % TINTS.len();
-            self.store.recolor_profile(&p.id, next);
+            self.store.recolor_profile(&p.id, (tint + 1) % TINTS.len());
         }
-        let [red, green, blue] = TINTS[p.color_idx % TINTS.len()];
+        let [red, green, blue] = TINTS[tint];
         let color = Color32::from_rgb(red, green, blue);
         ui.painter().circle_filled(dot, 8.0, color);
         text(
