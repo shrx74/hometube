@@ -417,7 +417,8 @@ impl Db {
             return (Self::without_file(path, None), data);
         }
 
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::lock::private_folder(dir);
+        crate::util::restrict_private_file(&dir.join(LEGACY_BACKUP));
         let needs_migration = !exists && legacy.exists();
         let conn = match open_rw(&path) {
             Ok(c) => c,
@@ -498,7 +499,7 @@ impl Db {
     fn open_vault(dir: &Path, read_only: bool, key: &Key) -> (Self, Data) {
         let path = dir.join(VAULT_FILE);
         if !read_only {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::lock::private_folder(dir);
         }
         let plain = dir.join(DB_FILE);
         // Not encrypted yet, because there was no room for that so far.

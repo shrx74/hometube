@@ -53,7 +53,7 @@ pub fn import(from: &Path, dir: &Path) -> Result<ColorImage, String> {
         .crop_imm((w - side) / 2, (h - side) / 2, side, side)
         .resize_exact(SIZE, SIZE, image::imageops::FilterType::Lanczos3);
     let failed = |e: String| format!("The picture couldn't be saved: {e}");
-    std::fs::create_dir_all(dir).map_err(|e| failed(e.to_string()))?;
+    crate::lock::private_folder(dir).map_err(|e| failed(e.to_string()))?;
     let temp = dir.join("profile-new.png");
     img.save(&temp).map_err(|e| failed(e.to_string()))?;
     std::fs::rename(&temp, dir.join(FILE)).map_err(|e| failed(e.to_string()))?;

@@ -333,6 +333,9 @@ impl Root {
             .data_dir
             .clone()
             .unwrap_or_else(crate::store::default_dir);
+        if !opts.read_only() {
+            keep_to_oneself(&dir, opts.data_dir.is_none());
+        }
         let state = if vault::is_locked(&dir) {
             State::Locked(Box::new(Gate::new(ctx, dir.clone(), &opts)))
         } else {
@@ -604,6 +607,21 @@ pub fn private_folder(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     std::fs::create_dir_all(dir)
+}
+
+/// Makes sure that no other user of the computer can look into HomeTube's folder. One the person
+/// chose and that was there before may hold other things, so that is left as it is.
+pub fn keep_to_oneself(dir: &Path, own: bool) {
+    if !dir.exists() {
+        let _ = private_folder(dir);
+    }
+    #[cfg(unix)]
+    if own {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = own;
 }
 
 /// Makes the folder for what is only needed while an encrypted library is open.
@@ -929,6 +947,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_look_into_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let name = format!("hometube-own-folder-{}", crate::util::now_ms());
+        let base = std::env::temp_dir().join(name);
+        let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+        let open = |p: &Path| {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let new = base.join("new");
+        keep_to_oneself(&new, false);
+        assert_eq!(mode(&new), 0o700);
+        let (old, chosen) = (base.join("old"), base.join("chosen"));
+        open(&old);
+        open(&chosen);
+        keep_to_oneself(&old, true);
+        keep_to_oneself(&chosen, false);
+        assert_eq!((mode(&old), mode(&chosen)), (0o700, 0o755));
+
+        // The library from before 0.1.0 lies in there for everybody to read, too.
+        let bak = old.join("library.json.bak");
+        std::fs::write(&bak, "{}").unwrap();
+        std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut s = crate::store::Store::open(&old, false, None);
+        s.create_account("Other", 0, "");
+        assert_eq!(mode(&bak), 0o600);
+        assert_eq!(mode(&old.join("library.db")), 0o600);
+        assert_eq!(mode(&old.join("profiles")), 0o700);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn time_asleep_counts_for_locking() {
