@@ -2964,4 +2964,23 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+
+    /// The app asks for `closed` after every switch, and says what it finds.
+    #[test]
+    fn a_profile_that_cannot_be_opened_is_known_after_switching() {
+        let dir = tmp_dir("blockedprofile");
+        let mut s = Store::open(&dir, false, None);
+        s.new_list("Mine", None);
+        let other = s.create_account("Other", 1, "");
+        let file = account_dir(&dir, &other).join("library.db");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        s.switch_account(&other);
+        assert!(matches!(s.closed(), Some(Trouble::Blocked(_))));
+        s.switch_account("default");
+        assert_eq!(s.closed(), None);
+        assert_eq!(s.data.lists[0].name, "Mine");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

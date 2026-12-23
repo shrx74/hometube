@@ -1961,6 +1961,7 @@ impl App {
             .map(|a| a.name.clone())
             .unwrap_or_else(|| "Profile".into());
         self.toast(&format!("Switched to {label}"));
+        self.look_at_library();
     }
 
     /// Makes everything follow the store after its whole content changed: another profile, or a
