@@ -722,5 +722,8 @@ mod tests {
             assert!(message(Some(&a), 1)["args"]["activity"]["timestamps"]["end"].is_i64());
             assert!(a.same(&a.clone()));
         }
+        // From one end of time to the other.
+        let [early, late] = [f64::MAX, f64::MIN].map(|pos| Activity::about(&v, &st, pos, 1.0, ""));
+        assert!(!early.same(&late));
     }
 }
