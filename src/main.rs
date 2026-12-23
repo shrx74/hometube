@@ -1,4 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::let_underscore_must_use,
+        reason = "clearing up after a test may fail; the app itself is still checked without tests"
+    )
+)]
 
 mod ahead;
 mod alerts;

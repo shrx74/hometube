@@ -768,6 +768,7 @@ mod tests {
     /// Opens a file as the engine does.
     fn engine_opens(name: &str) -> Option<Info> {
         let (uri, mut info) = (CString::new(name).unwrap(), empty());
+        // SAFETY: `uri` ends in a zero byte, and both live until it returns. The null isn't looked at.
         let r = unsafe { on_open(std::ptr::null_mut(), uri.as_ptr() as *mut _, &mut info) };
         (r == 0).then_some(info)
     }
@@ -852,6 +853,7 @@ mod tests {
         assert!(last(&url("skipped")).unwrap().state.lock().closed);
         // The engine still has this one, and closes it itself.
         assert!(!last(&url("playing")).unwrap().state.lock().closed);
+        // SAFETY: the cookie is from `on_open`, and it is closed once.
         unsafe { f.close.unwrap()(f.cookie) };
         assert!(last(&url("playing")).unwrap().state.lock().closed);
     }
@@ -1086,6 +1088,7 @@ mod tests {
         let mut out = Vec::new();
         let mut buf = vec![0u8; 100_000];
         let mut read = |out: &mut Vec<u8>| {
+            // SAFETY: the file is still open, and `buf` has room for as much as is asked for.
             let n = unsafe { f.read.unwrap()(f.cookie, buf.as_mut_ptr() as *mut _, 100_000) };
             out.extend_from_slice(&buf[..n.max(0) as usize]);
             n
@@ -1100,6 +1103,7 @@ mod tests {
         // other three can only be asked for after it.
         assert!(before.lock().len() <= 4);
         assert!(after.lock().len() >= 3);
+        // SAFETY: the cookie is from `on_open`, and it is closed once.
         unsafe { f.close.unwrap()(f.cookie) };
     }
 

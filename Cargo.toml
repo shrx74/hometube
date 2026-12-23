@@ -43,3 +43,18 @@ winit = "0.30"
 lto = true
 codegen-units = 1
 strip = "symbols"
+
+# What clippy checks beyond its usual rules. An exception is written as `#[expect(..., reason = "...")]`.
+[lints.clippy]
+# Nothing from outside may end the app, so what can be missing or broken is handled.
+unwrap_used = "deny"
+expect_used = "deny"
+# A result is handled, or `.may_fail("why that is fine")` from util.rs.
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+# Every `unsafe` says why it is safe.
+undocumented_unsafe_blocks = "deny"
+# A long function says why it is better whole; the length is in clippy.toml.
+too_many_lines = "deny"
+# The compiler isn't silenced without a reason.
+allow_attributes_without_reason = "deny"

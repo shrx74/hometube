@@ -1,0 +1,4 @@
+# See [lints.clippy] in Cargo.toml.
+too-many-lines-threshold = 150
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
