@@ -38,6 +38,32 @@ fn arrows_walk(ctx: &Context, id: Id) -> bool {
             .is_some_and(|r| r.layer_id.order != Order::Background)
 }
 
+/// The arrows that what is chosen wants for itself, such as a slider.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Way {
+    Sideways,
+    UpAndDown,
+}
+
+fn arrows_of(ctx: &Context) -> Option<(Id, Way)> {
+    ctx.data(|d| d.get_temp(Id::unique("arrows-of")))
+}
+
+/// How many steps the arrows ask for of something that has a value or a place, and has been
+/// chosen. Right and down count up.
+pub fn steps(ui: &Ui, r: &egui::Response, way: Way) -> i32 {
+    if !r.has_focus() {
+        return 0;
+    }
+    ui.data_mut(|d| d.insert_temp(Id::unique("arrows-of"), (r.id, way)));
+    let (more, less) = match way {
+        Way::Sideways => (Key::ArrowRight, Key::ArrowLeft),
+        Way::UpAndDown => (Key::ArrowDown, Key::ArrowUp),
+    };
+    let presses = |key| ui.input(|i| i.num_presses(key)) as i32;
+    presses(more) - presses(less)
+}
+
 /// Whether this key is for what the keyboard has chosen, and no shortcut now.
 pub fn takes(ctx: &Context, key: Key, m: Modifiers) -> bool {
     let Some(id) = chosen(ctx).filter(|_| m.is_none()) else {
@@ -45,7 +71,13 @@ pub fn takes(ctx: &Context, key: Key, m: Modifiers) -> bool {
     };
     match key {
         Key::Enter | Key::Space => true,
-        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => arrows_walk(ctx, id),
+        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
+            let own = match key {
+                Key::ArrowUp | Key::ArrowDown => Way::UpAndDown,
+                _ => Way::Sideways,
+            };
+            arrows_of(ctx) == Some((id, own)) || arrows_walk(ctx, id)
+        }
         _ => false,
     }
 }
@@ -54,9 +86,24 @@ pub fn takes(ctx: &Context, key: Key, m: Modifiers) -> bool {
 /// shows when it is pointed at.
 pub fn inside(ui: &Ui, place: Rect) -> bool {
     let ctx = ui.ctx();
-    chosen(ctx)
+    // As it was a moment ago: while Tab goes from one thing to the next, neither has it.
+    let id = ctx.with_plugin(|k: &mut Keyboard| k.chosen.filter(|_| k.used));
+    id.flatten()
         .and_then(|id| ctx.read_response(id))
         .is_some_and(|r| r.layer_id == ui.layer_id() && place.expand(1.0).contains_rect(r.rect))
+}
+
+/// Puts the cursor into the first field of a window when it opens, and only then: whoever leaves
+/// the field again meant to.
+pub fn begin_in(field: &egui::Response) {
+    let now = field.ctx.cumulative_pass_nr();
+    let last = field.ctx.data_mut(|d| {
+        let seen = d.get_temp_mut_or(field.id.with("begun"), 0u64);
+        std::mem::replace(seen, now)
+    });
+    if last + 1 < now {
+        field.request_focus();
+    }
 }
 
 /// Call inside a page that scrolls: moves it when what was just chosen is cut off or near its edge.
@@ -119,12 +166,13 @@ impl egui::Plugin for Keyboard {
             return;
         };
         let arrows = !arrows_walk(ctx, id);
+        let own = arrows_of(ctx).filter(|a| a.0 == id).map(|a| a.1);
         ctx.memory_mut(|m| {
             m.set_focus_lock_filter(
                 id,
                 EventFilter {
-                    horizontal_arrows: arrows,
-                    vertical_arrows: arrows,
+                    horizontal_arrows: arrows || own == Some(Way::Sideways),
+                    vertical_arrows: arrows || own == Some(Way::UpAndDown),
                     ..Default::default()
                 },
             );

@@ -20,10 +20,12 @@ impl App {
                 i.pointer.button_pressed(egui::PointerButton::Extra2),
             )
         });
-        if back {
+        // What is behind an open window waits until that is closed.
+        let covered = self.ask.dialog.is_some() || self.saving.sheet.is_some();
+        if back && !covered {
             self.step(ctx, true);
         }
-        if forward {
+        if forward && !covered {
             self.step(ctx, false);
         }
         let pressed: Vec<(Key, egui::Modifiers, bool)> = ctx.input(|i| {
@@ -47,8 +49,7 @@ impl App {
             }
             return;
         }
-        let typing =
-            ctx.text_edit_focused() || self.ask.dialog.is_some() || self.saving.sheet.is_some();
+        let typing = ctx.text_edit_focused() || covered;
         for (key, m, again) in pressed {
             // One of these could be saved as a shortcut of its own up to 0.2.0.
             if only_goes_along(key) || crate::focus::takes(ctx, key, m) {
@@ -57,11 +58,14 @@ impl App {
             if typing && !keys::while_typing(key, m) {
                 continue;
             }
+            let what = keys::meaning(&self.store.data.settings.keys, key, m);
+            if covered && what != Some(keys::Do::Lock) {
+                continue;
+            }
             if let Some(n) = keys::tab_number(key, m) {
                 self.tab_number(ctx, n);
                 continue;
             }
-            let what = keys::meaning(&self.store.data.settings.keys, key, m);
             if what == Some(keys::Do::Pause) && self.playing.watch.is_some() {
                 // A held key repeats, which would pause and play in turns.
                 if key == Key::Space && !again {

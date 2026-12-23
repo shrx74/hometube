@@ -180,6 +180,12 @@ fn slot_line(slot: usize, rows: &[Rect]) -> Option<f32> {
     }
 }
 
+/// Where the arrows move a row to: one place up or down, if there is one.
+fn next_to(from: usize, steps: i32, count: usize) -> Option<usize> {
+    let to = from.checked_add_signed(steps.signum() as isize)?;
+    (to != from && to < count).then_some(to)
+}
+
 /// The new place of a row dragged into a slot, if that is another one. The rows after it have
 /// moved up by one when it is put back.
 fn moved(from: usize, slot: usize) -> Option<usize> {
@@ -557,8 +563,19 @@ impl App {
         let handle = ui.interact(
             Rect::from_min_max(r.min, pos2(r.left() + 40.0, r.bottom())),
             ui.scope_id().with(("pl-drag", i)),
-            Sense::drag(),
+            Sense::click_and_drag(),
         );
+        let all = self.store.data.lists.iter().find(|l| l.id == list);
+        let all = all.map_or(&[][..], |l| &l.videos);
+        let name = all.get(i).map_or("", |v| &v.title);
+        let handle = handle.button(&format!("Move {name}"));
+        // The keyboard moves it with the arrows, and stays with it.
+        let steps = crate::focus::steps(ui, &handle, crate::focus::Way::UpAndDown);
+        if let Some(to) = next_to(i, steps, all.len()) {
+            self.acts.push(Act::ReorderInList(list.to_string(), i, to));
+            let next = ui.scope_id().with(("pl-drag", to));
+            ui.memory_mut(|m| m.request_focus(next));
+        }
         let active = dragged || handle.dragged();
         let handle = handle.on_hover_cursor(if active {
             egui::CursorIcon::Grabbing

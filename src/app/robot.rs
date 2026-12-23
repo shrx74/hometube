@@ -299,6 +299,10 @@ impl Robot {
         };
         self.click(t.rect.center());
     }
+
+    pub fn focused(&self) -> Option<&Thing> {
+        self.things.iter().find(|t| Some(t.id) == self.focus)
+    }
 }
 
 fn thing(id: NodeId, n: &Node) -> Thing {
@@ -489,5 +493,133 @@ mod tests {
         assert_eq!(home.and_then(|t| t.on), Some(true));
         let shorts = r.find("Block Shorts").expect("a switch");
         assert_eq!((shorts.role, shorts.on), (Role::CheckBox, Some(true)));
+    }
+
+    #[test]
+    fn shortcuts_leave_the_page_behind_an_open_window_alone() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Later);
+        r.ask(Dialog::NewList(None));
+        for (key, m) in [
+            (Key::T, Modifiers::CTRL),
+            (Key::W, Modifiers::CTRL),
+            (Key::ArrowLeft, Modifiers::ALT),
+        ] {
+            let m = if m.ctrl { m | Modifiers::COMMAND } else { m };
+            r.key(key, m);
+            assert_eq!(r.app.tabs.all.len(), 1, "{key:?}");
+            assert_eq!(r.app.route(), Route::Later, "{key:?}");
+            assert!(
+                matches!(r.app.ask.dialog, Some(Dialog::NewList(_))),
+                "{key:?}"
+            );
+        }
+        r.app.ask.dialog = None;
+        r.key(Key::T, Modifiers::CTRL | Modifiers::COMMAND);
+        assert_eq!(
+            r.app.tabs.all.len(),
+            2,
+            "without a window it works as before"
+        );
+    }
+
+    #[test]
+    fn tab_gets_from_an_empty_field_to_the_next_one() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.ask(Dialog::Password(crate::lock::PassDo::Set));
+        let name = |r: &Robot| r.focused().map(|t| t.name.clone()).unwrap_or_default();
+        assert_eq!(
+            name(&r),
+            "New password",
+            "the first has the cursor from the start"
+        );
+        for next in ["New password again", "Cancel", "Set password"] {
+            r.key(Key::Tab, Modifiers::NONE);
+            assert_eq!(name(&r), next);
+        }
+        for (dialog, first) in [
+            (Dialog::NewList(None), "Choose a name"),
+            (Dialog::NewAccount, "Profile name (e.g. Music)"),
+        ] {
+            r.app.ask.dialog = None;
+            r.frames(3);
+            r.ask(dialog);
+            assert_eq!(name(&r), first);
+            r.key(Key::Tab, Modifiers::NONE);
+            assert_ne!(name(&r), first);
+        }
+    }
+
+    #[test]
+    fn the_arrows_move_a_slider_that_tab_has_chosen() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Settings);
+        let before = r.app.store.data.settings.scroll_speed;
+        for _ in 0..200 {
+            if r.focused().is_some_and(|t| t.name == "Scrolling speed") {
+                break;
+            }
+            r.key(Key::Tab, Modifiers::NONE);
+        }
+        assert_eq!(r.focused().map(|t| t.role), Some(Role::Slider));
+        r.key(Key::ArrowRight, Modifiers::NONE);
+        let more = r.app.store.data.settings.scroll_speed;
+        assert!(more > before, "{more} after {before}");
+        r.key(Key::ArrowLeft, Modifiers::NONE);
+        assert_eq!(r.app.store.data.settings.scroll_speed, before);
+    }
+
+    #[test]
+    fn a_playlist_can_be_put_in_order_with_the_keyboard() {
+        let mut r = Robot::with(Mood::Fine, |app| {
+            library(app);
+            let v = |n: usize| crate::api::Video {
+                id: format!("demo{n:07}"),
+                title: format!("Invented video {n}"),
+                ..Default::default()
+            };
+            let id = app.store.data.lists[0].id.clone();
+            app.store.toggle_in_list(&id, &v(2));
+            app.store.toggle_in_list(&id, &v(3));
+        });
+        let order = |r: &Robot| {
+            let all = r.app.store.data.lists[0].videos.iter();
+            all.map(|v| v.title.replace("Invented video ", ""))
+                .collect::<String>()
+        };
+        let before = order(&r);
+        r.go(Route::List(r.app.store.data.lists[0].id.clone()));
+        let first = r.app.store.data.lists[0].videos[0].title.clone();
+        for _ in 0..200 {
+            if r.focused()
+                .is_some_and(|t| t.name == format!("Move {first}"))
+            {
+                break;
+            }
+            r.key(Key::Tab, Modifiers::NONE);
+        }
+        r.key(Key::ArrowDown, Modifiers::NONE);
+        r.key(Key::ArrowDown, Modifiers::NONE);
+        let moved = |s: &str| format!("{}{}", &s[1..], &s[..1]);
+        assert_eq!(order(&r), moved(&before), "it goes along with its video");
+        r.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(order(&r), moved(&before), "the end is the end");
+        r.key(Key::ArrowUp, Modifiers::NONE);
+        r.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(order(&r), before);
+    }
+
+    #[test]
+    fn notes_can_be_changed_and_deleted_with_the_keyboard() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Later);
+        for _ in 0..200 {
+            if r.focused().is_some_and(|t| t.name == "Delete") {
+                break;
+            }
+            r.key(Key::Tab, Modifiers::NONE);
+        }
+        r.key(Key::Enter, Modifiers::NONE);
+        assert!(r.app.store.data.notes.is_empty());
     }
 }

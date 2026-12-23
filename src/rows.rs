@@ -389,6 +389,12 @@ pub fn slider_row(
             next = snapped(min + part * span, min, max, step);
         }
     }
+    let steps = crate::focus::steps(ui, &resp, crate::focus::Way::Sideways);
+    if steps != 0 {
+        // One without steps goes along by a twentieth.
+        let by = if step > 0.0 { step } else { span / 20.0 };
+        next = snapped(*value + steps as f32 * by, min, max, step);
+    }
     let changed = (next - *value).abs() > 1e-5;
     if changed {
         *value = next;

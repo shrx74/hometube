@@ -61,8 +61,7 @@ impl App {
             &pal,
         );
         ui.add_space(10.0);
-        let new = self.ask.bio.is_empty();
-        let (named, enter) = self.name_field(ui, "Profile name (e.g. Music)", new);
+        let (named, enter) = self.name_field(ui, "Profile name (e.g. Music)", true);
         let enter = self.about_profile(ui, "atint") || enter;
         let pressed = two(ui, "Create & switch", named, &pal);
         let Some(yes) = decided(pressed, enter, named) else {

@@ -93,8 +93,8 @@ impl App {
     /// `new` thing has the cursor in its field from the start.
     fn name_field(&mut self, ui: &mut Ui, hint: &str, new: bool) -> (bool, bool) {
         let r = text_field(ui, &mut self.ask.text, hint, WIDE, &self.pal);
-        if new && self.ask.text.is_empty() && !r.has_focus() {
-            r.request_focus();
+        if new {
+            crate::focus::begin_in(&r);
         }
         let named = !self.ask.text.trim().is_empty();
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

@@ -786,22 +786,17 @@ impl App {
             fields.push(("pass-new", "New password", &mut f.new));
             fields.push(("pass-again", "New password again", &mut f.again));
         }
-        let mut any = false;
         let mut first = None;
         ui.add_enabled_ui(!busy, |ui| {
             for (id, hint, value) in fields {
                 let (r, _) = ui.allocate_exact_size(vec2(320.0, 44.0), Sense::hover());
                 let resp = secret_field(ui, id, value, hint, r, &pal);
-                any |= resp.has_focus();
                 first.get_or_insert(resp);
                 ui.add_space(4.0);
             }
         });
-        // The first field has the cursor from the start.
-        if let Some(r) = first.filter(|_| !any && !busy) {
-            if !ui.input(|i| i.pointer.any_down()) {
-                r.request_focus();
-            }
+        if let Some(r) = first {
+            crate::focus::begin_in(&r);
         }
         let (complete, hint) = f.look_over(what);
         let hint = if busy { "Working…".into() } else { hint };
