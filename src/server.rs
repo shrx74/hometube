@@ -1,5 +1,7 @@
 //! Helps the person run Invidious on their own computer: writes its setup file and
 //! starts or stops it with Docker (or Podman), only when they press the button.
+//!
+//! The proxy in HomeTube's settings doesn't reach this server: it asks YouTube by itself.
 
 use crate::downloads::quiet;
 use eframe::egui::Context;
@@ -149,6 +151,7 @@ const PORTS: &str = "127.0.0.1:28473:3000";
 const OLD_PORTS: &str = "127.0.0.1:3000:3000";
 
 const COMPOSE: &str = r#"# Made by HomeTube. Runs Invidious on this computer only.
+# Invidious asks YouTube from this computer's own address: HomeTube's proxy doesn't cover it.
 name: hometube-invidious
 services:
   invidious:
@@ -201,7 +204,8 @@ services:
       - no-new-privileges:true
 
   invidious-db:
-    image: docker.io/library/postgres:14
+    # One exact version, unlike the other two: it holds the data. Stay on 14, which is what wrote it.
+    image: docker.io/library/postgres:14.25@sha256:c0e9c0e9bac7e4c1834b698217a03ee5c708de30d313c84a506972de0e24b059
     restart: unless-stopped
     volumes:
       - postgresdata:/var/lib/postgresql/data
@@ -430,8 +434,14 @@ pub fn next_command(engine: &Engine) -> Option<&'static str> {
 
 impl Helper {
     pub fn new(data_dir: &Path) -> Self {
+        let dir = data_dir.join("invidious");
+        // It holds the server's keys, and older versions let everybody on the computer read it.
+        let file = dir.join("docker-compose.yml");
+        if file.exists() {
+            crate::util::restrict_private_file(&file);
+        }
         Self {
-            dir: data_dir.join("invidious"),
+            dir,
             engine: Arc::new(Mutex::new(Engine::Checking)),
             progress: Arc::default(),
             looking: Arc::default(),
@@ -648,7 +658,9 @@ mod tests {
     #[test]
     fn setup_file_has_matching_keys() {
         let t = compose_text();
-        assert!(!t.contains('@'));
+        assert!(!["@PORTS@", "@COMPANION@", "@HMAC@"]
+            .iter()
+            .any(|p| t.contains(p)));
         let key = t
             .split("invidious_companion_key: \"")
             .nth(1)
@@ -657,6 +669,7 @@ mod tests {
         assert_eq!(key.len(), 16);
         assert!(t.contains(&format!("SERVER_SECRET_KEY={key}")));
         assert_ne!(compose_text(), t);
+        assert!(t.contains("HomeTube's proxy doesn't cover it"));
     }
 
     #[test]
@@ -676,6 +689,74 @@ mod tests {
             assert!(h.on_new_port());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), now);
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_the_database_has_a_fixed_version() {
+        let t = compose_text();
+        let images: Vec<_> = t
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("image: "))
+            .collect();
+        assert_eq!(
+            images[..2],
+            [
+                "quay.io/invidious/invidious:latest",
+                "quay.io/invidious/invidious-companion:latest"
+            ]
+        );
+        assert_eq!(images.len(), 3);
+        // Another number before the dot couldn't read the database that people already have.
+        let exact = images[2]
+            .strip_prefix("docker.io/library/postgres:14.")
+            .expect("version 14, down to the number after the dot");
+        let (minor, digest) = exact.split_once("@sha256:").unwrap();
+        assert!(minor.parse::<u32>().is_ok());
+        assert!(digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()));
+        // The names under which Docker finds the database again.
+        assert!(t.contains("\nname: hometube-invidious\n"));
+        assert!(t.contains("      - postgresdata:/var/lib/postgresql/data\n"));
+    }
+
+    #[test]
+    fn a_server_that_is_set_up_already_stays_as_it_is() {
+        let root = std::env::temp_dir().join(format!("hometube-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let h = Helper::new(&root);
+        std::fs::create_dir_all(&h.dir).unwrap();
+        // As written before the database had a fixed version.
+        let mut old = String::new();
+        for line in compose_text().lines() {
+            match line.split_once("postgres:14") {
+                Some((before, _)) => old += &format!("{before}postgres:14\n"),
+                None => old += &format!("{line}\n"),
+            }
+        }
+        assert!(old.contains("image: docker.io/library/postgres:14\n"));
+        let file = h.dir.join("docker-compose.yml");
+        std::fs::write(&file, &old).unwrap();
+        h.write_files().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_the_servers_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hometube-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("invidious/docker-compose.yml");
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        Helper::new(&root).write_files().unwrap();
+        assert_eq!(mode(), 0o600);
+        // As an older version left it: put right as soon as the app opens, not only at Start.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let text = std::fs::read(&file).unwrap();
+        Helper::new(&root);
+        assert_eq!(mode(), 0o600);
+        assert_eq!(std::fs::read(&file).unwrap(), text);
         let _ = std::fs::remove_dir_all(&root);
     }
 

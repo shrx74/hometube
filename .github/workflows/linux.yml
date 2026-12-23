@@ -7,15 +7,17 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: read
+# Nothing by itself; each job below says what it needs.
+permissions: {}
 
 jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Read the version
         shell: bash
@@ -74,7 +76,7 @@ jobs:
           ls -lh dist/
           cat dist/hometube-linux-x86_64.tar.gz.sha256
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: linux
@@ -85,10 +87,11 @@ jobs:
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
+    # The only job that may change something on GitHub: it adds the files to the release.
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: linux
       - name: Publish the Linux release

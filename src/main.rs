@@ -173,20 +173,18 @@ fn main() -> eframe::Result {
     opts.steps.sort_by_key(|s| s.0);
     let checking = opts.screenshot.is_some();
     opts.silent = checking;
+    let dir = opts.data_dir.clone().unwrap_or_else(store::default_dir);
     if plain {
-        let dir = opts.data_dir.clone().unwrap_or_else(store::default_dir);
-        if one::hand_over(&dir, opts.open.as_deref()) {
+        if one::start(&dir, opts.open.as_deref()) {
             return Ok(());
         }
+    } else if !opts.read_only() {
+        one::start_beside(&dir);
     }
 
     // Open at the size it had last time, unless told otherwise.
     let mut maximized = false;
     if !size_given && !checking {
-        let dir = opts
-            .data_dir
-            .clone()
-            .unwrap_or_else(crate::store::default_dir);
         if let Some(g) = window::load(&dir) {
             size = [g.w, g.h];
             maximized = g.maximized;
@@ -270,5 +268,39 @@ fn icon() -> egui::IconData {
         rgba,
         width: n as u32,
         height: n as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A tag can be moved to other code by whoever owns it, an exact commit can't.
+    #[test]
+    fn releases_are_built_with_exact_versions_and_few_rights() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/.github/workflows");
+        let mut seen = 0;
+        for f in std::fs::read_dir(dir).unwrap() {
+            let f = f.unwrap().path();
+            let text = std::fs::read_to_string(&f).unwrap();
+            for line in text.lines() {
+                let line = line.trim().trim_start_matches("- ");
+                if let Some(what) = line.strip_prefix("uses: ") {
+                    let (_, version) = what.split_once('@').unwrap();
+                    let (commit, name) = version.split_once(" # ").unwrap_or((version, ""));
+                    let exact = commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit());
+                    assert!(exact && name.starts_with('v'), "{f:?}: {what}");
+                    seen += 1;
+                }
+            }
+            // Only the job that publishes may write, and it runs only for a version's tag.
+            let (before, publish) = text.split_once("\n  publish:").unwrap_or((&text, ""));
+            assert!(!before.contains(": write"), "{f:?}");
+            assert_eq!(
+                publish.matches(": write").count(),
+                usize::from(!publish.is_empty())
+            );
+            assert!(publish.is_empty() || publish.contains("if: github.ref_type == 'tag'"));
+            assert!(text.contains("\npermissions:"), "{f:?}");
+        }
+        assert!(seen > 0);
     }
 }

@@ -67,6 +67,17 @@ The installer isn't signed, so Windows may warn about an unknown publisher. To c
 The Windows version is new and has had little testing on real computers. Please
 [report problems](https://github.com/shrx74/hometube/issues).
 
+## Can you trust the download?
+
+- On Linux, the script compares the ready-made app with a checksum from the same release page. A match
+  shows that the file arrived whole. It does **not** show who made it: whoever can replace the app
+  there can replace the checksum too.
+- The Windows installer comes without a checksum, and it isn't signed.
+- GitHub builds both from the code in this repository, and you can follow that under
+  [Actions](https://github.com/shrx74/hometube/actions). There is no signed proof of it yet.
+- With `--build`, the script compiles the code on your own computer. You can read that code first,
+  but it comes from the same GitHub account.
+
 ## Worth knowing
 
 - **Tabs** work as in a browser: middle-click, Ctrl+click or "Open in new tab" opens a video,
@@ -94,6 +105,9 @@ The Windows version is new and has had little testing on real computers. Please
 - **Discord** (Settings › General, off by default): your profile shows what you watch, also through
   Vesktop: the title, and if you like the thumbnail, the channel, the time and a button that opens
   the video on Invidious.
+- **Proxy** (Settings › Advanced): covers HomeTube itself, **not the Invidious server on your own
+  computer**. That one runs in Docker and asks YouTube for everything from your own address, also
+  when a proxy is set.
 - **Privacy**: [PRIVACY.md](PRIVACY.md) lists who is contacted, when, what they learn, and how to turn
   it off.
 - **Sharing** gives an Invidious or a YouTube link, also starting where you are. Invidious links go
