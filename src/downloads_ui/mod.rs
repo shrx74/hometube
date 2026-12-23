@@ -1,0 +1,172 @@
+//! The Downloads tab, the window that asks how to save a video, and its part of the settings.
+
+mod choices;
+mod jobs;
+mod page;
+mod settings;
+mod sheet;
+
+use crate::api::*;
+use crate::app::{cx, note, text_field, App};
+use crate::downloads::{self, bytes_text, DlOptions, Job, News, Probe, Rules, State};
+use crate::rows::*;
+use crate::store::Settings;
+use crate::theme::*;
+use crate::util::*;
+use crate::widgets::*;
+use eframe::egui::{self, pos2, vec2, Id, Rect, Sense, Stroke, Ui, UiBuilder};
+use egui_material_icons::icons::*;
+use std::path::PathBuf;
+
+use choices::options_form;
+pub use sheet::Sheet;
+
+impl App {
+    pub fn download_root(&self) -> PathBuf {
+        if let Some(d) = &self.opts.download_dir {
+            return d.clone();
+        }
+        let own = self.store.data.settings.download_dir.trim();
+        if own.is_empty() {
+            downloads::default_folder()
+        } else {
+            own.into()
+        }
+    }
+
+    /// Opens the download window, or starts at once if the person prefers that.
+    pub fn ask_download(&mut self, ctx: &egui::Context, videos: Vec<Video>, title: String) {
+        let videos: Vec<Video> = videos
+            .iter()
+            .map(downloads::online)
+            .filter(|v| crate::util::is_id(&v.id) && !v.live && !v.upcoming)
+            .collect();
+        if videos.is_empty() {
+            self.toast("Live and upcoming videos can't be downloaded yet");
+            return;
+        }
+        let opts = self.store.data.settings.dl.clone();
+        if !self.store.data.settings.dl_ask {
+            self.start_downloads(videos, opts, &title, true);
+            return;
+        }
+        let probe = if videos.len() == 1 && self.downloads.allowed {
+            let (d, id) = (self.downloads.clone(), videos[0].id.clone());
+            Load::start(ctx, move || d.probe(&id))
+        } else {
+            Load::Idle
+        };
+        self.saving.sheet = Some(Sheet {
+            videos,
+            title,
+            opts,
+            probe,
+            more: false,
+            remember: false,
+            skip_existing: true,
+            problem: String::new(),
+        });
+    }
+
+    fn start_downloads(
+        &mut self,
+        videos: Vec<Video>,
+        opts: DlOptions,
+        title: &str,
+        skip_existing: bool,
+    ) {
+        if !self.downloads.allowed {
+            self.toast("Downloads are off during a check");
+            return;
+        }
+        let root = self.download_root();
+        if videos.len() > 1 {
+            match self
+                .downloads
+                .add_batch(videos, opts, root, title, skip_existing)
+            {
+                Ok(summary) => {
+                    if summary.queued == 0 {
+                        self.toast(&format!("Everything in \"{title}\" is already downloaded."));
+                    } else if summary.skipped > 0 {
+                        self.toast(&format!(
+                            "Queued {} ({} already saved)",
+                            count(summary.queued, "video"),
+                            summary.skipped
+                        ));
+                    } else {
+                        self.toast(&format!("Queued {}", count(summary.queued, "video")));
+                    }
+                }
+                Err(e) => self.toast(&e),
+            }
+            return;
+        }
+        let Some(v) = videos.into_iter().next() else {
+            return;
+        };
+        match self.downloads.add(v, opts, root, "") {
+            Ok(()) => self.toast("Download started. See it in Downloads"),
+            Err(e) => self.toast(&e),
+        }
+    }
+
+    /// Once per frame: takes in what the background work has to say.
+    pub fn tick_downloads(&mut self) {
+        let rules = Rules::of(&self.store.data.settings);
+        if self.saving.rules != rules {
+            self.saving.rules = rules.clone();
+            self.downloads.set_rules(rules);
+        }
+        let root = self.download_root();
+        while let Some(n) = self.downloads.news() {
+            match n {
+                News::Done(title) => {
+                    self.downloads.library.look(&root, 0);
+                    self.toast(&format!("Downloaded {title}"));
+                }
+                News::Failed(title) => {
+                    let name = if title.is_empty() { "A video" } else { &title };
+                    self.toast(&format!("{name} didn't download. See Downloads"));
+                }
+            }
+        }
+        if let Some(r) = self.saving.pick.as_ref().and_then(|p| p.take()) {
+            self.saving.pick = None;
+            match r {
+                Ok(p) => {
+                    self.store.data.settings.download_dir = p.to_string_lossy().into_owned();
+                    self.store.touch();
+                    self.downloads.library.look(&p, 0);
+                    self.toast("Downloads go to the new folder from now on");
+                }
+                Err(e) if !e.is_empty() => self.toast(&e),
+                Err(_) => {}
+            }
+        }
+        if let Some(r) = self.saving.update.as_ref().and_then(|p| p.take()) {
+            self.saving.update = None;
+            match r {
+                Ok(v) => self.toast(&format!("The downloader is up to date ({v})")),
+                Err(e) => self.toast(&e),
+            }
+        }
+        if let Some(r) = self.saving.list.as_ref().and_then(|p| p.take()) {
+            self.saving.list = None;
+            match r {
+                Ok(p) => self.acts.push(Act::Download(p.videos, p.title)),
+                Err(e) => self.toast(&e),
+            }
+        }
+        if let Some(s) = &mut self.saving.sheet {
+            s.probe.poll();
+        }
+    }
+
+    pub fn change_download_folder(&mut self, ctx: &egui::Context) {
+        if self.saving.pick.is_none() {
+            let now = self.download_root();
+            self.saving.pick = Some(Fetch::run(ctx, move || downloads::choose_folder(&now)));
+        }
+    }
+}
