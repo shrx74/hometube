@@ -3,6 +3,7 @@
 
 use crate::api::Api;
 use crate::locks::{Condvar, Mutex};
+use crate::util::MayFail;
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -18,6 +19,12 @@ const PER_FRAME: usize = 3;
 /// Default on-disk thumbnail & avatar cache cap: 250 MiB.
 const DISK_CAP_BYTES: u64 = 250 * 1024 * 1024;
 const EVICT_AFTER_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Why it is fine when the folder for pictures can't be made.
+const NOT_KEPT: &str = "pictures are then fetched again each time";
+
+/// And when one that says what was watched can't be removed.
+const STAYS: &str = "each start with a password tries again";
 
 enum State<T = TextureHandle> {
     Waiting,
@@ -117,12 +124,13 @@ struct DiskCache {
 impl DiskCache {
     fn new(dir: PathBuf, read_only: bool, cap_bytes: u64) -> Arc<Self> {
         if !read_only {
-            let _ = std::fs::create_dir_all(&dir);
+            std::fs::create_dir_all(&dir).may_fail(NOT_KEPT);
             #[cfg(unix)]
             {
                 // What was looked at is nobody else's business.
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    .may_fail("each picture in it is private by itself too");
             }
         }
         let cache = Arc::new(Self {
@@ -153,9 +161,10 @@ impl DiskCache {
         let p = self.path_for(key);
         let bytes = std::fs::read(&p).ok()?;
         if !self.read_only.load(Ordering::SeqCst) {
-            // Touch file metadata gently (best-effort LRU update) by updating mtime via OpenOptions if available.
+            // The date says when it was last seen: the oldest ones go first.
             if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) {
-                let _ = f.set_modified(SystemTime::now());
+                f.set_modified(SystemTime::now())
+                    .may_fail("then the picture only goes a little earlier");
             }
         }
         Some(bytes)
@@ -178,7 +187,7 @@ impl DiskCache {
             let _ = std::fs::rename(&tmp, &dest);
             if self.read_only.load(Ordering::SeqCst) {
                 // Set while this was being written.
-                let _ = std::fs::remove_file(&dest);
+                std::fs::remove_file(&dest).may_fail(STAYS);
                 return;
             }
             let added = self
@@ -211,7 +220,7 @@ impl DiskCache {
             let is_img = p.extension().and_then(|s| s.to_str()) == Some("img");
             let is_tmp = e.file_name().to_string_lossy().contains(".tmp-");
             if is_img || is_tmp {
-                let _ = std::fs::remove_file(p);
+                std::fs::remove_file(p).may_fail(STAYS);
             }
         }
         self.written_since_evict.store(0, Ordering::Relaxed);
@@ -461,17 +470,17 @@ impl Images {
         });
     }
 
-    /// Clears all in-memory and on-disk cached images.
     /// With a password set, pictures stay in memory: their files would show what was looked at.
     pub fn keep_off_disk(&mut self, on: bool) {
         self.disk.read_only.store(on, Ordering::SeqCst);
         if on {
             self.disk.wipe();
         } else {
-            let _ = std::fs::create_dir_all(&self.disk.dir);
+            std::fs::create_dir_all(&self.disk.dir).may_fail(NOT_KEPT);
         }
     }
 
+    /// Forgets every picture, also those on the disk.
     pub fn clear_cache(&mut self) {
         self.entries.clear();
         self.total_bytes = 0;

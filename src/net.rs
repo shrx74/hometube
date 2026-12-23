@@ -3,6 +3,7 @@
 //! message, never sent another way.
 
 use crate::store::Settings;
+use crate::util::MayFail;
 use std::ffi::OsString;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -382,7 +383,9 @@ pub fn drop_exceptions() {
         std::env::remove_var(name);
     }
     let had = had.into_iter().filter_map(|(n, v)| Some((n, v?)));
-    let _ = FOR_OTHERS.set(had.collect());
+    FOR_OTHERS
+        .set(had.collect())
+        .may_fail("a second call has nothing left to keep");
 }
 
 /// For a program that has nothing to do with videos: it finds everything as the person set it.

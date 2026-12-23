@@ -5,6 +5,7 @@
 
 use crate::downloads::quiet;
 use crate::locks::Mutex;
+use crate::util::MayFail;
 use eframe::egui::Context;
 use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
@@ -306,10 +307,12 @@ impl Runner {
         let (mut said, mut wrong) = (Vec::new(), Vec::new());
         if ended_well.is_some() {
             if let Some(mut p) = child.stdout.take() {
-                let _ = p.read_to_end(&mut said);
+                p.read_to_end(&mut said)
+                    .may_fail("what came until then is the answer");
             }
             if let Some(mut p) = child.stderr.take() {
-                let _ = p.read_to_end(&mut wrong);
+                p.read_to_end(&mut wrong)
+                    .may_fail("what came until then says enough");
             }
         }
         let clean = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
@@ -329,8 +332,8 @@ fn wait(child: &mut Child, limit: Duration) -> Option<bool> {
             Ok(Some(s)) => return Some(s.success()),
             Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.kill().may_fail("it may have just ended by itself");
+                child.wait().may_fail("its answer isn't used any more");
                 return None;
             }
         }

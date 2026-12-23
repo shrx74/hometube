@@ -6,6 +6,7 @@
 
 use crate::locks::Mutex;
 use crate::net::{self, Kind, Proxy, Rule};
+use crate::util::MayFail;
 use chacha20poly1305::aead::Generate;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -130,7 +131,7 @@ impl Drop for Pass {
 impl Desk {
     fn cut(&self) {
         for (_, c) in std::mem::take(&mut *self.open.lock()) {
-            let _ = c.shutdown(Shutdown::Both);
+            hang_up(&c);
         }
     }
 
@@ -197,15 +198,17 @@ fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn say(c: &mut TcpStream, status: &str, more: &str, why: &str) {
-    let _ = write!(
+    write!(
         c,
         "HTTP/1.1 {status}\r\n{more}Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{why}",
         why.len()
-    );
+    )
+    .may_fail("whoever has hung up needs no answer");
 }
 
 fn serve(mut c: TcpStream, desks: &Mutex<BTreeMap<String, Weak<Desk>>>) {
-    let _ = c.set_read_timeout(Some(HANDSHAKE));
+    c.set_read_timeout(Some(HANDSHAKE))
+        .may_fail("then it only waits longer for somebody who says nothing");
     let Some(head) = read_head(&mut c).ok().and_then(|h| parsed(&h)) else {
         return;
     };
@@ -314,9 +317,8 @@ fn pass_on(
     if notes.iter().all(Option::is_some) {
         join(c, &out);
     }
-    for c in [&*c, &out] {
-        let _ = c.shutdown(Shutdown::Both);
-    }
+    hang_up(c);
+    hang_up(&out);
     let mut open = desk.open.lock();
     for n in notes.into_iter().flatten() {
         open.remove(&n);
@@ -324,11 +326,17 @@ fn pass_on(
     Ok(())
 }
 
+fn hang_up(c: &TcpStream) {
+    c.shutdown(Shutdown::Both)
+        .may_fail("the other side may have hung up first");
+}
+
 /// Carries everything both ways until both sides are done.
 fn join(a: &TcpStream, b: &TcpStream) {
     for c in [a, b] {
-        let _ = c.set_read_timeout(None);
-        let _ = c.set_nodelay(true);
+        c.set_read_timeout(None)
+            .may_fail("then a long rest ends it, and the player asks again");
+        c.set_nodelay(true).may_fail("it is only a little slower");
     }
     let one_way = |mut from: &TcpStream, mut to: &TcpStream| {
         let mut buf = vec![0u8; 64 << 10];
@@ -338,20 +346,21 @@ fn join(a: &TcpStream, b: &TcpStream) {
                 Ok(n) if to.write_all(&buf[..n]).is_ok() => {}
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 _ => {
-                    let _ = from.shutdown(Shutdown::Both);
-                    let _ = to.shutdown(Shutdown::Both);
+                    hang_up(from);
+                    hang_up(to);
                     return;
                 }
             }
         }
-        let _ = to.shutdown(Shutdown::Write);
+        to.shutdown(Shutdown::Write)
+            .may_fail("the other side may have hung up first");
     };
     std::thread::scope(|s| {
         s.spawn(|| one_way(a, b));
         // When the answer is complete, nobody needs the other direction any more.
         one_way(b, a);
-        let _ = a.shutdown(Shutdown::Both);
-        let _ = b.shutdown(Shutdown::Both);
+        hang_up(a);
+        hang_up(b);
     });
 }
 

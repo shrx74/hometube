@@ -39,44 +39,47 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// A desktop notification. Titles come from feeds, so they go in as plain arguments
 /// (never through a shell) and are cut short.
+#[cfg(target_os = "linux")]
 pub fn notify(summary: &str, body: &str) {
-    let cut = |s: &str, n: usize| -> String {
-        let s: String = s
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\n')
-            .collect();
-        if s.chars().count() > n {
-            s.chars().take(n).collect::<String>() + "…"
-        } else {
-            s
-        }
-    };
-    let (summary, body) = (cut(summary, 80), cut(body, 300));
-    #[cfg(target_os = "linux")]
-    {
-        let started = crate::downloads::quiet("notify-send")
-            .args([
-                "--app-name=HomeTube",
-                "--icon=video-x-generic",
-                "--",
-                &summary,
-                &body,
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        if let Ok(child) = started {
-            crate::util::let_go(child);
-        }
+    let started = crate::downloads::quiet("notify-send")
+        .args(["--app-name=HomeTube", "--icon=video-x-generic", "--"])
+        .args([shortened(summary, 80), shortened(body, 300)])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(child) = started {
+        crate::util::let_go(child);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (summary, body);
+}
+
+/// Other systems have no program for it that is always there.
+#[cfg(not(target_os = "linux"))]
+pub fn notify(_summary: &str, _body: &str) {}
+
+/// At most `most` letters, and nothing in it that isn't text.
+#[cfg(any(target_os = "linux", test))]
+fn shortened(s: &str, most: usize) -> String {
+    let mut letters = s.chars().filter(|c| !c.is_control() || *c == '\n');
+    let mut short: String = letters.by_ref().take(most).collect();
+    if letters.next().is_some() {
+        short.push('…');
+    }
+    short
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_title_is_cut_between_letters() {
+        assert_eq!(shortened("ééé", 3), "ééé");
+        assert_eq!(shortened("éééé", 3), "ééé…");
+        // What isn't text doesn't count.
+        assert_eq!(shortened("a\u{1b}b\0\nc", 4), "ab\nc");
+        assert_eq!(shortened("", 3), "");
+    }
 
     #[test]
     fn versions_compare_by_number() {
