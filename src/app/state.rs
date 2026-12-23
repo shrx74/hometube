@@ -180,7 +180,7 @@ pub struct Moves {
     pub no_swipe_rects: Vec<Rect>,
     pub pending_swipe: Option<SwipeDir>,
     /// Keys that scroll: how far, in points or in screenfuls.
-    pub nudge: Option<Nudge>,
+    pub(super) nudge: Option<Nudge>,
 }
 
 /// For trying the app out: made-up key presses, pictures and timings.

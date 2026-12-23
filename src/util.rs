@@ -262,6 +262,15 @@ pub fn parse_link(text: &str) -> Option<Link> {
     }
 }
 
+/// For what may go wrong without the person having to know. `why` tells whoever reads the code.
+pub trait MayFail {
+    fn may_fail(self, why: &'static str);
+}
+
+impl<T, E> MayFail for Result<T, E> {
+    fn may_fail(self, _why: &'static str) {}
+}
+
 /// Best-effort Unix `0o600` permission hardening for files containing private user data or keys.
 pub fn restrict_private_file(path: &std::path::Path) {
     #[cfg(unix)]

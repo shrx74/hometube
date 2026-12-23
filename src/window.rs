@@ -1,5 +1,6 @@
 //! Remembers the window's size between runs (one small file next to the profiles).
 
+use crate::util::MayFail;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -32,8 +33,8 @@ pub fn save(dir: &Path, g: Geometry) {
         return;
     }
     if let Ok(text) = serde_json::to_vec(&g) {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(dir.join(FILE), text);
+        std::fs::create_dir_all(dir).may_fail("writing then fails as well");
+        std::fs::write(dir.join(FILE), text).may_fail("the window only opens in its usual size");
     }
 }
 
