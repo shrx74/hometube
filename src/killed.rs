@@ -67,7 +67,7 @@ fn change(s: &mut Store, n: usize) {
     }
     s.data.settings.quality = n as i64;
     s.touch();
-    if n % 25 == 0 {
+    if n.is_multiple_of(25) {
         // Everything deleted and written again, as when a backup is restored.
         let all = s.data.clone();
         s.replace_all(all).unwrap();
@@ -193,7 +193,7 @@ fn saved_things_survive_a_kill() {
         .enumerate()
         .map(|(part, how)| {
             std::thread::spawn(move || {
-                let mut dice = crate::util::now_ms() as u64 ^ (part as u64 + 1) * 0x9E37_79B9;
+                let mut dice = crate::util::now_ms() as u64 ^ ((part as u64 + 1) * 0x9E37_79B9);
                 let mut roll = |most: u64| {
                     dice ^= dice << 13;
                     dice ^= dice >> 7;
