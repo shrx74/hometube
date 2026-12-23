@@ -203,159 +203,202 @@ pub(super) fn way_out(proxy: &str) -> Result<Vec<String>, String> {
     })
 }
 
-/// The yt-dlp options for a download. `ffmpeg` says whether joining and converting is possible.
-/// Files go to the folder yt-dlp is started in. Naming that folder here wouldn't do: yt-dlp cleans
-/// the names of folders it is told, so "My: videos" would become another one.
-pub(super) fn arguments(o: &DlOptions, r: &Rules, ffmpeg: bool) -> Result<Vec<String>, String> {
-    let mut a: Vec<String> = Vec::new();
-    let mut add = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
-    let lang = o.audio_lang.trim();
-    let lang_ok = !lang.is_empty() && lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    let clip = o.clip()?;
-    if clip.is_some() && !ffmpeg {
-        return Err("Saving a part of a video needs ffmpeg, which isn't installed.".into());
+/// What yt-dlp is told, word by word.
+#[derive(Default)]
+struct Words(Vec<String>);
+
+impl Words {
+    fn add(&mut self, words: &[&str]) {
+        self.0.extend(words.iter().map(|w| w.to_string()));
     }
-    if !o.exact.is_empty() {
-        add(&["-f", &o.exact]);
-        if !o.audio_only && ffmpeg {
-            add(&["--merge-output-format", &format!("{}/mkv", o.container)]);
-        }
-    } else if o.audio_only {
-        let f = if lang_ok {
-            format!("ba[language^={lang}]/ba/b")
+}
+
+impl DlOptions {
+    /// The spoken language that was asked for, if it can be a language at all.
+    fn lang(&self) -> Option<&str> {
+        let l = self.audio_lang.trim();
+        let ok = l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        (ok && !l.is_empty()).then_some(l)
+    }
+
+    /// Which streams to take.
+    fn streams(&self, a: &mut Words, ffmpeg: bool) {
+        if !self.exact.is_empty() {
+            a.add(&["-f", &self.exact]);
+            if !self.audio_only && ffmpeg {
+                a.add(&["--merge-output-format", &format!("{}/mkv", self.container)]);
+            }
+        } else if self.audio_only {
+            self.sound(a, ffmpeg);
         } else {
-            "ba/b".into()
-        };
-        add(&["-f", &f]);
-        if o.audio_format == "m4a" {
-            add(&["-S", "lang,acodec:aac"]);
+            self.film(a, ffmpeg);
+        }
+    }
+
+    fn sound(&self, a: &mut Words, ffmpeg: bool) {
+        match self.lang() {
+            Some(l) => a.add(&["-f", &format!("ba[language^={l}]/ba/b")]),
+            None => a.add(&["-f", "ba/b"]),
+        }
+        if self.audio_format == "m4a" {
+            a.add(&["-S", "lang,acodec:aac"]);
         }
         if ffmpeg {
-            let f = match o.audio_format.as_str() {
+            let format = match self.audio_format.as_str() {
                 "original" => "best",
                 f => f,
             };
-            let rate = match o.audio_rate {
+            let rate = match self.audio_rate {
                 0 => "0".into(),
                 n => format!("{n}K"),
             };
-            add(&["-x", "--audio-format", f, "--audio-quality", &rate]);
+            a.add(&["-x", "--audio-format", format, "--audio-quality", &rate]);
         }
-    } else {
+    }
+
+    fn film(&self, a: &mut Words, ffmpeg: bool) {
         let mut f = String::new();
         if ffmpeg {
-            if o.container == "webm" {
-                if lang_ok {
-                    f += &format!("bv*[ext=webm]+ba[ext=webm][language^={lang}]/");
+            if self.container == "webm" {
+                if let Some(l) = self.lang() {
+                    f += &format!("bv*[ext=webm]+ba[ext=webm][language^={l}]/");
                 }
                 f += "bv*[ext=webm]+ba[ext=webm]/";
             }
-            if lang_ok {
-                f += &format!("bv*+ba[language^={lang}]/");
+            if let Some(l) = self.lang() {
+                f += &format!("bv*+ba[language^={l}]/");
             }
             f += "bv*+ba/";
         }
         f += "b";
-        add(&["-f", &f]);
-        // Leading entries weigh most. A codec that was asked for goes before the size, since
-        // it is usually asked for because a device can't play the others.
+        a.add(&["-f", &f, "-S", &self.order()]);
+        if ffmpeg {
+            let into = match self.container.as_str() {
+                "mkv" => "mkv".into(),
+                c => format!("{c}/mkv"),
+            };
+            a.add(&["--merge-output-format", &into]);
+            if self.container != "webm" {
+                a.add(&["--remux-video", &self.container]);
+            }
+        }
+    }
+
+    /// What counts most when several streams would do. Leading entries weigh most. A codec that
+    /// was asked for goes before the size, since it is usually asked for because a device can't
+    /// play the others.
+    fn order(&self) -> String {
         let mut sort = Vec::new();
-        if !lang_ok {
+        if self.lang().is_none() {
             sort.push("lang".to_string());
         }
-        if !o.codec.is_empty() {
-            sort.push(format!("vcodec:{}", o.codec));
+        if !self.codec.is_empty() {
+            sort.push(format!("vcodec:{}", self.codec));
         }
-        sort.push(match o.height {
+        sort.push(match self.height {
             0 => "res".into(),
             h => format!("res:{h}"),
         });
-        sort.push(if o.cap_30 { "fps:30" } else { "fps" }.into());
-        if o.codec.is_empty() && o.container == "mp4" {
-            sort.push("vcodec:h264".into());
-        }
-        if o.container == "mp4" {
+        sort.push(if self.cap_30 { "fps:30" } else { "fps" }.into());
+        if self.container == "mp4" {
+            if self.codec.is_empty() {
+                sort.push("vcodec:h264".into());
+            }
             sort.push("acodec:aac".into());
         }
-        add(&["-S", &sort.join(",")]);
+        sort.join(",")
+    }
+
+    fn subtitles(&self, a: &mut Words, ffmpeg: bool) {
+        if !self.subs {
+            return;
+        }
+        a.add(&["--write-subs", "--sub-langs", &sub_pattern(&self.sub_langs)]);
+        if self.sub_auto && !self.sub_langs.to_lowercase().contains("all") {
+            a.add(&["--write-auto-subs"]);
+        }
         if ffmpeg {
-            add(&[
-                "--merge-output-format",
-                &match o.container.as_str() {
-                    "mkv" => "mkv".into(),
-                    c => format!("{c}/mkv"),
-                },
-            ]);
-            if o.container != "webm" {
-                add(&["--remux-video", &o.container]);
+            a.add(&["--convert-subs", "srt"]);
+            if self.sub_embed && !self.audio_only {
+                a.add(&["--embed-subs"]);
             }
         }
     }
-    if o.subs {
-        add(&["--write-subs", "--sub-langs", &sub_pattern(&o.sub_langs)]);
-        if o.sub_auto && !o.sub_langs.to_lowercase().contains("all") {
-            add(&["--write-auto-subs"]);
-        }
-        if ffmpeg {
-            add(&["--convert-subs", "srt"]);
-            if o.sub_embed && !o.audio_only {
-                add(&["--embed-subs"]);
-            }
-        }
-    }
-    if ffmpeg {
+
+    /// What is put into the file besides picture and sound. Only ffmpeg can do that.
+    fn extras(&self, a: &mut Words, r: &Rules, whole: bool) {
         // WAV has no place for a picture.
-        if o.cover && !(o.audio_only && o.audio_format == "wav") {
-            add(&["--embed-thumbnail"]);
+        if self.cover && !(self.audio_only && self.audio_format == "wav") {
+            a.add(&["--embed-thumbnail"]);
         }
-        if o.meta {
-            add(&["--embed-metadata"]);
+        if self.meta {
+            a.add(&["--embed-metadata"]);
         }
-        add(&[if o.chapters {
+        a.add(&[if self.chapters {
             "--embed-chapters"
         } else {
             "--no-embed-chapters"
         }]);
-        if o.sponsor > 0 && clip.is_none() {
-            add(&["--sponsorblock-api", &r.sponsor_api]);
-            if o.sponsor == 1 {
-                add(&["--sponsorblock-mark", "all", "--embed-chapters"]);
+        // The times of segments don't fit a part of a video.
+        if self.sponsor > 0 && whole {
+            a.add(&["--sponsorblock-api", &r.sponsor_api]);
+            if self.sponsor == 1 {
+                a.add(&["--sponsorblock-mark", "all", "--embed-chapters"]);
             } else if !r.cut.is_empty() {
-                add(&["--sponsorblock-remove", &r.cut.join(",")]);
+                a.add(&["--sponsorblock-remove", &r.cut.join(",")]);
             }
         }
+    }
+
+    /// The name of the file, with yt-dlp's own places to fill in.
+    fn name(&self, suffix: &str) -> String {
+        let name = match self.naming {
+            1 => "%(channel,uploader|Unknown).50B - %(title).120B",
+            2 => "%(upload_date>%Y-%m-%d|0000)s - %(title).140B",
+            _ => "%(title).150B",
+        };
+        let folder = if self.channel_folder {
+            "%(channel,uploader|Unknown).80B/"
+        } else {
+            ""
+        };
+        format!("{folder}{name}{suffix}.%(ext)s")
+    }
+}
+
+/// The yt-dlp options for a download. `ffmpeg` says whether joining and converting is possible.
+/// Files go to the folder yt-dlp is started in. Naming that folder here wouldn't do: yt-dlp cleans
+/// the names of folders it is told, so "My: videos" would become another one.
+pub(super) fn arguments(o: &DlOptions, r: &Rules, ffmpeg: bool) -> Result<Vec<String>, String> {
+    let clip = o.clip()?;
+    if clip.is_some() && !ffmpeg {
+        return Err("Saving a part of a video needs ffmpeg, which isn't installed.".into());
+    }
+    let mut a = Words::default();
+    o.streams(&mut a, ffmpeg);
+    o.subtitles(&mut a, ffmpeg);
+    if ffmpeg {
+        o.extras(&mut a, r, clip.is_none());
     }
     let mut suffix = String::new();
     if let Some((from, to)) = clip {
         let to = to.map(|t| t.to_string()).unwrap_or("inf".into());
-        add(&["--download-sections", &format!("*{from}-{to}")]);
+        a.add(&["--download-sections", &format!("*{from}-{to}")]);
         if o.exact_cuts {
-            add(&["--force-keyframes-at-cuts"]);
+            a.add(&["--force-keyframes-at-cuts"]);
         }
         suffix = format!(" (part {from}-{to})");
     }
     if r.limit > 0 {
-        add(&["--limit-rate", &format!("{}K", r.limit)]);
+        a.add(&["--limit-rate", &format!("{}K", r.limit)]);
     }
-    for x in way_out(&r.proxy)? {
-        add(&[&x]);
-    }
+    a.0.extend(way_out(&r.proxy)?);
     if !r.browser.is_empty() {
-        add(&["--cookies-from-browser", &r.browser]);
+        a.add(&["--cookies-from-browser", &r.browser]);
     }
-    let name = match o.naming {
-        1 => "%(channel,uploader|Unknown).50B - %(title).120B",
-        2 => "%(upload_date>%Y-%m-%d|0000)s - %(title).140B",
-        _ => "%(title).150B",
-    };
-    let folder = if o.channel_folder {
-        "%(channel,uploader|Unknown).80B/"
-    } else {
-        ""
-    };
-    add(&[
+    a.add(&[
         "--output",
-        &format!("{folder}{name}{suffix}.%(ext)s"),
+        &o.name(&suffix),
         "--write-thumbnail",
         "--output",
         "thumbnail:cover/%(id)s.%(ext)s",
@@ -368,7 +411,7 @@ pub(super) fn arguments(o: &DlOptions, r: &Rules, ffmpeg: bool) -> Result<Vec<St
         "--downloader-args",
         "ffmpeg:-loglevel warning",
     ]);
-    Ok(a)
+    Ok(a.0)
 }
 
 #[cfg(test)]
