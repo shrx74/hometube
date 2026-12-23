@@ -399,6 +399,9 @@ impl Db {
             return Self::not_used(path, Trouble::NoLock, unknown());
         }
         if exists {
+            if !read_only {
+                finish_cut_off(&path);
+            }
             // Looked through before anything is written, not even an empty table.
             let look = open_ro(&path).map_err(|e| Trouble::of(&e));
             match look.map(|c| (view(&c), is_older(&c))) {
@@ -787,7 +790,7 @@ pub fn put_aside(dir: &Path) -> Result<(), String> {
     let path = dir.join(DB_FILE);
     if path.exists() {
         let to = crate::backups::set_aside(dir, &path)?;
-        for end in ["-wal", "-shm"] {
+        for end in ["-journal", "-wal", "-shm"] {
             let part = path.with_file_name(format!("{DB_FILE}{end}"));
             let mut name = to.clone().into_os_string();
             name.push(end);
@@ -806,7 +809,7 @@ pub fn put_aside(dir: &Path) -> Result<(), String> {
 
 /// Deletes a library's file and what belongs to it.
 fn remove_db(path: &Path) {
-    for end in ["-wal", "-shm", ""] {
+    for end in ["-journal", "-wal", "-shm", ""] {
         let _ = std::fs::remove_file(path.with_file_name(format!("{DB_FILE}{end}")));
     }
 }
@@ -836,7 +839,7 @@ pub fn seal_dir(dir: &Path, key: &Key) -> Result<(), String> {
 /// Last step of setting a password, once it counts: takes the readable library away.
 pub fn drop_readable(dir: &Path) -> Result<(), String> {
     let plain = dir.join(DB_FILE);
-    let mut files: Vec<PathBuf> = ["-wal", "-shm", ""]
+    let mut files: Vec<PathBuf> = ["-journal", "-wal", "-shm", ""]
         .iter()
         .map(|end| plain.with_file_name(format!("{DB_FILE}{end}")))
         .collect();
@@ -928,7 +931,7 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
             vault::unseal(key, FOR_LIBRARY, &sealed).ok_or("The library can't be decrypted.")?;
         let plain = dir.join(DB_FILE);
         // A log from an older library must not be taken for this one's.
-        for end in ["-wal", "-shm"] {
+        for end in ["-journal", "-wal", "-shm"] {
             let log = plain.with_file_name(format!("{DB_FILE}{end}"));
             if log.exists() {
                 std::fs::remove_file(&log).map_err(|e| e.to_string())?;
@@ -970,6 +973,16 @@ fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     init_schema(&conn)?;
     Ok(conn)
+}
+
+/// Lets SQLite put back what it was changing when HomeTube was cut off. It can't do that for
+/// someone who only reads, so the library would seem to be in use by something else for ever.
+fn finish_cut_off(path: &Path) {
+    let journal = path.with_file_name(format!("{DB_FILE}-journal"));
+    if journal.exists() {
+        let _ = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .and_then(|c| c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(())));
+    }
 }
 
 fn open_ro(path: &Path) -> rusqlite::Result<Connection> {
@@ -2520,5 +2533,62 @@ mod tests {
             assert!(std::fs::read(&path).unwrap() == bytes);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn a_change_cut_off_half_way_is_taken_back() {
+        let name = format!("hometube-cut-off-{}", crate::util::now_ms());
+        let base = std::env::temp_dir().join(name);
+        let (dir, cut) = (base.join("whole"), base.join("cut"));
+        std::fs::create_dir_all(&cut).unwrap();
+        let (db, _) = Db::open(&dir, false, None);
+        let sub = Sub {
+            id: "UC1".into(),
+            name: "Kept".into(),
+            avatar: String::new(),
+        };
+        db.send(DbOp::ReplaceAll(Box::new(Data {
+            subs: vec![sub],
+            ..Default::default()
+        })));
+        assert!(db.flush());
+        drop(db);
+
+        // As when HomeTube is killed while the file is being changed: SQLite has written down
+        // how it was before, and the next one to open it has to put that back.
+        let conn = Connection::open(dir.join(DB_FILE)).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             PRAGMA cache_size = 1;
+             BEGIN IMMEDIATE;
+             DELETE FROM subscriptions;",
+        )
+        .unwrap();
+        // More than fits in memory, so that it goes into the file before it is finished.
+        for n in 0..50 {
+            conn.execute(
+                "INSERT INTO searches (query, used_at) VALUES (?1, 0)",
+                [format!("{n}{}", "x".repeat(4000))],
+            )
+            .unwrap();
+        }
+        for file in [DB_FILE.to_string(), format!("{DB_FILE}-journal")] {
+            std::fs::copy(dir.join(&file), cut.join(&file)).unwrap();
+        }
+        drop(conn);
+
+        // Its file has readable pages of the library, so it goes with the library.
+        let sealed = base.join("sealed");
+        std::fs::create_dir_all(&sealed).unwrap();
+        let left = sealed.join(format!("{DB_FILE}-journal"));
+        std::fs::copy(cut.join(format!("{DB_FILE}-journal")), &left).unwrap();
+        drop_readable(&sealed).unwrap();
+        assert!(!left.exists());
+
+        let (db, data) = Db::open(&cut, false, None);
+        assert!(db.closed().is_none(), "{:?}", db.closed());
+        assert_eq!(data.subs.len(), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
