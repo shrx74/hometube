@@ -3,6 +3,7 @@
 use crate::ahead::Ahead;
 use crate::api::{is_http_url, Details, Video};
 use crate::mpv::Player;
+use crate::net::Rule;
 use eframe::egui;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ pub struct HoverPreview {
     disabled_for_shots: bool,
     engine: Option<Player>,
     engine_failed: bool,
-    proxy: String,
+    rule: Rule,
     seen: Option<Video>,
     hover_id: Option<String>,
     hover_since: Option<Instant>,
@@ -28,7 +29,7 @@ impl HoverPreview {
             disabled_for_shots,
             engine: None,
             engine_failed: false,
-            proxy: String::new(),
+            rule: Rule::default(),
             seen: None,
             hover_id: None,
             hover_since: None,
@@ -54,11 +55,10 @@ impl HoverPreview {
         self.seen.as_ref()
     }
 
-    pub fn set_proxy(&mut self, proxy: &str) {
-        let trimmed = proxy.trim();
-        self.proxy = trimmed.to_string();
+    pub fn set_rule(&mut self, rule: &Rule) {
+        self.rule = rule.clone();
         if let Some(e) = &self.engine {
-            e.set_proxy(trimmed);
+            e.set_rule(rule);
         }
     }
 
@@ -129,9 +129,7 @@ impl HoverPreview {
             if self.engine.is_none() {
                 match Player::new_preview(ctx) {
                     Ok(e) => {
-                        if !self.proxy.is_empty() {
-                            e.set_proxy(&self.proxy);
-                        }
+                        e.set_rule(&self.rule);
                         self.engine = Some(e);
                     }
                     Err(_) => {

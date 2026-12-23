@@ -9,6 +9,7 @@ use crate::import::ImportOutcome;
 use crate::keys;
 use crate::motion;
 use crate::mpv::{GlInit, Player};
+use crate::net::Rule;
 use crate::pages::Filters;
 use crate::preview::HoverPreview;
 use crate::rss::ChannelRefresh;
@@ -495,7 +496,7 @@ impl App {
             dearrow: DeArrowCache::default(),
             preview: {
                 let mut p = HoverPreview::new(read_only);
-                p.set_proxy(&st_init.proxy);
+                p.set_rule(&Rule::of(&st_init));
                 p
             },
             pal,
@@ -856,15 +857,15 @@ impl App {
             if let Err(e) = self.api.set_proxy(&now.proxy) {
                 self.toast(&e);
             }
-            // Also one that can't be used: then nothing may go on past it.
-            self.preview.set_proxy(&now.proxy);
-            self.ahead.clear();
-            for e in self.players() {
-                e.set_proxy(&now.proxy);
-            }
         }
-        if now.through_server != before.through_server || now.all_servers() != before.all_servers()
-        {
+        let rule = Rule::of(&now);
+        if rule != Rule::of(before) || Rule::agreed(&now) != Rule::agreed(before) {
+            // Also for what is playing: its next piece already goes the new way.
+            self.preview.set_rule(&rule);
+            self.ahead.clear();
+            self.follow_rules();
+        }
+        if now.all_servers() != before.all_servers() {
             self.ahead.clear();
         }
         if !now.hover_previews && before.hover_previews {
@@ -1168,6 +1169,8 @@ impl App {
                             .is_some_and(|w| downloads::local_path(&w.video.id).is_some());
                     let dl_root = self.download_root();
                     let allow_local_root = is_local.then_some(dl_root.as_path());
+                    // Opening it there is a choice of its own, like a download.
+                    let rule = Rule::agreed(&self.store.data.settings);
                     match crate::mpv::launch_external(
                         &cmd,
                         &args,
@@ -1175,7 +1178,7 @@ impl App {
                         &title,
                         pos,
                         allow_local_root,
-                        &self.store.data.settings.proxy,
+                        &rule,
                     ) {
                         Ok(()) => {
                             if let Some(e) = &self.engine {
@@ -1276,8 +1279,7 @@ impl App {
                             let file_name = format!("{clean_title}.{lang}.srt");
                             let api = self.api.clone();
                             let dl = self.downloads.clone();
-                            let allow_ytdlp = self.downloads.allowed
-                                && !self.store.data.settings.strict_server_only;
+                            let allow_ytdlp = self.downloads.allowed && self.may_ask_youtube();
                             let cache = self.sub_cache_dir();
                             let caps = w
                                 .details
@@ -3951,7 +3953,7 @@ impl eframe::App for App {
             blocked_by_ui,
             &self.ahead,
             &self.api.base(),
-            self.store.data.settings.through_server,
+            crate::net::via_server(&self.store.data.settings),
             &self.download_root(),
         );
         self.look_ahead(&ctx);

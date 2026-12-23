@@ -2697,7 +2697,7 @@ mod tests {
             let (s, bad) = Settings::read(json);
             assert!(!bad.is_empty());
             assert!(
-                crate::api::validate_proxy(&s.proxy).is_err(),
+                crate::net::validate_proxy(&s.proxy).is_err(),
                 "{json} became {:?}",
                 s.proxy
             );

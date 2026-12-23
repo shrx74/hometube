@@ -225,6 +225,8 @@ pub fn parse_link(text: &str) -> Option<Link> {
     let start = param(query, "t")
         .or(param(query, "start"))
         .map(seconds)
+        // "t=inf" is a number too, but no place in a video.
+        .filter(|t| t.is_finite() && *t >= 0.0)
         .unwrap_or(0.0);
     let first = path.trim_matches('/');
     if host == "youtu.be" {
@@ -322,6 +324,22 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    #[test]
+    fn a_link_starts_at_a_real_moment() {
+        for (t, at) in [
+            ("42", 42.0),
+            ("1h2m3s", 3723.0),
+            ("inf", 0.0),
+            ("NaN", 0.0),
+            ("-5", 0.0),
+            ("4e308s", 0.0),
+            ("421e308", 0.0),
+        ] {
+            let link = parse_link(&format!("https://youtu.be/dQw4w9WgXcQ?t={t}"));
+            assert_eq!(link, Some(Link::Video("dQw4w9WgXcQ".into(), at)), "{t}");
+        }
+    }
+
     #[test]
     fn private_file_permissions_are_0600() {
         use std::os::unix::fs::PermissionsExt;
