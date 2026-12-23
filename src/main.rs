@@ -69,7 +69,7 @@ fn main() -> eframe::Result {
     app::LAUNCHED
         .set(std::time::Instant::now())
         .may_fail("nobody else sets it");
-    let start = match options::read(std::env::args().skip(1)) {
+    let start = match options::read(std::env::args_os().skip(1)) {
         Ok(start) => start,
         Err(Stop::Help) => {
             println!("{HELP}");

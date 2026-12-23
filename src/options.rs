@@ -1,6 +1,7 @@
 //! The options after the program's name, and what they come to.
 
 use crate::app::Options;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub const HELP: &str = "HomeTube, a video front end for your own Invidious server
@@ -54,39 +55,44 @@ impl Start {
     }
 }
 
-pub fn read(mut args: impl Iterator<Item = String>) -> Result<Start, Stop> {
+/// Folders and files are taken as they are: their names needn't be proper text. In everything else
+/// what isn't text is replaced.
+pub fn read(mut args: impl Iterator<Item = OsString>) -> Result<Start, Stop> {
     let mut start = Start {
         plain: true,
         ..Default::default()
     };
     let opts = &mut start.opts;
     opts.frames = FRAMES;
-    while let Some(a) = args.next() {
+    let text = |a: OsString| a.to_string_lossy().into_owned();
+    while let Some(a) = args.next().map(text) {
         start.plain &= matches!(a.as_str(), "--open" | "--data-dir") || !a.starts_with("--");
         match a.as_str() {
             "--help" | "-h" => return Err(Stop::Help),
             "--screenshot" => opts.screenshot = args.next().map(Into::into),
-            "--open" => opts.open = args.next(),
-            "--server" => opts.server = args.next(),
+            "--open" => opts.open = args.next().map(text),
+            "--server" => opts.server = args.next().map(text),
             "--data-dir" => opts.data_dir = args.next().map(Into::into),
             "--download-dir" => opts.download_dir = args.next().map(Into::into),
-            "--frames" => opts.frames = number(args.next()).unwrap_or(FRAMES),
-            "--scroll" => opts.scroll = number(args.next()).unwrap_or(0.0),
-            "--zoom" => opts.zoom = number(args.next()),
-            "--steps" => opts.steps.extend(steps(&args.next().unwrap_or_default())),
-            "--renderer" => start.renderer = args.next(),
+            "--frames" => opts.frames = number(args.next().map(text)).unwrap_or(FRAMES),
+            "--scroll" => opts.scroll = number(args.next().map(text)).unwrap_or(0.0),
+            "--zoom" => opts.zoom = number(args.next().map(text)),
+            "--steps" => opts
+                .steps
+                .extend(steps(&args.next().map(text).unwrap_or_default())),
+            "--renderer" => start.renderer = args.next().map(text),
             "--timings" => opts.timings = true,
             "--visible" => opts.visible = true,
             // For checks: with a --data-dir of their own they may write to it.
             "--writes" => opts.writes = true,
             "--server-files" => start.server_files = true,
             // For checks: shows the server page as it looks at that step.
-            "--setup" => opts.setup = args.next(),
+            "--setup" => opts.setup = args.next().map(text),
             "--light" => opts.light = true,
-            "--theme" => opts.theme = args.next(),
+            "--theme" => opts.theme = args.next().map(text),
             "--controls" => opts.show_controls = true,
             // One that can't be read leaves the size as it was.
-            "--size" => start.size = args.next().and_then(|s| size(&s)).or(start.size),
+            "--size" => start.size = args.next().and_then(|s| size(&text(s))).or(start.size),
             other if !other.starts_with("--") => opts.open = Some(other.into()),
             other => return Err(Stop::Unknown(other.into())),
         }
@@ -132,7 +138,7 @@ mod tests {
     use super::*;
 
     fn given(args: &[&str]) -> Result<Start, Stop> {
-        read(args.iter().map(|a| a.to_string()))
+        read(args.iter().map(OsString::from))
     }
 
     fn start(args: &[&str]) -> Start {
@@ -223,5 +229,16 @@ mod tests {
         assert_eq!(steps("; click 5 5;x key F; 7;"), []);
         assert_eq!(steps("3 click 1 2").len(), 3);
         assert_eq!(steps(&format!("{} click 1 2", u64::MAX)).len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn names_that_are_no_proper_text_are_no_trouble() {
+        use std::os::unix::ffi::OsStringExt;
+        let odd = || OsString::from_vec(b"caf\xe9".to_vec());
+        let args = ["--data-dir".into(), odd(), odd()];
+        let s = read(args.into_iter()).unwrap_or_else(|s| panic!("{s:?}"));
+        assert_eq!(s.opts.data_dir, Some(PathBuf::from(odd())));
+        assert_eq!(s.opts.open.as_deref(), Some("caf\u{fffd}"));
     }
 }
