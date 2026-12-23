@@ -19,6 +19,8 @@ mod images;
 mod import;
 mod kept;
 mod keys;
+#[cfg(test)]
+mod killed;
 mod live;
 mod lock;
 mod media;

@@ -952,6 +952,11 @@ impl Store {
         self.db.flush()
     }
 
+    #[cfg(test)]
+    pub fn flushed(&mut self) -> bool {
+        self.all_saved()
+    }
+
     fn why_not_saved(&self) -> String {
         let why = self.trouble().unwrap_or_default();
         format!("Something isn't saved yet, so this has to wait. ({why})")
