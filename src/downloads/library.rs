@@ -528,23 +528,18 @@ pub fn cover(id: &str) -> Option<Vec<u8>> {
 }
 
 fn cover_file(path: &Path, yt: Option<&str>, bound: Option<&Path>) -> Option<Vec<u8>> {
-    if let Some(parent) = path.parent() {
-        if let Some(stem) = path.file_stem() {
-            let stem = stem.to_string_lossy();
-            for ext in ["jpg", "webp", "png"] {
-                let f = parent.join(format!("{stem}.{ext}"));
-                if let Ok(b) = fs::read(f) {
-                    return Some(b);
-                }
-            }
-        }
-        if path.parent() != bound {
-            for ext in ["jpg", "webp", "png"] {
-                let f = parent.join(format!("cover.{ext}"));
-                if let Ok(b) = fs::read(f) {
-                    return Some(b);
-                }
-            }
+    let picture = |dir: &Path, stem: &str| {
+        let mut kinds = ["jpg", "webp", "png"].iter();
+        kinds.find_map(|kind| fs::read(dir.join(format!("{stem}.{kind}"))).ok())
+    };
+    if let Some(dir) = path.parent() {
+        let own = path.file_stem().map(|s| s.to_string_lossy());
+        let own = own.and_then(|stem| picture(dir, &stem));
+        // In the download folder itself, a "cover" could belong to anything.
+        let shared = || (Some(dir) != bound).then(|| picture(dir, "cover"))?;
+        let found = own.or_else(shared);
+        if found.is_some() {
+            return found;
         }
     }
     if let Some(yt) = yt.filter(|id| crate::util::is_id(id)) {
@@ -556,11 +551,9 @@ fn cover_file(path: &Path, yt: Option<&str>, bound: Option<&Path>) -> Option<Vec
             } else if checked >= 4 {
                 break;
             }
-            for ext in ["jpg", "webp", "png"] {
-                let f = dir.join(HIDDEN).join("covers").join(format!("{yt}.{ext}"));
-                if let Ok(b) = fs::read(f) {
-                    return Some(b);
-                }
+            let kept = picture(&dir.join(HIDDEN).join("covers"), yt);
+            if kept.is_some() {
+                return kept;
             }
             if bound == Some(dir) {
                 break;
