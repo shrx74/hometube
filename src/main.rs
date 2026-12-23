@@ -4,6 +4,7 @@ mod ahead;
 mod alerts;
 mod api;
 mod app;
+mod bidi;
 mod chat;
 mod db;
 mod dearrow;

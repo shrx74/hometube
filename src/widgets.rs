@@ -1429,13 +1429,11 @@ fn channel_tile(ui: &Ui, cx: &mut Cx, rect: Rect, c: &Channel) {
         Vec2::splat(size),
     );
     face(ui, cx, at, &c.avatar, &c.name);
-    ui.painter().text(
-        pos2(rect.center().x, at.bottom() + 24.0),
-        Align2::CENTER_CENTER,
-        &c.name,
-        medium(16.0),
-        cx.pal.text,
-    );
+    let name = egui::text::LayoutJob::simple_singleline(c.name.clone(), medium(16.0), cx.pal.text);
+    let name = crate::bidi::lay(ui.painter(), name).galley;
+    let spot =
+        Align2::CENTER_CENTER.anchor_size(pos2(rect.center().x, at.bottom() + 24.0), name.size());
+    ui.painter().galley(spot.min, name, cx.pal.text);
     link(&r, &cx.pal, cx.acts, &c.name, || {
         Act::Go(Route::Channel(c.id.clone()))
     });
@@ -1776,7 +1774,8 @@ pub fn rich(
         break_anywhere: false,
         overflow_character: Some('…'),
     };
-    let g = ui.painter().layout_job(job);
+    let laid = crate::bidi::lay(ui.painter(), job);
+    let g = &laid.galley;
     let rect = Rect::from_min_size(pos, g.size());
     ui.painter().galley(pos, g.clone(), cx.pal.text);
     if parts.iter().any(|p| p.1.is_some()) {
@@ -1785,10 +1784,10 @@ pub fn rich(
             .pointer_hover_pos()
             .filter(|p| rect.contains(*p) && ui.clip_rect().contains(*p));
         if let Some(p) = over {
-            let at = g.cursor_from_pos(p - pos).index.0;
+            let at = laid.place(ui.painter(), p - pos);
             let mut n = 0;
             for (s, kind) in &parts {
-                n += s.chars().count();
+                n += s.len();
                 if at < n {
                     if let Some(kind) = kind {
                         let r =
@@ -1807,7 +1806,7 @@ pub fn rich(
             }
         }
     }
-    (g.size().y, g.elided)
+    (g.size().y, laid.cut)
 }
 
 /// Video links open here; everything else opens in the web browser.

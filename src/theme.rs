@@ -416,7 +416,7 @@ pub fn galley(p: &Painter, text: &str, s: &TextSpec) -> Arc<Galley> {
         break_anywhere: s.rows == 1,
         overflow_character: Some('…'),
     };
-    p.layout_job(job)
+    crate::bidi::lay(p, job).galley
 }
 
 /// Draws text with its top left corner at `pos` and says how much room it took.
