@@ -1,14 +1,15 @@
 //! Files: moving a finished download to its place, naming and deleting.
 
-use super::answers::{friendly, lines_of};
+use super::answers::{chapters_of, first_text, friendly, lines_of, whole};
 use super::library::{is_kind, is_media, measure, record_name, short_path, Record};
 use super::options::DlOptions;
 use super::queue::Job;
 use super::tools::quiet;
 use super::HIDDEN;
 use crate::api::Video;
-use crate::util::now;
+use crate::util::{now, MayFail};
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -97,207 +98,167 @@ fn has_media_file(dir: &Path) -> bool {
     })
 }
 
-/// Moves a finished download out of its work folder and writes down what it is.
-pub(super) fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
-    // yt-dlp says where it is seen from the work folder. Anywhere else, nobody would find it.
-    let inside = info["filepath"]
-        .as_str()
-        .and_then(|f| path_inside(work, &work.join(f)))
-        .and_then(|f| {
-            Some(
-                f.strip_prefix(fs::canonicalize(work).ok()?)
-                    .ok()?
-                    .to_owned(),
-            )
-        })
-        .ok_or("The finished file went missing. Try again.")?;
-    let made = work.join(&inside);
-    let mut base_dir = job.root.clone();
-    let folder = clean_name(&job.folder);
-    if !folder.is_empty() {
-        base_dir.push(&folder);
+/// Where in the work folder the finished file is. yt-dlp says where it is seen from there.
+/// Anywhere else, nobody would find it.
+fn inside_work(info: &Value, work: &Path) -> Option<PathBuf> {
+    let file = path_inside(work, &work.join(info["filepath"].as_str()?))?;
+    let work = fs::canonicalize(work).ok()?;
+    Some(file.strip_prefix(work).ok()?.to_owned())
+}
+
+/// What a video is called in the folder, without the kind of file at the end.
+fn name_for(made: &str, title: &str) -> String {
+    let names = [strip_id_suffix(made), clean_name(title)];
+    let names = names.iter().map(|n| n.trim_matches([' ', '.']));
+    let mut names = names.filter(|n| !n.is_empty());
+    names.next().unwrap_or("Video").to_string()
+}
+
+/// The folder for one video. In a playlist it begins with the video's number.
+fn folder_for(job: &Job, name: &str) -> String {
+    match job.index {
+        Some(i) => format!("{i:0w$} - {name}", w = job.index_width.max(2)),
+        None => name.to_string(),
     }
-    if let Some(p) = inside.parent() {
-        if !p.as_os_str().is_empty() {
-            base_dir.push(p);
-        }
-    }
-    let made_stem = made
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let ext = made
-        .extension()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let base_stem = {
-        let stripped = strip_id_suffix(&made_stem);
-        let trimmed = stripped.trim_matches([' ', '.']);
-        if !trimmed.is_empty() {
-            trimmed.to_string()
-        } else {
-            let fallback = clean_name(&job.video.title);
-            if fallback.is_empty() {
-                "Video".to_string()
-            } else {
-                fallback
-            }
-        }
-    };
-    let dir_name = if let Some(idx) = job.index {
-        let w = job.index_width.max(2);
-        format!("{idx:0w$} - {base_stem}")
-    } else {
-        base_stem.clone()
-    };
-    let target_filename = if ext.is_empty() {
-        base_stem.clone()
-    } else {
-        format!("{base_stem}.{ext}")
-    };
-    // Avoid colliding with an existing per-video folder that already contains a media file.
-    let mut chosen_dir = dir_name.clone();
+}
+
+/// A folder of this name that doesn't hold a video yet.
+fn free_folder(base: &Path, name: &str, file: &str) -> PathBuf {
+    let mut dir = base.join(name);
     let mut n = 2;
-    loop {
-        let candidate = base_dir.join(&chosen_dir);
-        if !candidate.exists()
-            || (!has_media_file(&candidate) && !candidate.join(&target_filename).exists())
-        {
-            break;
-        }
-        chosen_dir = format!("{dir_name} ({n})");
+    while dir.exists() && (has_media_file(&dir) || dir.join(file).exists()) {
+        dir = base.join(format!("{name} ({n})"));
         n += 1;
     }
-    let dest_dir = base_dir.join(&chosen_dir);
-    fs::create_dir_all(&dest_dir).map_err(|e| friendly(&e.to_string()))?;
-    let target = dest_dir.join(&target_filename);
-    // What goes beside the video is written down, so that deleting the video takes these files
-    // along and no others. A file that is there already may be the person's own, and stays.
-    let mut beside: Vec<String> = Vec::new();
-    let free = |name: &str| fs::symlink_metadata(dest_dir.join(name)).is_err();
-    // Subtitles first: the video appearing means that everything is there.
-    if let Some(from) = made.parent() {
-        for f in fs::read_dir(from).into_iter().flatten().flatten() {
-            let old = f.file_name().to_string_lossy().into_owned();
-            if let Some(rest) = old.strip_prefix(&made_stem) {
-                if !rest.starts_with('.') {
-                    continue;
-                }
-                let Some((lang_part, sub_ext)) = rest.rsplit_once('.') else {
-                    continue;
-                };
-                if sub_ext.eq_ignore_ascii_case("vtt") {
-                    if let Ok(text) = fs::read_to_string(f.path()) {
-                        let srt = crate::subtitles::vtt_to_srt(&text);
-                        let name = format!("{base_stem}{lang_part}.srt");
-                        if free(&name) && fs::write(dest_dir.join(&name), srt).is_ok() {
-                            let _ = fs::remove_file(f.path());
-                            beside.push(name);
-                        }
-                        continue;
-                    }
-                } else if !sub_ext.eq_ignore_ascii_case("srt")
-                    && !sub_ext.eq_ignore_ascii_case("ass")
-                {
-                    continue;
-                }
-                let name = format!("{base_stem}{rest}");
-                if free(&name) && fs::rename(f.path(), dest_dir.join(&name)).is_ok() {
-                    beside.push(name);
-                }
-            }
-        }
-    }
-    for f in fs::read_dir(work.join("cover"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let p = f.path();
-        if !p.is_file() {
+    dir
+}
+
+/// Whether nothing has this name yet. What is there may be the person's own, and stays.
+fn is_free(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err()
+}
+
+/// Moves the subtitles of `made` beside the video called `name`, and says what they are called.
+fn bring_subtitles(from: &Path, made: &str, to: &Path, name: &str) -> Vec<String> {
+    let mut brought = Vec::new();
+    for f in fs::read_dir(from).into_iter().flatten().flatten() {
+        let old = f.file_name().to_string_lossy().into_owned();
+        let rest = old.strip_prefix(made).filter(|r| r.starts_with('.'));
+        let Some((lang, kind)) = rest.and_then(|r| r.rsplit_once('.')) else {
             continue;
-        }
-        let cover_ext = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let name = format!("cover.{cover_ext}");
-        if !cover_ext.is_empty() && free(&name) && fs::rename(&p, dest_dir.join(&name)).is_ok() {
-            beside.push(name);
+        };
+        let text = match kind.to_ascii_lowercase().as_str() {
+            "vtt" => fs::read_to_string(f.path()).ok(),
+            "srt" | "ass" => None,
+            _ => continue,
+        };
+        let new = match text {
+            Some(_) => format!("{name}{lang}.srt"),
+            None => format!("{name}{lang}.{kind}"),
+        };
+        let there = to.join(&new);
+        let moved = is_free(&there)
+            && match text {
+                Some(t) => fs::write(&there, crate::subtitles::vtt_to_srt(&t)).is_ok(),
+                None => fs::rename(f.path(), &there).is_ok(),
+            };
+        if moved {
+            brought.push(new);
         }
     }
-    let text = |k: &str| info[k].as_str().unwrap_or("").to_string();
-    let num = |k: &str| info[k].as_f64().map(|n| n as i64);
-    let pick = |a: String, b: &str| if a.is_empty() { b.to_string() } else { a };
-    let clip = job.opts.clip().ok().flatten();
-    let mut video = Video {
-        id: job.video.id.clone(),
-        title: pick(text("title"), &job.video.title),
-        author: pick(text("channel"), &pick(text("uploader"), &job.video.author)),
-        author_id: pick(text("channel_id"), &job.video.author_id),
-        verified: info["channel_is_verified"].as_bool().unwrap_or(false) || job.video.verified,
-        length: num("duration").unwrap_or(job.video.length),
-        views: num("view_count").or(job.video.views),
-        published: num("timestamp").unwrap_or(job.video.published),
-        desc: text("description"),
-        ..Default::default()
+    brought
+}
+
+fn bring_cover(from: &Path, to: &Path) -> Vec<String> {
+    let mut brought = Vec::new();
+    for f in fs::read_dir(from).into_iter().flatten().flatten() {
+        let p = f.path();
+        let kind = p.extension().and_then(|e| e.to_str());
+        let Some(kind) = kind.filter(|k| !k.is_empty()) else {
+            continue;
+        };
+        let name = format!("cover.{}", kind.to_lowercase());
+        let there = to.join(&name);
+        if p.is_file() && is_free(&there) && fs::rename(&p, there).is_ok() {
+            brought.push(name);
+        }
+    }
+    brought
+}
+
+/// What to remember about a finished video: what yt-dlp says, or else what was known before.
+fn about(job: &Job, info: &Value, made: &Path) -> Record {
+    let text = |keys: &[&str], known: &str| match first_text(info, keys) {
+        t if t.is_empty() => known.to_string(),
+        t => t,
     };
-    let cut = clip.is_some() || job.opts.sponsor == 2;
-    if cut {
-        // Shorter than the original now, so measure it.
-        if let Some(l) = measure(&made).map(|m| m.length) {
-            video.length = l;
-        }
-    }
-    let record = Record {
-        file: target
-            .strip_prefix(&job.root)
-            .unwrap_or(&target)
-            .to_string_lossy()
-            .replace('\\', "/"),
+    let num = |k: &str| whole(info, k);
+    let known = &job.video;
+    let cut = job.opts.sponsor == 2 || job.opts.clip().is_ok_and(|c| c.is_some());
+    // Shorter than the original then, so it is measured.
+    let measured = cut.then(|| measure(made)).flatten().map(|m| m.length);
+    Record {
         height: if job.opts.audio_only {
             0
         } else {
             lines_of(info).unwrap_or(0)
         },
         likes: num("like_count").unwrap_or(0),
-        chapters: if cut {
-            Vec::new()
-        } else {
-            info["chapters"]
-                .as_array()
-                .map(|l| {
-                    l.iter()
-                        .map(|c| {
-                            (
-                                c["start_time"].as_f64().unwrap_or(0.0),
-                                c["title"].as_str().unwrap_or("").to_string(),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        },
+        chapters: if cut { Vec::new() } else { chapters_of(info) },
         cut,
         saved: now(),
-        beside: Some(beside),
-        video,
+        video: Video {
+            id: known.id.clone(),
+            title: text(&["title"], &known.title),
+            author: text(&["channel", "uploader"], &known.author),
+            author_id: text(&["channel_id"], &known.author_id),
+            verified: info["channel_is_verified"].as_bool().unwrap_or(false) || known.verified,
+            length: measured.or(num("duration")).unwrap_or(known.length),
+            views: num("view_count").or(known.views),
+            published: num("timestamp").unwrap_or(known.published),
+            desc: text(&["description"], ""),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// Moves a finished download out of its work folder and writes down what it is.
+pub(super) fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, String> {
+    let inside = inside_work(info, work).ok_or("The finished file went missing. Try again.")?;
+    let made = work.join(&inside);
+    let part = |p: Option<&OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let (made_name, kind) = (part(made.file_stem()), part(made.extension()));
+    let name = name_for(&made_name, &job.video.title);
+    let file = if kind.is_empty() {
+        name.clone()
+    } else {
+        format!("{name}.{kind}")
     };
-    let title = record.video.title.clone();
+    let mut base = job.root.join(clean_name(&job.folder));
+    base.extend(inside.parent());
+    let dir = free_folder(&base, &folder_for(job, &name), &file);
+    fs::create_dir_all(&dir).map_err(|e| friendly(&e.to_string()))?;
+    let target = dir.join(&file);
+    // Everything else first: the video appearing means that all of it is there. What goes beside
+    // the video is written down, so that deleting it takes these files along and no others.
+    let from = made.parent().unwrap_or(work);
+    let mut beside = bring_subtitles(from, &made_name, &dir, &name);
+    beside.extend(bring_cover(&work.join("cover"), &dir));
+    let mut record = about(job, info, &made);
+    let at = target.strip_prefix(&job.root).unwrap_or(&target);
+    record.file = at.to_string_lossy().replace('\\', "/");
+    record.beside = Some(beside);
     record.save(&job.root);
     fs::rename(&made, &target)
         .or_else(|_| fs::copy(&made, &target).map(|_| ()))
         .map_err(|e| {
-            // The next try makes these again.
             for f in record.beside.iter().flatten() {
-                let _ = fs::remove_file(dest_dir.join(f));
+                fs::remove_file(dir.join(f)).may_fail("the next try makes these again");
             }
             friendly(&e.to_string())
         })?;
-    Ok(title)
+    Ok(record.video.title)
 }
 
 /// Subtitle files that belong to a video file.
