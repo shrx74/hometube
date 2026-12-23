@@ -33,6 +33,7 @@ use crate::watch::Mode;
 use crate::widgets::*;
 pub use dialogs::{note, text_field};
 use eframe::egui::{self, pos2, vec2, Id, Rect, Ui, UiBuilder};
+use settings::tint_color;
 pub use side_menu::GUIDE;
 pub use state::*;
 use std::path::PathBuf;

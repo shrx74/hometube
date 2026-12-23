@@ -109,26 +109,7 @@ impl App {
     /// The person's own circle: their picture, else their first letter.
     pub fn my_face(&self, ui: &Ui, at: egui::Pos2, size: f32) {
         let st = &self.store.data.settings;
-        let r = Rect::from_center_size(at, Vec2::splat(size));
-        if let Some(t) = &self.faces.own {
-            picture(ui, r, t, round(size / 2.0));
-            return;
-        }
-        let [a, b, c] = crate::profile::TINTS[st.tint % crate::profile::TINTS.len()];
-        ui.painter()
-            .circle_filled(at, size / 2.0, Color32::from_rgb(a, b, c));
-        match st.name.trim().chars().next() {
-            Some(l) => {
-                ui.painter().text(
-                    at,
-                    Align2::CENTER_CENTER,
-                    l.to_uppercase(),
-                    medium(size * 0.5),
-                    Color32::WHITE,
-                );
-            }
-            None => icon(ui.painter(), at, ICON_PERSON, size * 0.62, Color32::WHITE),
-        }
+        profile_face(ui, self.faces.own.as_ref(), &st.name, st.tint, at, size);
     }
 
     pub fn set_zoom(&mut self, ctx: &egui::Context, zoom: f32, save: bool) {
@@ -195,26 +176,8 @@ impl App {
         at: egui::Pos2,
         size: f32,
     ) {
-        let r = Rect::from_center_size(at, Vec2::splat(size));
-        if let Some(t) = self.account_avatar(ui.ctx(), id) {
-            picture(ui, r, &t, round(size / 2.0));
-            return;
-        }
-        let [a, b, c] = crate::profile::TINTS[tint % crate::profile::TINTS.len()];
-        ui.painter()
-            .circle_filled(at, size / 2.0, Color32::from_rgb(a, b, c));
-        match name.trim().chars().next() {
-            Some(l) => {
-                ui.painter().text(
-                    at,
-                    Align2::CENTER_CENTER,
-                    l.to_uppercase(),
-                    medium(size * 0.5),
-                    Color32::WHITE,
-                );
-            }
-            None => icon(ui.painter(), at, ICON_PERSON, size * 0.62, Color32::WHITE),
-        }
+        let face = self.account_avatar(ui.ctx(), id);
+        profile_face(ui, face.as_ref(), name, tint, at, size);
     }
 
     pub fn switch_account(&mut self, ctx: &egui::Context, id: &str) {
@@ -286,5 +249,39 @@ impl App {
         let id = theme::counterpart(st.resolved_theme_id(), dark);
         let accent = st.accent;
         self.set_theme(ctx, id, accent, true);
+    }
+}
+
+/// The colour of a profile or a group. The number comes from the library and can be any.
+pub(super) fn tint_color(tint: usize) -> Color32 {
+    let [r, g, b] = crate::profile::TINTS[tint % crate::profile::TINTS.len()];
+    Color32::from_rgb(r, g, b)
+}
+
+fn profile_face(
+    ui: &Ui,
+    face: Option<&egui::TextureHandle>,
+    name: &str,
+    tint: usize,
+    at: egui::Pos2,
+    size: f32,
+) {
+    if let Some(t) = face {
+        let r = Rect::from_center_size(at, Vec2::splat(size));
+        picture(ui, r, t, round(size / 2.0));
+        return;
+    }
+    ui.painter().circle_filled(at, size / 2.0, tint_color(tint));
+    match name.trim().chars().next() {
+        Some(l) => {
+            ui.painter().text(
+                at,
+                Align2::CENTER_CENTER,
+                l.to_uppercase(),
+                medium(size * 0.5),
+                Color32::WHITE,
+            );
+        }
+        None => icon(ui.painter(), at, ICON_PERSON, size * 0.62, Color32::WHITE),
     }
 }
