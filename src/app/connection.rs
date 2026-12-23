@@ -103,12 +103,7 @@ impl App {
                 Err(e) => self.server.conn = Conn::Down(e),
             }
         }
-        let every = match &self.server.conn {
-            Conn::Up(_) if self.server.misses == 0 => 60.0,
-            Conn::Up(_) => 2.0,
-            _ if job.finished => 1.0,
-            _ => 3.0,
-        };
+        let every = pause(self.up(), self.server.misses, job.finished);
         if self.server.checking.is_none() {
             let left = self.server.checked_at + every - now;
             if left <= 0.0 {
@@ -140,5 +135,29 @@ impl App {
             }
         }
         self.watch_channels(ctx);
+    }
+}
+
+/// Seconds between two looks at the server. `started` is when starting it has just ended.
+fn pause(up: bool, misses: u32, started: bool) -> f64 {
+    match (up, misses) {
+        (true, 0) => 60.0,
+        // It didn't answer once: soon it is known whether it is gone.
+        (true, _) => 2.0,
+        _ if started => 1.0,
+        _ => 3.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_in_doubt_is_looked_at_more_often() {
+        assert_eq!(pause(true, 0, false), 60.0);
+        assert!(pause(true, 1, false) < 5.0);
+        assert!(pause(false, 0, false) < 5.0);
+        assert!(pause(false, 0, true) < pause(false, 0, false));
     }
 }

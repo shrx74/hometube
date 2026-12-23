@@ -66,10 +66,7 @@ impl App {
             *at = now;
         }
         let age = now - *at;
-        // Longer messages stay longer.
-        let stay = 2.6
-            + (msg.chars().count() as f64 / 28.0).min(4.0)
-            + if self.said.undo.is_some() { 3.0 } else { 0.0 };
+        let stay = seconds_shown(msg, self.said.undo.is_some());
         if age > stay {
             self.said.toast = None;
             self.said.undo = None;
@@ -143,5 +140,25 @@ impl App {
             }
             self.said.toast = None;
         }
+    }
+}
+
+/// Longer messages stay longer, and so do those with something to press.
+fn seconds_shown(msg: &str, undo: bool) -> f64 {
+    let reading = (msg.chars().count() as f64 / 28.0).min(4.0);
+    2.6 + reading + if undo { 3.0 } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn there_is_time_to_read_a_message_and_to_undo() {
+        assert!(seconds_shown("Copied", false) < 3.0);
+        let long = "word ".repeat(400);
+        assert!(seconds_shown(&long, false) > seconds_shown("Copied", false));
+        assert!(seconds_shown(&long, false) < 7.0, "but not for ever");
+        assert!(seconds_shown("Removed", true) > 5.0);
     }
 }

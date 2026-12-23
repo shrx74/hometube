@@ -12,13 +12,7 @@ impl App {
         if self.opts.screenshot.is_some() {
             return Route::Home;
         }
-        match self.store.data.settings.landing.as_str() {
-            "subscriptions" => Route::Subscriptions,
-            "playlists" => Route::Playlists,
-            "later" => Route::Later,
-            "history" => Route::History,
-            _ => Route::Home,
-        }
+        landing(&self.store.data.settings.landing)
     }
 
     /// Opens a page named on the command line: a video address or "search:cats", "history"…
@@ -37,18 +31,7 @@ impl App {
             "downloads" => Route::Downloads,
             "stats" => Route::Stats,
             "settings" => {
-                self.prefs.tab = match rest {
-                    "theme" | "themes" | "appearance" => 1,
-                    "player" | "playback" => 2,
-                    "external" | "proxy" | "network" | "advanced" => 3,
-                    "profiles" | "profile" => 4,
-                    "distraction" | "focus" => 5,
-                    "privacy" | "data" => 6,
-                    "sponsor" | "dearrow" => 8,
-                    "downloads" => 9,
-                    "shortcuts" | "keys" => 10,
-                    _ => 0,
-                };
+                self.prefs.tab = settings_part(rest);
                 if self.prefs.tab == 4 {
                     self.refresh_account_counts();
                 }
@@ -193,17 +176,7 @@ impl App {
     /// Leaves the watch page but keeps the video going in the corner.
     pub fn leave_watch(&mut self) {
         self.playing.keep_going = true;
-        let back = self
-            .tabs
-            .past
-            .iter()
-            .rev()
-            .find_map(|e| {
-                e.route
-                    .clone()
-                    .filter(|r| !matches!(r, Route::Watch(_) | Route::Shorts))
-            })
-            .unwrap_or(Route::Home);
+        let back = last_without_video(self.tabs.past.iter().filter_map(|e| e.route.as_ref()));
         self.acts.push(Act::Go(back));
     }
 
@@ -233,5 +206,69 @@ impl App {
             _ => self.acts.push(Act::Reload),
         }
         self.toast("Refreshing…");
+    }
+}
+
+/// The page that was chosen in Settings to begin with.
+fn landing(name: &str) -> Route {
+    match name {
+        "subscriptions" => Route::Subscriptions,
+        "playlists" => Route::Playlists,
+        "later" => Route::Later,
+        "history" => Route::History,
+        _ => Route::Home,
+    }
+}
+
+/// The part of Settings that goes by this name on the command line.
+fn settings_part(name: &str) -> usize {
+    match name {
+        "theme" | "themes" | "appearance" => 1,
+        "player" | "playback" => 2,
+        "external" | "proxy" | "network" | "advanced" => 3,
+        "profiles" | "profile" => 4,
+        "distraction" | "focus" => 5,
+        "privacy" | "data" => 6,
+        "sponsor" | "dearrow" => 8,
+        "downloads" => 9,
+        "shortcuts" | "keys" => 10,
+        _ => 0,
+    }
+}
+
+/// The page to go back to while the video goes on in the corner: the last one that shows none.
+fn last_without_video<'a>(past: impl DoubleEndedIterator<Item = &'a Route>) -> Route {
+    past.rev()
+        .find(|r| !matches!(r, Route::Watch(_) | Route::Shorts))
+        .cloned()
+        .unwrap_or(Route::Home)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_put_in_the_corner_leads_back_to_a_page_without_one() {
+        let watch = |id: &str| Route::Watch(id.into());
+        let past = [
+            Route::History,
+            Route::Liked,
+            watch("a"),
+            Route::Shorts,
+            watch("b"),
+        ];
+        assert_eq!(last_without_video(past.iter()), Route::Liked);
+        assert_eq!(last_without_video(past[2..].iter()), Route::Home);
+        assert_eq!(last_without_video([].iter()), Route::Home);
+    }
+
+    #[test]
+    fn unknown_names_lead_to_the_first_page() {
+        // A later version may know more of them, and settings can be edited by hand.
+        assert_eq!(landing("something new"), Route::Home);
+        assert_eq!(landing("later"), Route::Later);
+        assert_eq!(settings_part("something new"), 0);
+        assert_eq!(settings_part("proxy"), settings_part("advanced"));
     }
 }

@@ -526,6 +526,23 @@ pub struct PassForm {
 }
 
 impl PassForm {
+    /// Whether everything needed for `what` is typed, and what to say below the fields.
+    fn look_over(&self, what: PassDo) -> (bool, String) {
+        let short = what != PassDo::Remove && self.new.chars().count() < LEAST;
+        let differ = what != PassDo::Remove && self.new != self.again;
+        let hint = if !self.error.is_empty() {
+            self.error.clone()
+        } else if short && !self.new.is_empty() {
+            format!("At least {LEAST} characters")
+        } else if differ && !self.again.is_empty() {
+            "The two don't match yet".into()
+        } else {
+            String::new()
+        };
+        let known = what == PassDo::Set || !self.old.is_empty();
+        (known && !short && !differ, hint)
+    }
+
     fn wipe(&mut self) {
         self.old.zeroize();
         self.new.zeroize();
@@ -789,19 +806,8 @@ impl App {
                 r.request_focus();
             }
         }
-        let short = what != PassDo::Remove && f.new.chars().count() < LEAST;
-        let differ = what != PassDo::Remove && f.new != f.again;
-        let hint = if busy {
-            "Working…".to_string()
-        } else if !f.error.is_empty() {
-            f.error.clone()
-        } else if short && !f.new.is_empty() {
-            format!("At least {LEAST} characters")
-        } else if differ && !f.again.is_empty() {
-            "The two don't match yet".to_string()
-        } else {
-            String::new()
-        };
+        let (complete, hint) = f.look_over(what);
+        let hint = if busy { "Working…".into() } else { hint };
         let (r, _) = ui.allocate_exact_size(vec2(320.0, 20.0), Sense::hover());
         text(
             ui.painter(),
@@ -809,7 +815,7 @@ impl App {
             &hint,
             spec(regular(13.0), pal.sub, 320.0, 1, 18.0),
         );
-        let ready = !busy && !short && !differ && (what == PassDo::Set || !f.old.is_empty());
+        let ready = !busy && complete;
 
         ui.add_space(8.0);
         let ok = match what {
@@ -1021,6 +1027,48 @@ mod tests {
         assert!(slept.passed() >= min(59) && slept.awake() < min(1));
         // The clock was set back.
         assert!(t.after_sleeping(-3600.0).passed() < min(1));
+    }
+
+    #[test]
+    fn a_password_is_only_taken_when_it_was_typed_twice_and_is_long_enough() {
+        let form = |old: &str, new: &str, again: &str| {
+            let mut f = PassForm::default();
+            f.old = old.into();
+            f.new = new.into();
+            f.again = again.into();
+            f
+        };
+        let ok = |what, f: PassForm| f.look_over(what).0;
+        let (good, short) = ("x".repeat(LEAST), "x".repeat(LEAST - 1));
+        assert!(ok(PassDo::Set, form("", &good, &good)));
+        assert!(!ok(PassDo::Set, form("", &short, &short)));
+        assert!(!ok(PassDo::Set, form("", &good, "")));
+        // Letters count, not the bytes they take.
+        assert!(!ok(
+            PassDo::Set,
+            form("", &"é".repeat(LEAST - 1), &"é".repeat(LEAST - 1))
+        ));
+        // Changing and removing need the old one too.
+        assert!(!ok(PassDo::Change, form("", &good, &good)));
+        assert!(ok(PassDo::Change, form("old", &good, &good)));
+        assert!(!ok(PassDo::Remove, form("", "", "")));
+        assert!(ok(PassDo::Remove, form("old", "", "")));
+    }
+
+    #[test]
+    fn nothing_is_said_about_a_password_before_it_is_typed() {
+        let mut f = PassForm::default();
+        assert_eq!(f.look_over(PassDo::Set), (false, String::new()));
+        f.new = "x".repeat(LEAST);
+        assert_eq!(
+            f.look_over(PassDo::Set).1,
+            "",
+            "the second field is still empty"
+        );
+        f.again = "y".into();
+        assert!(f.look_over(PassDo::Set).1.contains("match"));
+        f.error = "The current password isn't right".into();
+        assert_eq!(f.look_over(PassDo::Change).1, f.error);
     }
 
     #[test]

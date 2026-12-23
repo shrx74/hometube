@@ -129,18 +129,14 @@ impl App {
         self.bell(ui, pos2(right - 72.0, mid));
 
         // Search, centred like the web page's.
-        let lo = bar.left()
-            + if hide_logo {
-                68.0
-            } else if compact_logo {
-                108.0
-            } else {
-                220.0
-            };
-        let hi = right - 108.0;
-        let w = (hi - lo).clamp(80.0, 600.0).min((hi - lo).max(80.0));
-        let x = (bar.center().x - w / 2.0).clamp(lo, (hi - w).max(lo));
-        self.search_box(ui, Rect::from_min_size(pos2(x, mid - 20.0), vec2(w, 40.0)));
+        let lo = if hide_logo {
+            68.0
+        } else if compact_logo {
+            108.0
+        } else {
+            220.0
+        };
+        self.search_box(ui, search_place(bar, bar.left() + lo, right - 108.0));
     }
 
     pub(super) fn logo(&self, ui: &Ui, at: egui::Pos2, compact: bool) -> bool {
@@ -178,4 +174,29 @@ pub fn house(p: &egui::Painter, c: egui::Pos2, size: f32, red: Color32) {
         Color32::WHITE,
         Stroke::NONE,
     ));
+}
+
+/// The search box goes in the middle of the bar, as far as what is left and right of it allows.
+fn search_place(bar: Rect, from: f32, to: f32) -> Rect {
+    let w = (to - from).clamp(80.0, 600.0);
+    let x = (bar.center().x - w / 2.0).clamp(from, (to - w).max(from));
+    Rect::from_min_size(pos2(x, bar.center().y - 20.0), vec2(w, 40.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_search_box_keeps_clear_of_what_is_beside_it() {
+        let bar = |w: f32| Rect::from_min_size(pos2(0.0, 40.0), vec2(w, 56.0));
+        let r = search_place(bar(1440.0), 220.0, 1316.0);
+        assert_eq!((r.center(), r.width()), (pos2(720.0, 68.0), 600.0));
+        // Not in the middle any more, but not over the logo either.
+        let r = search_place(bar(800.0), 220.0, 676.0);
+        assert_eq!((r.left(), r.right()), (220.0, 676.0));
+        // Too narrow for everything: it stays big enough to use.
+        let r = search_place(bar(200.0), 108.0, 76.0);
+        assert_eq!((r.left(), r.width()), (108.0, 80.0));
+    }
 }
