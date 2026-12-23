@@ -336,9 +336,10 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     let year: i64 = d.next()?.parse().ok()?;
     let month: i64 = d.next()?.parse().ok()?;
     let day: i64 = d.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
+    let part = |t: &str, most: i64| t.parse().ok().filter(|n| (0..=most).contains(n));
 
     let (time_part, tz_offset) =
         if let Some(t) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
@@ -348,17 +349,18 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
             let tz = &rest[idx..];
             let sign = if tz.starts_with('-') { -1 } else { 1 };
             let mut p = tz[1..].split(':');
-            let th: i64 = p.next()?.parse().ok()?;
-            let tm: i64 = p.next().unwrap_or("0").parse().ok()?;
+            let th = part(p.next()?, 23)?;
+            let tm = part(p.next().unwrap_or("0"), 59)?;
             (t, sign * (th * 3600 + tm * 60))
         } else {
             (rest, 0)
         };
     let time_main = time_part.split('.').next().unwrap_or(time_part);
     let mut tp = time_main.split(':');
-    let hour: i64 = tp.next()?.parse().ok()?;
-    let min: i64 = tp.next()?.parse().ok()?;
-    let sec: i64 = tp.next().unwrap_or("0").parse().ok()?;
+    let hour = part(tp.next()?, 24)?;
+    let min = part(tp.next()?, 59)?;
+    // 60 for a leap second.
+    let sec = part(tp.next().unwrap_or("0"), 60)?;
 
     let days = days_from_civil(year, month, day);
     Some(days * 86_400 + hour * 3600 + min * 60 + sec - tz_offset)

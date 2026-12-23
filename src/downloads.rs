@@ -353,7 +353,7 @@ fn arguments(o: &DlOptions, r: &Rules, ffmpeg: bool) -> Result<Vec<String>, Stri
     if r.limit > 0 {
         add(&["--limit-rate", &format!("{}K", r.limit)]);
     }
-    let proxy = crate::api::normalize_proxy_url(&r.proxy);
+    let proxy = crate::net::normalize_proxy_url(&r.proxy);
     if !proxy.is_empty() {
         add(&["--proxy", &proxy]);
     }
@@ -430,20 +430,25 @@ struct Tools {
 }
 
 pub(crate) fn fetch_bytes(url: &str, proxy: &str) -> Result<Vec<u8>, String> {
-    let mut cfg = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(900)));
-    match crate::api::validate_proxy(proxy)? {
-        Some(p) => cfg = cfg.proxy(Some(p)),
-        None => cfg = cfg.proxy(None),
+    // Only ever asks GitHub, so the switches about YouTube have no say in it.
+    let rule = crate::net::Rule {
+        proxy: proxy.into(),
+        youtube: false,
+    };
+    let patience = crate::net::Patience {
+        connect: Duration::from_secs(10),
+        whole: Some(Duration::from_secs(900)),
+        ..Default::default()
+    };
+    let failed = |e: String| format!("The downloader couldn't be fetched: {e}");
+    let mut resp = crate::net::Client::new(&rule, patience)
+        .get(url, &[], None)
+        .map_err(failed)?;
+    if !resp.status().is_success() {
+        return Err(failed(format!("the answer was {}", resp.status())));
     }
-    let agent: ureq::Agent = cfg.build().into();
-    agent
-        .get(url)
-        .header("User-Agent", "yt-dlp-updater")
-        .call()
-        .and_then(|mut r| r.body_mut().with_config().limit(200 << 20).read_to_vec())
-        .map_err(|e| format!("The downloader couldn't be fetched: {e}"))
+    let body = resp.body_mut().with_config().limit(200 << 20);
+    body.read_to_vec().map_err(|e| failed(e.to_string()))
 }
 
 /// The file for this computer in yt-dlp's list of releases.
@@ -675,7 +680,7 @@ pub fn read_probe(v: &Value) -> Probe {
         let size = match size_of_format(f) {
             0 => 0,
             s if has(f, "acodec") => s,
-            s => s + audio_size,
+            s => s.saturating_add(audio_size),
         };
         match heights.iter_mut().find(|x| x.0 == h) {
             Some(x) => x.1 = x.1.max(size),
@@ -718,8 +723,11 @@ pub fn read_probe(v: &Value) -> Probe {
             } else {
                 format!("{id}+ba/{id}")
             };
-            let order = f["height"].as_i64().unwrap_or(0) * 100_000
-                + f["tbr"].as_f64().unwrap_or(0.0) as i64;
+            let order = f["height"]
+                .as_i64()
+                .unwrap_or(0)
+                .saturating_mul(100_000)
+                .saturating_add(f["tbr"].as_f64().unwrap_or(0.0) as i64);
             (
                 order,
                 Stream {
@@ -1038,7 +1046,7 @@ impl Downloads {
             return Err("That doesn't look like a valid video ID.".into());
         }
         let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
         let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
         c.args(["-J", "--no-playlist", "--no-warnings"]);
@@ -1064,7 +1072,7 @@ impl Downloads {
             return Err("That doesn't look like a valid video ID.".into());
         }
         let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
         let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
         c.args([
@@ -1120,7 +1128,7 @@ impl Downloads {
         fs::create_dir_all(&temp_dir)
             .map_err(|e| format!("Couldn't prepare a subtitle cache folder: {e}"))?;
         let rules = self.q.lock().unwrap().rules.clone();
-        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
         let tool = match self.tools.ready(&proxy, rules.auto_update_tools) {
             Ok(t) => t,
             Err(e) => {
@@ -1601,7 +1609,7 @@ impl Downloads {
                 j.stage = "Getting the downloader (first time only)…".into()
             });
         }
-        let proxy = crate::api::normalize_proxy_url(&rules.proxy);
+        let proxy = crate::net::normalize_proxy_url(&rules.proxy);
         let tool = self.tools.ready(&proxy, rules.auto_update_tools)?;
         let work = work_dir(job);
         fs::create_dir_all(&work).map_err(|e| {
@@ -2863,6 +2871,7 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
         storyboard: None,
         chapters,
         problem: None,
+        ask: false,
     })
 }
 
