@@ -164,20 +164,18 @@ fn main() -> eframe::Result {
     opts.steps.sort_by_key(|s| s.0);
     let checking = opts.screenshot.is_some();
     opts.silent = checking;
+    let dir = opts.data_dir.clone().unwrap_or_else(store::default_dir);
     if plain {
-        let dir = opts.data_dir.clone().unwrap_or_else(store::default_dir);
-        if one::hand_over(&dir, opts.open.as_deref()) {
+        if one::start(&dir, opts.open.as_deref()) {
             return Ok(());
         }
+    } else if !opts.read_only() {
+        one::start_beside(&dir);
     }
 
     // Open at the size it had last time, unless told otherwise.
     let mut maximized = false;
     if !size_given && !checking {
-        let dir = opts
-            .data_dir
-            .clone()
-            .unwrap_or_else(crate::store::default_dir);
         if let Some(g) = window::load(&dir) {
             size = [g.w, g.h];
             maximized = g.maximized;
