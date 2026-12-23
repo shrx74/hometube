@@ -8,7 +8,7 @@ use crate::stream::Order;
 use crate::util::MayFail;
 use eframe::egui::{Color32, ColorImage, Context, TextureId};
 use eframe::glow::{self, HasContext};
-use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -135,6 +135,11 @@ fn load_fns_uncached() -> Result<Fns, String> {
                 *unsafe { lib.get($n) }.map_err(|e| format!("The video engine is too old: {e}"))?
             };
         }
+        let version: unsafe extern "C" fn() -> c_ulong = sym!(b"mpv_client_api_version\0");
+        // SAFETY: it takes nothing and may be called at any time.
+        if !new_enough(unsafe { version() }) {
+            return Err("The video engine (mpv) on this computer is too old. Update it and start the app again.".into());
+        }
         return Ok(Fns {
             create: sym!(b"mpv_create\0"),
             initialize: sym!(b"mpv_initialize\0"),
@@ -156,6 +161,12 @@ fn load_fns_uncached() -> Result<Fns, String> {
         });
     }
     Err("The video engine (mpv) isn't installed on this computer. Install the \"mpv\" package and start the app again.".into())
+}
+
+/// Whether an engine with this version of its interface can be used. Before 1.106, its place for
+/// what `stream.rs` answers was smaller, and the answer would overwrite what lies behind it.
+fn new_enough(version: c_ulong) -> bool {
+    version >= (1 << 16 | 106)
 }
 
 #[derive(Clone, Debug)]
@@ -1526,6 +1537,15 @@ mod tests {
         let said = make_folder_for(&root.join("file").join("a.png"));
         std::fs::remove_dir_all(&root).unwrap();
         assert!(said.is_err());
+    }
+
+    #[test]
+    fn engines_that_cannot_be_told_how_to_stop_waiting_are_too_old() {
+        let version = |major: c_ulong, minor: c_ulong| major << 16 | minor;
+        assert!(!new_enough(version(1, 105)));
+        assert!(new_enough(version(1, 106)) && new_enough(version(2, 0)));
+        // The place in the older ones ends where `cancel` begins.
+        assert_eq!(size_of::<crate::stream::Info>(), 6 * size_of::<usize>());
     }
 
     /// As in the header of mpv 0.32 to 0.34: three pointers, the last one for the extensions.
