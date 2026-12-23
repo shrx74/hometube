@@ -1,6 +1,8 @@
 //! A download from start to end, with a stand-in for yt-dlp.
 
-use super::answers::{left_out, PIECE_MISSING};
+use super::answers::left_out;
+#[cfg(unix)]
+use super::answers::PIECE_MISSING;
 use super::files::{clear_work, delete, finish, sidecars, work_dir};
 use super::library::{cover_in, local_details, measure, scan, Item, Library, Record};
 use super::options::{arguments, DlOptions, Rules};
@@ -14,6 +16,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
