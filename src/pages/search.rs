@@ -1,0 +1,386 @@
+//! Search results and their filters.
+
+use crate::api::*;
+use crate::app::{cx, App};
+use crate::store::Sub;
+use crate::theme::*;
+use crate::util::*;
+use crate::widgets::*;
+use eframe::egui::{self, pos2, vec2, Rect, Sense, Ui, UiBuilder, Vec2};
+use egui_material_icons::icons::*;
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Filters {
+    kind: usize,
+    length: usize,
+    date: usize,
+    sort: usize,
+    features: u32,
+}
+
+const KINDS: [(&str, &str); 5] = [
+    ("All", ""),
+    ("Videos", "&type=video"),
+    ("Channels", "&type=channel"),
+    ("Playlists", "&type=playlist"),
+    ("Movies", "&type=movie"),
+];
+
+const LENGTHS: [(&str, &str); 4] = [
+    ("Any", ""),
+    ("Under 4 minutes", "&duration=short"),
+    ("4 - 20 minutes", "&duration=medium"),
+    ("Over 20 minutes", "&duration=long"),
+];
+
+const DATES: [(&str, &str); 6] = [
+    ("Any time", ""),
+    ("Last hour", "&date=hour"),
+    ("Today", "&date=today"),
+    ("This week", "&date=week"),
+    ("This month", "&date=month"),
+    ("This year", "&date=year"),
+];
+
+const SORTS: [(&str, &str); 2] = [("Relevance", ""), ("View count", "&sort=views")];
+
+const FEATURES: [(&str, &str); 7] = [
+    ("Live", "live"),
+    ("4K", "4k"),
+    ("HD", "hd"),
+    ("Subtitles/CC", "subtitles"),
+    ("Creative Commons", "creative_commons"),
+    ("360°", "360"),
+    ("HDR", "hdr"),
+];
+
+impl Filters {
+    pub(super) fn extra(&self) -> String {
+        let mut s = [
+            KINDS[self.kind].1,
+            LENGTHS[self.length].1,
+            DATES[self.date].1,
+            SORTS[self.sort].1,
+        ]
+        .concat();
+        let on: Vec<&str> = FEATURES
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.features & (1 << i) != 0)
+            .map(|(_, f)| f.1)
+            .collect();
+        if !on.is_empty() {
+            s += &format!("&features={}", on.join(","));
+        }
+        s
+    }
+}
+
+impl App {
+    pub(super) fn search_page(&mut self, ui: &mut Ui, _q: &str) {
+        self.scroll(ui, |app, ui| {
+            let pal = app.pal;
+            let full = ui.available_width();
+            let width = full.min(1280.0);
+            let x = ui.cursor().left() + (full - width) / 2.0;
+            let top = ui.cursor().top();
+            let mut c = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(Rect::from_min_size(
+                        pos2(x, top),
+                        vec2(width, f32::INFINITY),
+                    ))
+                    .id_salt("results"),
+            );
+            let mut filters = app.entry_mut().filters.clone();
+            let before = filters.clone();
+            {
+                let ui = &mut c;
+                let (r, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
+                let labels: Vec<String> = KINDS.iter().map(|k| k.0.to_string()).collect();
+                let (press, _) = chips(
+                    ui,
+                    r.min + vec2(0.0, 12.0),
+                    width - 130.0,
+                    &labels,
+                    filters.kind,
+                    &pal,
+                );
+                if let Some(i) = press {
+                    filters.kind = i;
+                }
+                let w = pill_width(ui, true, "Filters");
+                let b = pill(
+                    ui,
+                    pos2(r.right() - w, r.top() + 10.0),
+                    Some(ICON_TUNE),
+                    "Filters",
+                    if filters
+                        == (Filters {
+                            kind: filters.kind,
+                            ..Default::default()
+                        })
+                    {
+                        Tone::Plain
+                    } else {
+                        Tone::Soft
+                    },
+                    &pal,
+                );
+                egui::Popup::menu(&b)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .frame(menu_frame(&pal).inner_margin(24))
+                    .width(640.0)
+                    .show(|ui| filter_panel(ui, &mut filters, &pal));
+                let pic_w = (width * 0.4).clamp(200.0, 500.0);
+                let mut feed = app.entry_mut().feed.take();
+                if let Some(f) = &mut feed {
+                    let items = std::mem::take(&mut f.items);
+                    for item in &items {
+                        let cx = &mut cx!(app);
+                        match item {
+                            Item::Video(v) => {
+                                if !cx.store.is_blocked_video(v) {
+                                    let r = video_row(ui, cx, v, pic_w, None, true);
+                                    link(&r, &pal, cx.acts, &v.title, || play(v));
+                                }
+                            }
+                            Item::Channel(ch) => {
+                                if !cx.store.is_blocked_channel(&ch.id) {
+                                    channel_row(ui, cx, ch, pic_w);
+                                }
+                            }
+                            Item::Playlist(p) => playlist_row(ui, cx, p, pic_w),
+                        }
+                    }
+                    f.items = items;
+                    if f.loading() {
+                        for _ in 0..if f.items.is_empty() { 5 } else { 1 } {
+                            let (r, _) = ui.allocate_exact_size(
+                                vec2(width, pic_w * 9.0 / 16.0 + 16.0),
+                                Sense::hover(),
+                            );
+                            let p = ui.painter();
+                            let tint = waiting_tint(ui, &pal, r.min);
+                            let h = pic_w * 9.0 / 16.0;
+                            p.rect_filled(
+                                Rect::from_min_size(r.min, vec2(pic_w, h)),
+                                round(12.0),
+                                tint,
+                            );
+                            for (y, f) in [(0.0, 0.8), (32.0, 0.4), (64.0, 0.5)] {
+                                p.rect_filled(
+                                    Rect::from_min_size(
+                                        r.min + vec2(pic_w + 16.0, y),
+                                        vec2((width - pic_w - 16.0) * f, 20.0),
+                                    ),
+                                    round(4.0),
+                                    tint,
+                                );
+                            }
+                        }
+                    }
+                    feed_end(ui, &mut cx!(app), f, "No results found");
+                }
+                app.entry_mut().feed = feed;
+            }
+            let used = c.min_rect();
+            ui.allocate_rect(
+                Rect::from_min_max(
+                    pos2(x - (full - width) / 2.0, top),
+                    pos2(x + width, used.bottom()),
+                ),
+                Sense::hover(),
+            );
+            if filters != before {
+                // Refill in place, so the panel stays open for a second choice.
+                let mut e = std::mem::take(app.entry_mut());
+                e.filters = filters;
+                app.fill(&mut e);
+                *app.entry_mut() = e;
+            }
+        });
+    }
+}
+
+fn filter_panel(ui: &mut Ui, f: &mut Filters, pal: &Pal) {
+    ui.set_width(640.0);
+    let (r, _) = ui.allocate_exact_size(vec2(640.0, 320.0), Sense::hover());
+    text(
+        ui.painter(),
+        r.min,
+        "Search filters",
+        spec(medium(18.0), pal.text, 300.0, 1, 26.0),
+    );
+    let col = |ui: &Ui, i: usize, title: &str, rows: Vec<(&str, bool)>| -> Option<usize> {
+        let x = r.left() + i as f32 * 160.0;
+        text(
+            ui.painter(),
+            pos2(x, r.top() + 44.0),
+            title,
+            spec(medium(13.0), pal.sub, 150.0, 1, 20.0),
+        );
+        let mut out = None;
+        for (j, (label, on)) in rows.into_iter().enumerate() {
+            let y = r.top() + 76.0 + j as f32 * 34.0;
+            let row = Rect::from_min_size(pos2(x - 8.0, y - 4.0), vec2(152.0, 30.0));
+            let resp = hit(ui, row, ("filter", i, j));
+            if resp.hovered() || on {
+                ui.painter().rect_filled(
+                    row,
+                    round(8.0),
+                    if on { pal.fill_hover } else { pal.fill },
+                );
+            }
+            text(
+                ui.painter(),
+                pos2(x, y),
+                label,
+                spec(
+                    if on { medium(14.0) } else { regular(14.0) },
+                    pal.text,
+                    140.0,
+                    1,
+                    21.0,
+                ),
+            );
+            if resp.clicked() {
+                out = Some(j);
+            }
+        }
+        out
+    };
+    let one = |list: &[(&'static str, &str)], on: usize| -> Vec<(&'static str, bool)> {
+        list.iter()
+            .enumerate()
+            .map(|(i, l)| (l.0, i == on))
+            .collect()
+    };
+    if let Some(i) = col(ui, 0, "DURATION", one(&LENGTHS, f.length)) {
+        f.length = i;
+    }
+    if let Some(i) = col(ui, 1, "UPLOAD DATE", one(&DATES, f.date)) {
+        f.date = i;
+    }
+    let feats = FEATURES
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (x.0, f.features & (1 << i) != 0))
+        .collect();
+    if let Some(i) = col(ui, 2, "FEATURES", feats) {
+        f.features ^= 1 << i;
+    }
+    if let Some(i) = col(ui, 3, "SORT BY", one(&SORTS, f.sort)) {
+        f.sort = i;
+    }
+}
+
+fn channel_row(ui: &mut Ui, cx: &mut Cx, c: &Channel, pic_w: f32) {
+    let pal = cx.pal;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 168.0), Sense::hover());
+    let resp = hit(ui, r, ("chan", &c.id));
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let at = Rect::from_center_size(
+        pos2(r.left() + pic_w / 2.0, r.top() + 76.0),
+        Vec2::splat(136.0),
+    );
+    face(ui, cx, at, &c.avatar, &c.name);
+    let x = r.left() + pic_w + 16.0;
+    let w = r.right() - x - 160.0;
+    let nw = text(
+        ui.painter(),
+        pos2(x, r.top() + 30.0),
+        &c.name,
+        spec(regular(18.0), pal.text, w, 1, 26.0),
+    )
+    .x;
+    if c.verified {
+        verified(ui, pos2(x + nw + 12.0, r.top() + 44.0), pal.sub);
+    }
+    let mut facts = vec![c.handle.clone()];
+    if c.subs > 0 {
+        facts.push(format!("{} subscribers", short(c.subs)));
+    }
+    if c.videos > 0 {
+        facts.push(format!("{} videos", short(c.videos)));
+    }
+    text(
+        ui.painter(),
+        pos2(x, r.top() + 60.0),
+        &join_dots(&facts),
+        spec(regular(12.0), pal.sub, w, 1, 18.0),
+    );
+    text(
+        ui.painter(),
+        pos2(x, r.top() + 82.0),
+        &c.desc.split_whitespace().collect::<Vec<_>>().join(" "),
+        spec(regular(12.0), pal.sub, w, 2, 18.0),
+    );
+    let label = if cx.store.is_sub(&c.id) {
+        pill_width(ui, true, "Subscribed")
+    } else {
+        pill_width(ui, false, "Subscribe")
+    };
+    subscribe_button(
+        ui,
+        cx,
+        pos2(r.right() - label, r.top() + 58.0),
+        Sub {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            avatar: c.avatar.clone(),
+        },
+    );
+    link(&resp, &pal, cx.acts, &c.name, || {
+        Act::Go(Route::Channel(c.id.clone()))
+    });
+}
+
+fn playlist_row(ui: &mut Ui, cx: &mut Cx, p: &Playlist, pic_w: f32) {
+    let pal = cx.pal;
+    let h = pic_w * 9.0 / 16.0;
+    ui.add_space(8.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + 16.0), Sense::hover());
+    let resp = hit(ui, r, ("plist", &p.id));
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    playlist_thumb(
+        ui,
+        cx,
+        Rect::from_min_size(r.min, vec2(pic_w, h)),
+        &p.thumb,
+        p.count,
+    );
+    let x = r.left() + pic_w + 16.0;
+    let w = r.right() - x - 20.0;
+    let mut y = r.top();
+    y += text(
+        ui.painter(),
+        pos2(x, y),
+        &p.title,
+        spec(regular(18.0), pal.text, w, 2, 26.0),
+    )
+    .y + 4.0;
+    y += text(
+        ui.painter(),
+        pos2(x, y),
+        &join_dots(&[p.author.clone(), "Playlist".into()]),
+        spec(regular(12.0), pal.sub, w, 1, 18.0),
+    )
+    .y + 10.0;
+    for v in p.videos.iter().take(2) {
+        y += text(
+            ui.painter(),
+            pos2(x, y),
+            &format!("{} · {}", v.title, clock(v.length as f64)),
+            spec(regular(12.0), pal.sub, w, 1, 20.0),
+        )
+        .y;
+    }
+    link(&resp, &pal, cx.acts, &p.title, || {
+        Act::Go(Route::Playlist(p.id.clone()))
+    });
+}
