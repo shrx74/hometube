@@ -1,6 +1,7 @@
 //! Menus, and what is in them.
 
 use super::*;
+use std::borrow::Cow;
 
 pub fn menu_frame(pal: &Pal) -> egui::Frame {
     egui::Frame::new()
@@ -15,8 +16,8 @@ pub fn menu_frame(pal: &Pal) -> egui::Frame {
         })
 }
 
-pub fn menu_item(ui: &mut Ui, ic: Option<MaterialIcon>, label: &str, pal: &Pal) -> bool {
-    let width = ui.available_width().max(200.0);
+/// Room for a line of a menu, which lights up under the pointer. The last number says how much.
+pub(crate) fn menu_line(ui: &mut Ui, width: f32, pal: &Pal) -> (Rect, Response, f32) {
     let (rect, r) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
     let t = motion::hover(ui, r.id, r.hovered());
@@ -25,6 +26,22 @@ pub fn menu_item(ui: &mut Ui, ic: Option<MaterialIcon>, label: &str, pal: &Pal) 
         round(8.0),
         pal.fill_hover.gamma_multiply(t),
     );
+    (rect, r, t)
+}
+
+/// The thin line between two parts of a menu.
+fn divider(ui: &mut Ui, width: f32, pal: &Pal) {
+    let (div, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
+    ui.painter().hline(
+        (div.left() + 12.0)..=(div.right() - 12.0),
+        div.center().y,
+        Stroke::new(1.0, pal.line),
+    );
+}
+
+pub fn menu_item(ui: &mut Ui, ic: Option<MaterialIcon>, label: &str, pal: &Pal) -> bool {
+    let width = ui.available_width().max(200.0);
+    let (rect, r, _) = menu_line(ui, width, pal);
     let mut x = rect.left() + 16.0;
     if let Some(ic) = ic {
         icon(
@@ -45,12 +62,21 @@ pub fn menu_item(ui: &mut Ui, ic: Option<MaterialIcon>, label: &str, pal: &Pal) 
     r.clicked()
 }
 
-/// Opens a menu under a button.
-pub fn dropdown(button: &Response, width: f32, pal: &Pal, content: impl FnOnce(&mut Ui)) {
+fn popup<'a>(button: &Response, width: f32, pal: &Pal) -> egui::Popup<'a> {
     egui::Popup::menu(button)
         .frame(menu_frame(pal))
         .width(width)
         .gap(4.0)
+}
+
+/// One that stays open while things in it are pressed.
+fn lasting_popup<'a>(button: &Response, width: f32, pal: &Pal) -> egui::Popup<'a> {
+    popup(button, width, pal).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
+/// Opens a menu under a button.
+pub fn dropdown(button: &Response, width: f32, pal: &Pal, content: impl FnOnce(&mut Ui)) {
+    popup(button, width, pal)
         .show(|ui| {
             let t = motion::appear(ui.ctx(), button.id.with("menu"), 0.14);
             ui.set_opacity(t);
@@ -68,15 +94,10 @@ pub fn dropdown(button: &Response, width: f32, pal: &Pal, content: impl FnOnce(&
         });
 }
 
-/// Copies a link to a video for Invidious or YouTube, or where the file is if it has neither.
-pub(super) fn share_items(
-    ui: &mut Ui,
-    id: &str,
-    start: i64,
-    pal: &Pal,
-    acts: &mut Vec<Act>,
-) -> bool {
-    let choices = match (
+/// What can be copied to share a video: links for Invidious and YouTube, or where the file is if
+/// it has neither. Each with its name in the menu.
+fn share_choices(id: &str, start: i64) -> Vec<(String, String)> {
+    match (
         crate::downloads::real_id(id),
         crate::downloads::local_path(id),
     ) {
@@ -85,15 +106,7 @@ pub(super) fn share_items(
             .to_vec(),
         (None, Some(p)) => vec![("Copy file path".into(), p.display().to_string())],
         _ => Vec::new(),
-    };
-    let mut done = false;
-    for (label, what) in choices {
-        if menu_item(ui, Some(ICON_LINK.outlined()), &label, pal) {
-            acts.push(Act::Copy(what));
-            done = true;
-        }
     }
-    done
 }
 
 /// The menu of a Share button. `at` is how far the video is, if a link can start there.
@@ -101,44 +114,34 @@ pub fn share_menu(button: &Response, id: &str, at: Option<f64>, pal: &Pal, acts:
     const W: f32 = 250.0;
     let at = at.filter(|t| *t >= 1.0 && crate::downloads::real_id(id).is_some());
     let key = button.id.with(("share-at", id));
-    egui::Popup::menu(button)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .frame(menu_frame(pal))
-        .width(W)
-        .gap(4.0)
-        .show(|ui| {
-            ui.set_opacity(motion::appear(ui.ctx(), button.id.with("menu"), 0.14));
-            ui.set_width(W);
-            let mut on = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(false);
-            let start = at.filter(|_| on).unwrap_or(0.0) as i64;
-            if share_items(ui, id, start, pal, acts) {
+    lasting_popup(button, W, pal).show(|ui| {
+        ui.set_opacity(motion::appear(ui.ctx(), button.id.with("menu"), 0.14));
+        ui.set_width(W);
+        let mut on = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(false);
+        let start = at.filter(|_| on).unwrap_or(0.0) as i64;
+        for (label, what) in share_choices(id, start) {
+            if menu_item(ui, Some(ICON_LINK.outlined()), &label, pal) {
+                acts.push(Act::Copy(what));
                 ui.close();
             }
-            let Some(t) = at else { return };
-            let (div, _) = ui.allocate_exact_size(vec2(W, 9.0), Sense::hover());
-            let line = (div.left() + 12.0)..=(div.right() - 12.0);
-            ui.painter()
-                .hline(line, div.center().y, Stroke::new(1.0, pal.line));
-            let (row, r) = ui.allocate_exact_size(vec2(W, 36.0), Sense::click());
-            let r = r.on_hover_cursor(CursorIcon::PointingHand);
-            let over = motion::hover(ui, r.id, r.hovered());
-            let back = pal.fill_hover.gamma_multiply(over);
-            ui.painter()
-                .rect_filled(row.shrink2(vec2(6.0, 0.0)), round(8.0), back);
-            text(
-                ui.painter(),
-                pos2(row.left() + 16.0, row.center().y - 10.0),
-                &format!("Start at {}", crate::util::clock(t)),
-                spec(regular(14.0), pal.text, W - 88.0, 1, 20.0),
-            );
-            let switch =
-                Rect::from_center_size(pos2(row.right() - 36.0, row.center().y), vec2(40.0, 22.0));
-            if r.clicked() {
-                on = !on;
-                ui.ctx().data_mut(|d| d.insert_temp(key, on));
-            }
-            paint_switch(ui, switch, on, r.id.with("switch"), over, pal);
-        });
+        }
+        let Some(t) = at else { return };
+        divider(ui, W, pal);
+        let (row, r, over) = menu_line(ui, W, pal);
+        text(
+            ui.painter(),
+            pos2(row.left() + 16.0, row.center().y - 10.0),
+            &format!("Start at {}", crate::util::clock(t)),
+            spec(regular(14.0), pal.text, W - 88.0, 1, 20.0),
+        );
+        let switch =
+            Rect::from_center_size(pos2(row.right() - 36.0, row.center().y), vec2(40.0, 22.0));
+        if r.clicked() {
+            on = !on;
+            ui.ctx().data_mut(|d| d.insert_temp(key, on));
+        }
+        paint_switch(ui, switch, on, r.id.with("switch"), over, pal);
+    });
 }
 
 /// Makes something a link: a click goes there, and like in a browser the middle button, Ctrl or
@@ -160,210 +163,161 @@ pub fn link(r: &Response, pal: &Pal, acts: &mut Vec<Act>, name: &str, act: impl 
     }
 }
 
-pub(super) const SAVE_W: f32 = 340.0;
+const SAVE_W: f32 = 340.0;
 
 /// Reusable "Save to…" popover anchored to `button`, with Watch later, custom playlists,
 /// and inline playlist creation.
 pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
     let pal = cx.pal;
-    let own = crate::downloads::online(v);
-    let v = &own;
-    let later_on = cx.store.is_later(&v.id);
-    let lists: Vec<(String, String, usize, bool)> = cx
-        .store
-        .data
-        .lists
-        .iter()
-        .map(|l| {
-            (
-                l.id.clone(),
-                l.name.clone(),
-                l.videos.len(),
-                l.videos.iter().any(|x| x.id == v.id),
-            )
-        })
-        .collect();
-    let pass_id = button.id.with("save-pass");
-    let inline_id = button.id.with("inline-pl");
-    let scroll_id = button.id.with("save-lists");
-    egui::Popup::menu(button)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .frame(menu_frame(&pal))
-        .width(SAVE_W)
-        .gap(4.0)
-        .show(|ui| {
-            let ctx = ui.ctx().clone();
-            // Read first: asking egui for anything inside `data_mut` waits for itself forever.
-            let pass = ctx.cumulative_pass_nr();
-            ctx.data_mut(|d| d.insert_temp(pass_id, pass));
-            ui.set_width(SAVE_W);
+    lasting_popup(button, SAVE_W, &pal).show(|ui| {
+        let v = &crate::downloads::online(v);
+        // Read first: asking egui for anything inside `data_mut` waits for itself forever.
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(button.id.with("save-pass"), pass));
+        ui.set_width(SAVE_W);
 
-            let (hdr, _) = ui.allocate_exact_size(vec2(SAVE_W, 28.0), Sense::hover());
-            text(
-                ui.painter(),
-                pos2(hdr.left() + 16.0, hdr.center().y - 9.0),
-                "Save to…",
-                spec(medium(13.0), pal.sub, hdr.width() - 32.0, 1, 18.0),
-            );
-
-            let check_row = |ui: &mut Ui, label: &str, count: Option<usize>, on: bool| -> bool {
-                let width = ui.available_width().max(200.0);
-                let (rect, r) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
-                let r = r.on_hover_cursor(CursorIcon::PointingHand);
-                let t = motion::hover(ui, r.id, r.hovered());
-                ui.painter().rect_filled(
-                    rect.shrink2(vec2(6.0, 0.0)),
-                    round(8.0),
-                    pal.fill_hover.gamma_multiply(t),
-                );
-                let ic = if on {
-                    ICON_CHECK_BOX
-                } else {
-                    ICON_CHECK_BOX_OUTLINE_BLANK
-                };
-                let ic_col = if on { pal.link } else { pal.sub };
-                icon(
-                    ui.painter(),
-                    pos2(rect.left() + 28.0, rect.center().y),
-                    ic,
-                    22.0,
-                    ic_col,
-                );
-                let count_w = if let Some(n) = count {
-                    let s = n.to_string();
-                    let g = galley(
-                        ui.painter(),
-                        &s,
-                        &spec(regular(12.0), pal.sub, 60.0, 1, 18.0),
-                    );
-                    let w = g.size().x;
-                    ui.painter().galley(
-                        pos2(rect.right() - 16.0 - w, rect.center().y - 9.0),
-                        g,
-                        pal.sub,
-                    );
-                    w + 12.0
-                } else {
-                    0.0
-                };
-                let tx = rect.left() + 52.0;
-                text(
-                    ui.painter(),
-                    pos2(tx, rect.center().y - 10.0),
-                    label,
-                    spec(
-                        regular(14.0),
-                        pal.text,
-                        (rect.right() - tx - 16.0 - count_w).max(20.0),
-                        1,
-                        20.0,
-                    ),
-                );
-                r.clicked()
-            };
-
-            let notes = cx
-                .store
-                .data
-                .notes
-                .iter()
-                .filter(|n| n.video == v.id)
-                .count();
-            if check_row(ui, "Watch later", None, later_on) {
-                cx.store.toggle_later(v);
-            }
-
-            if !lists.is_empty() {
-                egui::ScrollArea::vertical()
-                    .id_salt(scroll_id)
-                    .max_height(210.0)
-                    .show(ui, |ui| {
-                        for (id, name, count, on) in lists {
-                            if check_row(ui, &name, Some(count), on) {
-                                cx.store.toggle_in_list(&id, v);
-                            }
+        let (hdr, _) = ui.allocate_exact_size(vec2(SAVE_W, 28.0), Sense::hover());
+        text(
+            ui.painter(),
+            pos2(hdr.left() + 16.0, hdr.center().y - 9.0),
+            "Save to…",
+            spec(medium(13.0), pal.sub, hdr.width() - 32.0, 1, 18.0),
+        );
+        // Counted first, as leaving Watch later may take the notes along.
+        let notes = &cx.store.data.notes;
+        let notes = notes.iter().filter(|n| n.video == v.id).count();
+        if check_line(ui, "Watch later", None, cx.store.is_later(&v.id), &pal) {
+            cx.store.toggle_later(v);
+        }
+        if !cx.store.data.lists.is_empty() {
+            let mut pressed = None;
+            egui::ScrollArea::vertical()
+                .id_salt(button.id.with("save-lists"))
+                .max_height(210.0)
+                .show(ui, |ui| {
+                    for l in &cx.store.data.lists {
+                        let on = l.videos.iter().any(|x| x.id == v.id);
+                        if check_line(ui, &l.name, Some(l.videos.len()), on, &pal) {
+                            pressed = Some(l.id.clone());
                         }
-                    });
-            }
-
-            let (div, _) = ui.allocate_exact_size(vec2(SAVE_W, 9.0), Sense::hover());
-            ui.painter().hline(
-                (div.left() + 12.0)..=(div.right() - 12.0),
-                div.center().y,
-                Stroke::new(1.0, pal.line),
-            );
-
-            // Notes are written right here, one after the other.
-            let (nr, _) = ui.allocate_exact_size(
-                vec2(SAVE_W, 32.0 + crate::notes::LINE + 8.0),
-                Sense::hover(),
-            );
-            let label = match notes {
-                0 => "Notes".to_string(),
-                n => format!("Notes · {n} saved"),
-            };
-            text(
-                ui.painter(),
-                nr.min + vec2(16.0, 6.0),
-                &label,
-                spec(medium(13.0), pal.sub, SAVE_W - 32.0, 1, 18.0),
-            );
-            let at = nr.min + vec2(12.0, 30.0);
-            if let Some((when, words)) =
-                crate::notes::compose(ui, &v.id, "save", at, SAVE_W - 24.0, &pal)
-            {
-                cx.store.add_note(v, when, &words);
-            }
-            let (div, _) = ui.allocate_exact_size(vec2(SAVE_W, 9.0), Sense::hover());
-            ui.painter().hline(
-                (div.left() + 12.0)..=(div.right() - 12.0),
-                div.center().y,
-                Stroke::new(1.0, pal.line),
-            );
-            let (mut creating, mut draft, mut focus): (bool, String, bool) = ctx
-                .data(|d| d.get_temp(inline_id))
-                .unwrap_or((false, String::new(), false));
-            if !creating {
-                if menu_item(ui, Some(ICON_ADD), "New playlist", &pal) {
-                    creating = true;
-                    focus = true;
-                }
-            } else {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add_space(12.0);
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut draft)
-                            .hint_text("Playlist name")
-                            .desired_width(SAVE_W - 98.0),
-                    );
-                    if focus {
-                        edit.request_focus();
-                        focus = false;
-                    }
-                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let trimmed = draft.trim().to_string();
-                    let can_create = !trimmed.is_empty();
-                    let btn = ui.add_enabled(
-                        can_create,
-                        egui::Button::new(
-                            egui::RichText::new("Create")
-                                .font(medium(13.0))
-                                .color(if can_create { pal.on_strong } else { pal.sub }),
-                        )
-                        .fill(if can_create { pal.strong } else { pal.fill })
-                        .corner_radius(round(14.0)),
-                    );
-                    if (enter || btn.clicked()) && can_create {
-                        cx.store.new_list(&trimmed, Some(v));
-                        draft.clear();
-                        creating = false;
                     }
                 });
-                ui.add_space(4.0);
+            if let Some(id) = pressed {
+                cx.store.toggle_in_list(&id, v);
             }
-            ctx.data_mut(|d| d.insert_temp(inline_id, (creating, draft, focus)));
+        }
+        divider(ui, SAVE_W, &pal);
+        note_box(ui, cx, v, notes);
+        divider(ui, SAVE_W, &pal);
+        new_list_line(ui, cx, v, button.id.with("inline-pl"));
+    });
+}
+
+/// A line that is on or off, with how many videos are in it.
+fn check_line(ui: &mut Ui, label: &str, count: Option<usize>, on: bool, pal: &Pal) -> bool {
+    let width = ui.available_width().max(200.0);
+    let (rect, r, _) = menu_line(ui, width, pal);
+    let (ic, ink) = if on {
+        (ICON_CHECK_BOX, pal.link)
+    } else {
+        (ICON_CHECK_BOX_OUTLINE_BLANK, pal.sub)
+    };
+    let at = pos2(rect.left() + 28.0, rect.center().y);
+    icon(ui.painter(), at, ic, 22.0, ink);
+    let mut right = rect.right() - 16.0;
+    if let Some(n) = count {
+        let words = spec(regular(12.0), pal.sub, 60.0, 1, 18.0);
+        let g = galley(ui.painter(), &n.to_string(), &words);
+        let w = g.size().x;
+        let at = pos2(right - w, rect.center().y - 9.0);
+        ui.painter().galley(at, g, pal.sub);
+        right -= w + 12.0;
+    }
+    let x = rect.left() + 52.0;
+    text(
+        ui.painter(),
+        pos2(x, rect.center().y - 10.0),
+        label,
+        spec(regular(14.0), pal.text, (right - x).max(20.0), 1, 20.0),
+    );
+    r.clicked()
+}
+
+fn notes_label(saved: usize) -> String {
+    match saved {
+        0 => "Notes".into(),
+        n => format!("Notes · {n} saved"),
+    }
+}
+
+/// Notes are written right in the menu, one after the other.
+fn note_box(ui: &mut Ui, cx: &mut Cx<'_>, v: &Video, saved: usize) {
+    let height = 32.0 + crate::notes::LINE + 8.0;
+    let (r, _) = ui.allocate_exact_size(vec2(SAVE_W, height), Sense::hover());
+    text(
+        ui.painter(),
+        r.min + vec2(16.0, 6.0),
+        &notes_label(saved),
+        spec(medium(13.0), cx.pal.sub, SAVE_W - 32.0, 1, 18.0),
+    );
+    let at = r.min + vec2(12.0, 30.0);
+    let done = crate::notes::compose(ui, &v.id, "save", at, SAVE_W - 24.0, &cx.pal);
+    if let Some((when, words)) = done {
+        cx.store.add_note(v, when, &words);
+    }
+}
+
+/// A playlist that is being given its name.
+#[derive(Clone, Default)]
+struct NewList {
+    open: bool,
+    name: String,
+    /// The field has just opened, so the keyboard should go there.
+    focus: bool,
+}
+
+/// "New playlist", and once that is pressed a field for its name. The video goes into it.
+fn new_list_line(ui: &mut Ui, cx: &mut Cx<'_>, v: &Video, id: Id) {
+    let pal = cx.pal;
+    let mut new: NewList = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+    if !new.open {
+        if menu_item(ui, Some(ICON_ADD), "New playlist", &pal) {
+            new.open = true;
+            new.focus = true;
+        }
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(12.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut new.name)
+                    .hint_text("Playlist name")
+                    .desired_width(SAVE_W - 98.0),
+            );
+            if std::mem::take(&mut new.focus) {
+                edit.request_focus();
+            }
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let named = !new.name.trim().is_empty();
+            let (ink, fill) = if named {
+                (pal.on_strong, pal.strong)
+            } else {
+                (pal.sub, pal.fill)
+            };
+            let words = egui::RichText::new("Create").font(medium(13.0)).color(ink);
+            let create = egui::Button::new(words)
+                .fill(fill)
+                .corner_radius(round(14.0));
+            let create = ui.add_enabled(named, create);
+            if (enter || create.clicked()) && named {
+                cx.store.new_list(new.name.trim(), Some(v));
+                new = NewList::default();
+            }
         });
+        ui.add_space(4.0);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, new));
 }
 
 /// The three-dot menu of a video. `from` names the saved list the video is shown in.
@@ -374,123 +328,84 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
         ui.painter().circle_filled(center, 18.0, cx.pal.fill_hover);
     }
     icon(ui.painter(), center, ICON_MORE_VERT, 22.0, cx.pal.text);
-    let pal = cx.pal;
-    // Playlists and links are about the video itself, also when this is the file of it.
-    let own = &crate::downloads::online(v);
-    let file = crate::downloads::local_path(&v.id);
-    dropdown(&r, 250.0, &pal, |ui| {
-        if menu_item(ui, Some(ICON_TAB.outlined()), "Open in new tab", &pal) {
-            cx.acts.push(Act::InTab(Box::new(play(v)), v.title.clone()));
-        }
-        if menu_item(ui, Some(ICON_QUEUE_MUSIC.outlined()), "Add to queue", &pal) {
-            cx.acts.push(Act::Enqueue(v.clone()));
-        }
-        if let Some(path) = file {
-            if own.id != v.id && menu_item(ui, Some(ICON_PUBLIC), "Watch online", &pal) {
-                cx.acts.push(play(own));
+    dropdown(&r, 250.0, &cx.pal, |ui| {
+        for (ic, label, act) in video_choices(cx.store, v, from) {
+            if menu_item(ui, Some(ic), &label, &cx.pal) {
+                cx.acts.push(act);
             }
-            if menu_item(
-                ui,
-                Some(ICON_FOLDER_OPEN.outlined()),
-                "Show in folder",
-                &pal,
-            ) {
-                cx.acts.push(Act::Reveal(path.into()));
-            }
-            if menu_item(ui, Some(ICON_DELETE.outlined()), "Delete file", &pal) {
-                cx.acts.push(Act::DeleteFile(path.into()));
-            }
-        }
-        let (shown, v) = (v, own);
-        let later = if cx.store.is_later(&v.id) {
-            "Remove from Watch later"
-        } else {
-            "Save to Watch later"
-        };
-        if menu_item(ui, Some(ICON_SCHEDULE.outlined()), later, &pal) {
-            cx.acts.push(Act::Later(v.clone()));
-        }
-        let noted = if cx.store.is_later(&v.id) {
-            "Add a note"
-        } else {
-            "Save with a note"
-        };
-        if menu_item(ui, Some(ICON_STICKY_NOTE_2.outlined()), noted, &pal) {
-            cx.acts.push(Act::Note(v.clone()));
-        }
-        if menu_item(
-            ui,
-            Some(ICON_PLAYLIST_ADD.outlined()),
-            "Save to playlist",
-            &pal,
-        ) {
-            cx.acts.push(Act::SaveTo(v.clone()));
-        }
-        if file.is_none()
-            && !v.live
-            && !v.upcoming
-            && menu_item(ui, Some(ICON_DOWNLOAD), "Download", &pal)
-        {
-            cx.acts.push(Act::Download(vec![v.clone()], String::new()));
-        }
-        share_items(ui, &v.id, 0, &pal, cx.acts);
-        let v = shown;
-        let watched = cx.store.is_watched(&v.id);
-        if menu_item(
-            ui,
-            Some(if watched {
-                ICON_VISIBILITY_OFF.outlined()
-            } else {
-                ICON_CHECK_CIRCLE.outlined()
-            }),
-            if watched {
-                "Mark as unwatched"
-            } else {
-                "Mark as watched"
-            },
-            &pal,
-        ) {
-            cx.acts.push(Act::MarkWatched(v.clone(), !watched));
-        }
-        if menu_item(ui, Some(ICON_OPEN_IN_NEW), "Open in external player", &pal) {
-            cx.acts.push(Act::OpenExternal {
-                url: match file {
-                    Some(p) => p.display().to_string(),
-                    None => format!("https://youtu.be/{}", v.id),
-                },
-                title: v.title.clone(),
-                pos: cx.store.resume_at(v),
-            });
-        }
-        if !v.author_id.is_empty()
-            && !cx.store.is_blocked_channel(&v.author_id)
-            && menu_item(ui, Some(ICON_BLOCK), "Hide channel", &pal)
-        {
-            cx.acts
-                .push(Act::HideChannel(v.author_id.clone(), v.author.clone()));
-        }
-        match from {
-            Some("history") => {
-                if menu_item(
-                    ui,
-                    Some(ICON_DELETE.outlined()),
-                    "Remove from history",
-                    &pal,
-                ) {
-                    cx.acts.push(Act::ForgetSeen(v.id.clone()));
-                }
-            }
-            Some(list)
-                if menu_item(
-                    ui,
-                    Some(ICON_DELETE.outlined()),
-                    "Remove from playlist",
-                    &pal,
-                ) =>
-            {
-                cx.acts.push(Act::RemoveFrom(list.into(), v.id.clone()));
-            }
-            _ => {}
         }
     });
+}
+
+/// What can be done with a video, in the order of its menu.
+fn video_choices(
+    store: &Store,
+    v: &Video,
+    from: Option<&str>,
+) -> Vec<(MaterialIcon, Cow<'static, str>, Act)> {
+    // Playlists and links are about the video itself, also when this is the file of it.
+    let own = crate::downloads::online(v);
+    let file = crate::downloads::local_path(&v.id);
+    let mut out = Vec::new();
+    let mut add = |ic: MaterialIcon, label: &'static str, act| out.push((ic, label.into(), act));
+    let tab = Act::InTab(Box::new(play(v)), v.title.clone());
+    add(ICON_TAB.outlined(), "Open in new tab", tab);
+    let queue = Act::Enqueue(v.clone());
+    add(ICON_QUEUE_MUSIC.outlined(), "Add to queue", queue);
+    if let Some(path) = file {
+        if own.id != v.id {
+            add(ICON_PUBLIC, "Watch online", play(&own));
+        }
+        let show = Act::Reveal(path.into());
+        add(ICON_FOLDER_OPEN.outlined(), "Show in folder", show);
+        let delete = Act::DeleteFile(path.into());
+        add(ICON_DELETE.outlined(), "Delete file", delete);
+    }
+    let (later, note) = if store.is_later(&own.id) {
+        ("Remove from Watch later", "Add a note")
+    } else {
+        ("Save to Watch later", "Save with a note")
+    };
+    add(ICON_SCHEDULE.outlined(), later, Act::Later(own.clone()));
+    add(ICON_STICKY_NOTE_2.outlined(), note, Act::Note(own.clone()));
+    let save = Act::SaveTo(own.clone());
+    add(ICON_PLAYLIST_ADD.outlined(), "Save to playlist", save);
+    if file.is_none() && !v.live && !v.upcoming {
+        let get = Act::Download(vec![own.clone()], String::new());
+        add(ICON_DOWNLOAD, "Download", get);
+    }
+    for (label, what) in share_choices(&own.id, 0) {
+        out.push((ICON_LINK.outlined(), label.into(), Act::Copy(what)));
+    }
+    let mut add = |ic: MaterialIcon, label: &'static str, act| out.push((ic, label.into(), act));
+    let watched = store.is_watched(&v.id);
+    let (ic, label) = if watched {
+        (ICON_VISIBILITY_OFF, "Mark as unwatched")
+    } else {
+        (ICON_CHECK_CIRCLE, "Mark as watched")
+    };
+    add(ic.outlined(), label, Act::MarkWatched(v.clone(), !watched));
+    let outside = Act::OpenExternal {
+        url: match file {
+            Some(p) => p.display().to_string(),
+            None => format!("https://youtu.be/{}", v.id),
+        },
+        title: v.title.clone(),
+        pos: store.resume_at(v),
+    };
+    add(ICON_OPEN_IN_NEW, "Open in external player", outside);
+    if !v.author_id.is_empty() && !store.is_blocked_channel(&v.author_id) {
+        let hide = Act::HideChannel(v.author_id.clone(), v.author.clone());
+        add(ICON_BLOCK, "Hide channel", hide);
+    }
+    let (label, act) = match from {
+        None => return out,
+        Some("history") => ("Remove from history", Act::ForgetSeen(v.id.clone())),
+        Some(list) => (
+            "Remove from playlist",
+            Act::RemoveFrom(list.into(), v.id.clone()),
+        ),
+    };
+    add(ICON_DELETE.outlined(), label, act);
+    out
 }

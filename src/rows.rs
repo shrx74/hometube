@@ -664,16 +664,7 @@ pub fn dropdown_row(
 
 /// A line of a menu where one is chosen. The names stay aligned, chosen or not.
 pub fn choice_item(ui: &mut Ui, on: bool, label: &str, pal: &Pal) -> bool {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    let r = r.on_hover_cursor(CursorIcon::PointingHand);
-    {
-        let t = motion::hover(ui, r.id, r.hovered());
-        ui.painter().rect_filled(
-            rect.shrink2(vec2(6.0, 0.0)),
-            round(8.0),
-            pal.fill_hover.gamma_multiply(t),
-        );
-    }
+    let (rect, r, _) = menu_line(ui, ui.available_width(), pal);
     if on {
         icon(
             ui.painter(),
