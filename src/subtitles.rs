@@ -2,6 +2,7 @@
 
 use crate::api::{Api, Caption};
 use crate::downloads::Downloads;
+use crate::util::MayFail;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,14 +81,14 @@ pub fn clear_cache(cache: &Path) {
         };
         let path = entry.path();
         if kind.is_dir() && entry.file_name().to_string_lossy().starts_with("tmp-") {
-            let _ = fs::remove_dir_all(path);
+            fs::remove_dir_all(path).may_fail("the next clearing tries it again");
         } else if kind.is_file()
             && matches!(
                 path.extension().and_then(|e| e.to_str()),
                 Some("srt" | "tmp")
             )
         {
-            let _ = fs::remove_file(path);
+            fs::remove_file(path).may_fail("the next clearing tries it again");
         }
     }
 }
@@ -116,7 +117,8 @@ pub fn prune_cache(cache: &Path, max_files: usize) {
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.1));
     for (path, _) in files.into_iter().skip(max_files) {
-        let _ = fs::remove_file(path);
+        fs::remove_file(path)
+            .may_fail("one too many does no harm, and the next time tries it again");
     }
 }
 
@@ -377,11 +379,13 @@ fn write_atomic(dest: &Path, content: &str) -> Result<(), String> {
         crate::util::now_ms()
     ));
     fs::write(&tmp, content.as_bytes()).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
+        fs::remove_file(&tmp)
+            .may_fail("what went wrong first is told, and clearing takes this along");
         format!("Couldn't write subtitle cache file: {e}")
     })?;
     fs::rename(&tmp, dest).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
+        fs::remove_file(&tmp)
+            .may_fail("what went wrong first is told, and clearing takes this along");
         format!("Couldn't save subtitle cache file: {e}")
     })?;
     Ok(())
@@ -395,9 +399,9 @@ fn cleanup_ytdlp_temp(raw: &Path, cache: &Path) {
             .filter(|p| p != &cache_c && p.starts_with(&cache_c)),
         _ => None,
     };
-    let _ = fs::remove_file(raw);
+    fs::remove_file(raw).may_fail("its text is read already, and clearing takes it along");
     if let Some(dir) = subdir {
-        let _ = fs::remove_dir_all(dir);
+        fs::remove_dir_all(dir).may_fail("clearing takes it along");
     }
 }
 
