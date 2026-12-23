@@ -4,7 +4,6 @@
 use crate::api::{Api, Fetch};
 use eframe::egui::Context;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -69,53 +68,36 @@ pub fn maybe_clean_original_title(title: &str) -> Option<String> {
     }
 }
 
+/// Whether an entry stands for what the video itself has.
+fn original(entry: &Value) -> bool {
+    entry["original"].as_bool().unwrap_or(false)
+}
+
+/// The entry people like best among those that `fit`. A locked one was settled by a moderator, so
+/// votes don't count against it.
+fn favourite(entries: &Value, fit: impl Fn(&Value) -> bool) -> Option<&Value> {
+    let rank = |t: &Value| {
+        (
+            t["locked"].as_bool().unwrap_or(false),
+            t["votes"].as_i64().unwrap_or(0),
+        )
+    };
+    entries
+        .as_array()?
+        .iter()
+        .filter(|t| fit(t) && (rank(t).0 || rank(t).1 >= 0))
+        .max_by_key(|t| rank(t))
+}
+
 /// Parses a DeArrow `/api/branding/{prefix}` JSON response for a specific `video_id`.
 pub fn parse_branding(v: &Value, video_id: &str) -> Option<Branding> {
     let entry = v.get(video_id)?;
-    let title = entry
-        .get("titles")
-        .and_then(|t| t.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .filter(|t| {
-                    let votes = t["votes"].as_i64().unwrap_or(0);
-                    let locked = t["locked"].as_bool().unwrap_or(false);
-                    let orig = t["original"].as_bool().unwrap_or(false);
-                    !orig && (locked || votes >= 0)
-                })
-                .max_by_key(|t| {
-                    (
-                        t["locked"].as_bool().unwrap_or(false),
-                        t["votes"].as_i64().unwrap_or(0),
-                    )
-                })
-                .and_then(|t| t["title"].as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        });
-
-    let (mut thumbnail_time, original_thumbnail) = entry
-        .get("thumbnails")
-        .and_then(|t| t.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .filter(|t| {
-                    let votes = t["votes"].as_i64().unwrap_or(0);
-                    let locked = t["locked"].as_bool().unwrap_or(false);
-                    locked || votes >= 0
-                })
-                .max_by_key(|t| {
-                    (
-                        t["locked"].as_bool().unwrap_or(false),
-                        t["votes"].as_i64().unwrap_or(0),
-                    )
-                })
-                .map(|t| {
-                    let orig = t["original"].as_bool().unwrap_or(false);
-                    let ts = t["timestamp"].as_f64();
-                    (ts, orig)
-                })
-        })
+    let title = favourite(&entry["titles"], |t| !original(t))
+        .and_then(|t| t["title"].as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (mut thumbnail_time, original_thumbnail) = favourite(&entry["thumbnails"], |_| true)
+        .map(|t| (t["timestamp"].as_f64(), original(t)))
         .unwrap_or((None, false));
 
     // Fall back to DeArrow's `randomTime * videoDuration` when no community thumbnail exists.
@@ -184,14 +166,11 @@ pub fn format_title_case(s: &str) -> String {
 
 /// Fetches DeArrow branding for a single video using its 4-hex-char SHA-256 hash prefix.
 pub fn fetch_branding(api: &Api, server: &str, video_id: &str) -> Result<Option<Branding>, String> {
-    let base = server.trim().trim_end_matches('/');
-    let base = if base.is_empty() {
-        crate::sponsor::SERVER
-    } else {
-        base
-    };
-    let hash = Sha256::digest(video_id.as_bytes());
-    let url = format!("{base}/api/branding/{:02x}{:02x}", hash[0], hash[1]);
+    let url = format!(
+        "{}/api/branding/{}",
+        crate::sponsor::address(server),
+        crate::sponsor::hash_start(video_id)
+    );
     let text = api.outside(&url)?;
     if text.trim().is_empty() {
         return Ok(None);
@@ -357,5 +336,111 @@ mod tests {
             maybe_clean_original_title("I BUILT A MASSIVE PC!!").as_deref(),
             Some("I Built a Massive PC!!")
         );
+    }
+
+    fn entry(name: &str, votes: i64, locked: bool, original: bool) -> Value {
+        serde_json::json!({"title": name, "votes": votes, "locked": locked, "original": original})
+    }
+
+    fn title_from(titles: Vec<Value>) -> Option<String> {
+        parse_branding(&serde_json::json!({"a": {"titles": titles}}), "a")?.title
+    }
+
+    #[test]
+    fn a_locked_title_beats_votes_and_a_disliked_one_never_shows() {
+        let liked = entry("Liked", 50, false, false);
+        let locked = entry("Locked", -3, true, false);
+        let disliked = entry("Disliked", -1, false, false);
+        let own = entry("Own", 900, true, true);
+        let all = vec![locked, liked.clone(), own.clone()];
+        assert_eq!(title_from(all).as_deref(), Some("Locked"));
+        let some = vec![liked, disliked.clone(), own.clone()];
+        assert_eq!(title_from(some).as_deref(), Some("Liked"));
+        assert_eq!(title_from(vec![disliked, own]), None);
+    }
+
+    #[test]
+    fn an_empty_title_counts_as_none() {
+        assert_eq!(title_from(vec![entry("  ", 5, false, false)]), None);
+    }
+
+    #[test]
+    fn a_picked_moment_stays_inside_the_video() {
+        let at = |part: f64, length: f64| {
+            let v = serde_json::json!({"a": {"randomTime": part, "videoDuration": length}});
+            parse_branding(&v, "a").and_then(|b| b.thumbnail_time)
+        };
+        assert_eq!(at(0.5, 100.0), Some(50.0));
+        assert_eq!(at(1.0, 100.0), Some(99.5));
+        assert_eq!(at(7.0, 100.0), Some(99.5));
+        assert_eq!(at(0.001, 100.0), Some(0.5));
+        assert_eq!(at(0.5, 1.0), None);
+        assert_eq!(at(-0.5, 100.0), None);
+    }
+
+    #[test]
+    fn title_case_keeps_names_and_short_words() {
+        for (from, to) in [
+            ("the end of the world", "The End of the World"),
+            ("what is it for", "What Is It For"),
+            ("a 4K TV with HDMI", "A 4K TV with HDMI"),
+            ("my >eBay story", "My eBay Story"),
+            ("  élan   vital ", "Élan Vital"),
+            ("", ""),
+        ] {
+            assert_eq!(format_title_case(from), to);
+        }
+    }
+
+    #[test]
+    fn only_titles_that_shout_are_calmed_down() {
+        assert_eq!(maybe_clean_original_title("Building a cabin"), None);
+        assert_eq!(maybe_clean_original_title("NASA TV"), None);
+        assert_eq!(
+            maybe_clean_original_title("ABSOLUTELY MASSIVE CABIN").as_deref(),
+            Some("Absolutely Massive Cabin")
+        );
+    }
+
+    /// A server that isn't there, in case something is asked after all.
+    fn nobody() -> Api {
+        Api::with_servers(vec!["http://127.0.0.1:9".into()], "")
+    }
+
+    #[test]
+    fn files_and_nameless_videos_are_never_asked_about() {
+        let mut cache = DeArrowCache::default();
+        let (ctx, api) = (Context::default(), nobody());
+        let file = format!("{}/home/me/secret.mp4", crate::downloads::FILE);
+        for id in ["", &file] {
+            assert!(cache.get(&ctx, &api, "http://127.0.0.1:9", id).is_none());
+        }
+        assert!(cache.pending.is_empty());
+    }
+
+    #[test]
+    fn an_answer_is_kept_and_a_failure_waits_before_the_next_try() {
+        let mut cache = DeArrowCache::default();
+        let (ctx, api) = (Context::default(), nobody());
+        let known = Branding {
+            title: Some("Calm".into()),
+            ..Default::default()
+        };
+        cache
+            .entries
+            .insert("known".into(), CacheEntry::Ready(Some(known)));
+        cache.entries.insert("none".into(), CacheEntry::Ready(None));
+        cache
+            .entries
+            .insert("bad".into(), CacheEntry::Failed(Instant::now()));
+        let title = |c: &mut DeArrowCache, id| {
+            let b = c.get(&ctx, &api, "http://127.0.0.1:9", id);
+            b.and_then(|b| b.title.clone())
+        };
+        assert_eq!(title(&mut cache, "known").as_deref(), Some("Calm"));
+        assert_eq!(title(&mut cache, "none"), None);
+        assert_eq!(title(&mut cache, "bad"), None);
+        assert!(cache.pending.is_empty());
+        assert_eq!(cache.stats(), (2, 1));
     }
 }

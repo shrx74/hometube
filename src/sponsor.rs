@@ -263,19 +263,30 @@ pub fn read(v: &Value, id: &str) -> Vec<Segment> {
     out
 }
 
+/// The address of the server the person chose, or else the usual one.
+pub fn address(server: &str) -> &str {
+    match server.trim().trim_end_matches('/') {
+        "" => SERVER,
+        own => own,
+    }
+}
+
+/// All that is ever sent about a video: many others have the same four characters.
+pub fn hash_start(id: &str) -> String {
+    let hash = Sha256::digest(id.as_bytes());
+    format!("{:02x}{:02x}", hash[0], hash[1])
+}
+
 impl Api {
     pub fn segments(&self, server: &str, id: &str) -> Result<Vec<Segment>, String> {
-        let base = server.trim().trim_end_matches('/');
-        let base = if base.is_empty() { SERVER } else { base };
-        let hash = Sha256::digest(id.as_bytes());
         let mut cats: Vec<String> = KINDS.iter().map(|k| format!("%22{}%22", k.key)).collect();
         cats.push("%22poi_highlight%22".into());
         cats.push("%22chapter%22".into());
         let actions = "%5B%22skip%22,%22mute%22,%22poi%22,%22full%22,%22chapter%22%5D";
         let url = format!(
-            "{base}/api/skipSegments/{:02x}{:02x}?actionTypes={actions}&categories=%5B{}%5D",
-            hash[0],
-            hash[1],
+            "{}/api/skipSegments/{}?actionTypes={actions}&categories=%5B{}%5D",
+            address(server),
+            hash_start(id),
             cats.join(",")
         );
         let text = self.outside(&url)?;
@@ -316,5 +327,75 @@ mod tests {
             chs,
             vec![(0.0, "Opening".into()), (20.0, "Main Part".into())]
         );
+    }
+
+    fn segment(action: Action, from: f64, description: &str) -> Segment {
+        Segment {
+            action,
+            kind: None,
+            from,
+            to: from,
+            description: description.into(),
+        }
+    }
+
+    #[test]
+    fn only_four_characters_of_the_hash_are_sent() {
+        assert_eq!(hash_start("dQw4w9WgXcQ"), "5f6b");
+        assert_eq!(hash_start("").len(), 4);
+    }
+
+    #[test]
+    fn an_empty_address_means_the_usual_server() {
+        assert_eq!(address("  "), SERVER);
+        assert_eq!(address("/"), SERVER);
+        assert_eq!(address(" http://10.0.0.2:81/ "), "http://10.0.0.2:81");
+    }
+
+    #[test]
+    fn parts_too_short_or_backwards_are_not_skipped() {
+        let part = |a: f64, b: f64| serde_json::json!({"category": "sponsor", "actionType": "skip", "segment": [a, b]});
+        let v = serde_json::json!([{"videoID": "a", "segments": [
+            part(1.0, 1.4), part(9.0, 2.0), part(3.0, 3.5),
+            {"category": "sponsor", "actionType": "skip"},
+        ]}]);
+        let s = read(&v, "a");
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].from, s[0].to), (3.0, 3.5));
+    }
+
+    #[test]
+    fn a_chapter_never_ends_before_it_starts() {
+        let v = serde_json::json!([{"videoID": "a", "segments": [
+            {"category": "chapter", "actionType": "chapter", "segment": [-5, -9], "description": "Early"},
+            {"category": "chapter", "actionType": "chapter", "segment": [30, 10], "description": "Late"},
+            {"category": "chapter", "actionType": "chapter", "segment": [40, 50], "description": "  "},
+        ]}]);
+        let s = read(&v, "a");
+        let times: Vec<_> = s.iter().map(|s| (s.from, s.to)).collect();
+        assert_eq!(times, [(0.0, 0.0), (30.0, 30.0)]);
+    }
+
+    #[test]
+    fn chapters_come_in_order_and_two_at_one_place_become_one() {
+        let s = [
+            segment(Action::Chapter, 60.0, "End"),
+            segment(Action::Chapter, 10.3, "Same"),
+            segment(Action::Chapter, 10.0, " Middle "),
+            segment(Action::Skip, 5.0, "No chapter"),
+        ];
+        assert_eq!(
+            community_chapters(&s),
+            [(10.0, "Middle".to_string()), (60.0, "End".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_label_for_the_whole_video_shows_once() {
+        let mut s = segment(Action::Full, 0.0, "");
+        s.kind = Some(0);
+        let all = [s.clone(), s, segment(Action::Full, 0.0, "")];
+        let labels: Vec<String> = full_labels(&all).into_iter().map(|l| l.0).collect();
+        assert_eq!(labels, ["Sponsor", "Segment"]);
     }
 }
