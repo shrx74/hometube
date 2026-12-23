@@ -57,7 +57,7 @@ impl App {
         title(ui, "New profile", &pal);
         note(
             ui,
-            "Each profile has its own subscriptions, history, playlists, and library.",
+            "Each profile has its own subscriptions, history, playlists and settings.",
             &pal,
         );
         ui.add_space(10.0);

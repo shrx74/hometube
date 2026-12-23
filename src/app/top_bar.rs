@@ -99,9 +99,6 @@ impl App {
             let (sep, _) = ui.allocate_exact_size(vec2(270.0, 9.0), Sense::hover());
             ui.painter()
                 .hline(sep.x_range(), sep.center().y, Stroke::new(1.0, pal.line));
-            if menu_item(ui, Some(ICON_GROUP.outlined()), "Profile manager", &pal) {
-                self.acts.push(Act::OpenSettingsTab(4));
-            }
             if menu_item(ui, Some(ICON_PALETTE.outlined()), "Themes", &pal) {
                 self.acts.push(Act::OpenSettingsTab(1));
             }
@@ -116,9 +113,9 @@ impl App {
                 }
             }
             let (ic, label) = if dark {
-                (ICON_LIGHT_MODE.outlined(), "Quick switch: Light")
+                (ICON_LIGHT_MODE.outlined(), "Switch to light")
             } else {
-                (ICON_DARK_MODE.outlined(), "Quick switch: Dark")
+                (ICON_DARK_MODE.outlined(), "Switch to dark")
             };
             theme_change = menu_item(ui, Some(ic), label, &pal);
         });

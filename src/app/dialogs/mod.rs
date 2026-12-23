@@ -148,7 +148,12 @@ fn buttons(ui: &mut Ui, gap: f32, no: &str, ok: &str, enabled: bool, pal: &Pal) 
         out = Some(false);
     }
     let at = pos2(r.right() - w, r.top());
-    if pill(ui, at, None, ok, tone_of(ok, enabled), pal).clicked() && enabled {
+    let mut last = ui.new_child(UiBuilder::new().max_rect(r).id_salt("ok"));
+    if !enabled {
+        // Pale, and Tab passes it.
+        last.disable();
+    }
+    if pill(&last, at, None, ok, tone_of(ok, enabled), pal).clicked() {
         out = Some(true);
     }
     out

@@ -253,7 +253,7 @@ fn subtitle_rows(ui: &mut Ui, pal: &Pal, o: &mut DlOptions, probe: Option<&Probe
     toggle_row(
         ui,
         "Subtitles",
-        "Saved next to the file, and ready when you watch offline.",
+        "Saved next to the file, and ready when you watch offline",
         &mut o.subs,
         pal,
     );
@@ -298,21 +298,21 @@ fn file_rows(ui: &mut Ui, pal: &Pal, o: &mut DlOptions) {
     toggle_row(
         ui,
         "Cover picture",
-        "Puts the thumbnail inside the file.",
+        "Puts the thumbnail inside the file",
         &mut o.cover,
         pal,
     );
     toggle_row(
         ui,
         "Title, channel and date",
-        "Writes them into the file for other players.",
+        "Writes them into the file for other players",
         &mut o.meta,
         pal,
     );
     toggle_row(
         ui,
         "Chapters",
-        "Keeps the video's chapters in the file.",
+        "Keeps the video's chapters in the file",
         &mut o.chapters,
         pal,
     );
@@ -320,7 +320,7 @@ fn file_rows(ui: &mut Ui, pal: &Pal, o: &mut DlOptions) {
     toggle_row(
         ui,
         "A folder for each channel",
-        "Inside your download folder.",
+        "Inside your download folder",
         &mut o.channel_folder,
         pal,
     );

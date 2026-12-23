@@ -276,6 +276,11 @@ impl Robot {
         self.frames(2);
     }
 
+    pub fn write(&mut self, words: &str) {
+        self.frame(vec![Event::Text(words.into())]);
+        self.frames(2);
+    }
+
     pub fn click(&mut self, at: Pos2) {
         self.frame(vec![Event::PointerMoved(at)]);
         for pressed in [true, false] {
@@ -715,5 +720,22 @@ mod tests {
                 assert!(!r.things.iter().any(|t| over(&t)), "{width}: {name}");
             }
         }
+    }
+
+    #[test]
+    fn the_lines_below_the_settings_end_alike() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Settings);
+        r.press("Search settings");
+        r.write("e");
+        let rows = &r.app.prefs.find.rows;
+        assert!(rows.len() > 60, "{}", rows.len());
+        // One sentence stands without a full stop, and several have theirs.
+        let wrong = rows.iter().filter(|f| {
+            let several = f.about.trim_end_matches('.').contains(". ");
+            !f.about.is_empty() && f.about.ends_with('.') != several
+        });
+        let wrong: Vec<String> = wrong.map(|f| format!("{}: {}", f.label, f.about)).collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

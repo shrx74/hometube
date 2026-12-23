@@ -125,7 +125,7 @@ impl App {
             ne: 20,
             se: 20,
         };
-        let line = if focused { pal.link } else { pal.field_line };
+        let line = if focused { pal.text } else { pal.field_line };
         ui.painter().rect(
             field,
             left,

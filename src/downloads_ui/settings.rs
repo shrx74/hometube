@@ -16,7 +16,7 @@ fn about_tool(version: Option<&str>, updates: bool) -> String {
     match version {
         Some(v) if updates => format!("Version {v}. Looks for updates weekly."),
         Some(v) => format!("Version {v}. Automatic updates are off."),
-        None => "HomeTube fetches it with your first download.".into(),
+        None => "HomeTube fetches it with your first download".into(),
     }
 }
 
@@ -30,8 +30,8 @@ impl App {
             if own {
                 list.push((None, "Reset", Tone::Plain));
             }
-            list.push((Some(ICON_OPEN_IN_NEW), "Open", Tone::Soft));
-            list.push((Some(ICON_FOLDER_OPEN.outlined()), "Change", Tone::Soft));
+            list.push((Some(ICON_FOLDER_OPEN.outlined()), "Open folder", Tone::Soft));
+            list.push((Some(ICON_EDIT.outlined()), "Change", Tone::Soft));
             let mut b = action_row(ui, "Saved in", &downloads::short_path(&root), &list, &pal);
             if b.pop().is_some_and(|r| r.clicked()) {
                 self.change_download_folder(ui.ctx());

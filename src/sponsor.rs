@@ -47,7 +47,7 @@ pub const KINDS: [Kind; 9] = [
     kind(
         "sponsor",
         "Sponsors",
-        "Paid promotion and direct ads.",
+        "Paid promotion and direct ads",
         "Sponsor",
         [0x00, 0xd4, 0x00],
         SKIP,
@@ -55,7 +55,7 @@ pub const KINDS: [Kind; 9] = [
     kind(
         "selfpromo",
         "Self-promotion",
-        "Merch, donations and shout-outs.",
+        "Merch, donations and shout-outs",
         "Self-promotion",
         [0xff, 0xff, 0x00],
         SKIP,
@@ -71,7 +71,7 @@ pub const KINDS: [Kind; 9] = [
     kind(
         "intro",
         "Intros",
-        "Opening animations and pauses.",
+        "Opening animations and pauses",
         "Intro",
         [0x00, 0xff, 0xff],
         SHOW,
@@ -79,7 +79,7 @@ pub const KINDS: [Kind; 9] = [
     kind(
         "outro",
         "End cards and credits",
-        "After the content is over.",
+        "After the content is over",
         "Credits",
         [0x02, 0x02, 0xed],
         SHOW,
@@ -87,7 +87,7 @@ pub const KINDS: [Kind; 9] = [
     kind(
         "preview",
         "Previews and recaps",
-        "Clips of what is coming or came before.",
+        "Clips of what is coming or came before",
         "Preview",
         [0x00, 0x8f, 0xd6],
         SHOW,
@@ -95,7 +95,7 @@ pub const KINDS: [Kind; 9] = [
     kind(
         "hook",
         "Hooks and greetings",
-        "Teasers and hellos before the start.",
+        "Teasers and hellos before the start",
         "Greeting",
         [0x39, 0x56, 0x99],
         SHOW,
@@ -103,7 +103,7 @@ pub const KINDS: [Kind; 9] = [
     kind(
         "music_offtopic",
         "Talking in music videos",
-        "The parts that aren't the song.",
+        "The parts that aren't the song",
         "Non-music part",
         [0xff, 0x99, 0x00],
         SKIP,

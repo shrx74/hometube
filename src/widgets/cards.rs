@@ -99,8 +99,7 @@ pub fn video_card(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, with_face: bool) 
     } else {
         0.
     };
-    let vtxt = cx.video_views(v);
-    let meta = join_dots(&[vtxt.trim_end_matches(" views").to_string(), when(v)]);
+    let meta = numbers(cx, v);
     let len = ui
         .painter()
         .layout_no_wrap(meta.clone(), regular(14.), cx.pal.sub)

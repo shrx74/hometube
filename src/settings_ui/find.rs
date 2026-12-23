@@ -14,7 +14,7 @@ use egui_material_icons::icons::*;
 pub struct Find {
     pub text: String,
     /// Every row there is, learned when something is typed.
-    rows: Vec<Found>,
+    pub rows: Vec<Found>,
 }
 
 /// Other words people use for the same thing.
