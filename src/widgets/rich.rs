@@ -2,13 +2,14 @@
 
 use super::*;
 
+#[derive(Debug, PartialEq)]
 pub enum Piece {
     Url(String),
     Time(f64),
     Tag(String),
 }
 
-pub(super) fn pieces(text: &str) -> Vec<(String, Option<Piece>)> {
+fn pieces(text: &str) -> Vec<(String, Option<Piece>)> {
     let mut out: Vec<(String, Option<Piece>)> = Vec::new();
     let mut plain = String::new();
     for word in text.split_inclusive(char::is_whitespace) {
@@ -41,6 +42,24 @@ pub(super) fn pieces(text: &str) -> Vec<(String, Option<Piece>)> {
         out.push((plain, None));
     }
     out
+}
+
+/// What can be pressed at this byte of the whole text.
+fn piece_at(parts: &[(String, Option<Piece>)], at: usize) -> Option<&Piece> {
+    let mut end = 0;
+    let part = parts.iter().find(|(s, _)| {
+        end += s.len();
+        at < end
+    });
+    part?.1.as_ref()
+}
+
+fn act_of(piece: &Piece) -> Act {
+    match piece {
+        Piece::Url(u) => link_act(u),
+        Piece::Time(t) => Act::Seek(*t),
+        Piece::Tag(t) => Act::Go(Route::Search(t.clone())),
+    }
 }
 
 /// Draws text whose links, times and tags can be pressed; returns its height
@@ -94,23 +113,10 @@ pub fn rich(
             .filter(|p| rect.contains(*p) && ui.clip_rect().contains(*p));
         if let Some(p) = over {
             let at = laid.place(ui.painter(), p - pos);
-            let mut n = 0;
-            for (s, kind) in &parts {
-                n += s.len();
-                if at < n {
-                    if let Some(kind) = kind {
-                        let r =
-                            ui.interact(rect, ui.scope_id().with(("rich", salt)), Sense::click());
-                        let r = r.on_hover_cursor(CursorIcon::PointingHand);
-                        if r.clicked() {
-                            cx.acts.push(match kind {
-                                Piece::Url(u) => link_act(u),
-                                Piece::Time(t) => Act::Seek(*t),
-                                Piece::Tag(t) => Act::Go(Route::Search(t.clone())),
-                            });
-                        }
-                    }
-                    break;
+            if let Some(piece) = piece_at(&parts, at) {
+                let r = ui.interact(rect, ui.scope_id().with(("rich", salt)), Sense::click());
+                if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    cx.acts.push(act_of(piece));
                 }
             }
         }
@@ -134,5 +140,62 @@ pub fn link_act(url: &str) -> Act {
         Some(Link::Channel(id)) => Act::Go(Route::Channel(id)),
         Some(Link::Named(u)) => Act::Resolve(u),
         None => Act::Browser(url.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_times_and_tags_are_found_and_nothing_is_lost() {
+        let text = "See https://a.example/x, at 1:05 (or 2:00).\n#new! # #a-b c#d";
+        let parts = pieces(text);
+        let all: String = parts.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(all, text);
+        let found: Vec<&Piece> = parts.iter().filter_map(|p| p.1.as_ref()).collect();
+        // A # alone or with other signs behind it is no tag, and neither is one inside a word.
+        assert_eq!(
+            found,
+            [
+                &Piece::Url("https://a.example/x".into()),
+                &Piece::Time(65.0),
+                &Piece::Time(120.0),
+                &Piece::Tag("#new".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_link_itself_can_be_pressed() {
+        let parts = pieces("né #a, b");
+        let tag = Piece::Tag("#a".into());
+        // Bytes, and the é has two of them.
+        for (at, piece) in [
+            (0, None),
+            (3, None),
+            (4, Some(&tag)),
+            (5, Some(&tag)),
+            (6, None),
+            (8, None),
+            (99, None),
+        ] {
+            assert_eq!(piece_at(&parts, at), piece, "{at}");
+        }
+        assert_eq!(piece_at(&[], 0), None);
+    }
+
+    #[test]
+    fn links_to_videos_open_here_and_others_in_the_browser() {
+        let Act::Play { video, start, .. } = link_act("https://youtu.be/dQw4w9WgXcQ?t=90") else {
+            panic!("a video");
+        };
+        assert_eq!((video.id.as_str(), start), ("dQw4w9WgXcQ", Some(90.0)));
+        let Act::Play { start, .. } = link_act("https://youtu.be/dQw4w9WgXcQ") else {
+            panic!("a video");
+        };
+        assert_eq!(start, None);
+        let other = "https://example.org/watch";
+        assert!(matches!(link_act(other), Act::Browser(u) if u == other));
     }
 }
