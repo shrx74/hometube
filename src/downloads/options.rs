@@ -455,6 +455,77 @@ mod tests {
         assert!(a.contains("--sponsorblock-remove sponsor,intro"));
     }
 
+    /// The word after `name`.
+    fn after<'a>(all: &'a [String], name: &str) -> Option<&'a str> {
+        let at = all.iter().position(|a| a == name)?;
+        all.get(at + 1).map(|s| s.as_str())
+    }
+
+    #[test]
+    fn without_ffmpeg_nothing_is_joined_or_converted() {
+        let mut o = DlOptions {
+            subs: true,
+            sub_embed: true,
+            sponsor: 1,
+            ..Default::default()
+        };
+        for audio_only in [false, true] {
+            o.audio_only = audio_only;
+            let a = arguments(&o, &Rules::default(), false).unwrap();
+            let f = after(&a, "-f").unwrap();
+            assert!(!f.contains('+'), "{f}");
+            for needs in [
+                "--merge",
+                "--remux",
+                "--embed",
+                "--convert",
+                "-x",
+                "--sponsor",
+            ] {
+                assert!(!a.iter().any(|w| w.starts_with(needs)), "{needs}");
+            }
+            assert!(a.iter().any(|w| w == "--write-subs"));
+        }
+        o.to = "0:10".into();
+        assert!(arguments(&o, &Rules::default(), false).is_err());
+    }
+
+    #[test]
+    fn a_wanted_codec_counts_more_than_the_size() {
+        let order = |codec: &str, container: &str| {
+            DlOptions {
+                codec: codec.into(),
+                container: container.into(),
+                ..Default::default()
+            }
+            .order()
+        };
+        assert_eq!(order("av01", "mkv"), "lang,vcodec:av01,res:1080,fps");
+        // Without a wish, MP4 takes what plays everywhere, but not in a smaller size.
+        let usual = "lang,res:1080,fps,vcodec:h264,acodec:aac";
+        assert_eq!(order("", "mp4"), usual);
+    }
+
+    #[test]
+    fn what_is_no_language_does_not_get_into_the_choice_of_streams() {
+        for (typed, wanted) in [
+            ("es", Some("es")),
+            (" es-419 ", Some("es-419")),
+            ("", None),
+            ("es]/b[x", None),
+            ("e s", None),
+        ] {
+            let o = DlOptions {
+                audio_lang: typed.into(),
+                ..Default::default()
+            };
+            assert_eq!(o.lang(), wanted, "{typed}");
+            let a = arguments(&o, &Rules::default(), true).unwrap();
+            let asked = after(&a, "-f").unwrap().contains("language");
+            assert_eq!(asked, wanted.is_some(), "{typed}");
+        }
+    }
+
     #[test]
     fn clips_are_checked() {
         let clip = |a: &str, b: &str| {
