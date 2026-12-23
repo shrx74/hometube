@@ -254,35 +254,17 @@ fn sub_from_object(map: &serde_json::Map<String, Value>) -> Option<Sub> {
 
 pub fn extract_channel_id(url: &str) -> Option<String> {
     let url = url.trim();
-    if let Some((_, q)) = url.split_once("channel_id=") {
-        let id: String = q
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        if !id.is_empty() {
-            return Some(id);
-        }
-    }
-    for marker in ["/channel/", "/feed/channel/"] {
+    let fits = |c: &char| c.is_ascii_alphanumeric() || *c == '-' || *c == '_';
+    for marker in ["channel_id=", "/channel/"] {
         if let Some((_, rest)) = url.split_once(marker) {
-            let id: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect();
+            let id: String = rest.chars().take_while(fits).collect();
             if !id.is_empty() {
                 return Some(id);
             }
         }
     }
-    if url.starts_with("UC")
-        && url.len() >= 16
-        && url
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Some(url.to_string());
-    }
-    None
+    let bare = url.starts_with("UC") && url.len() >= 16 && url.chars().all(|c| fits(&c));
+    bare.then(|| url.to_string())
 }
 
 // ---------------------------------------------------------------- export
@@ -611,6 +593,31 @@ fn read_text(path: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::api::Video;
+
+    #[test]
+    fn a_channel_is_known_by_its_address_or_its_bare_id() {
+        let id = "UCabcdefghijklmnop-_1234";
+        for url in [
+            format!("https://www.youtube.com/feeds/videos.xml?channel_id={id}&x=1"),
+            format!("https://www.youtube.com/channel/{id}/videos"),
+            format!("https://inv.example/feed/channel/{id}"),
+            // Nothing behind the first, so the second counts.
+            format!("https://x.example/channel/{id}?channel_id="),
+            format!("  {id} "),
+        ] {
+            assert_eq!(extract_channel_id(&url).as_deref(), Some(id), "{url}");
+        }
+        for url in [
+            "",
+            "UC",
+            "UCshort",
+            "UCabcdefghijklmnop é",
+            "/channel/",
+            "@name",
+        ] {
+            assert_eq!(extract_channel_id(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn takeout_csv_handles_quotes_and_commas() {
