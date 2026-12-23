@@ -357,7 +357,9 @@ pub struct App {
     /// Kept while this window has the library open.
     pub alone: Option<crate::vault::Alone>,
     /// When a key or the mouse was last used.
-    pub touched: Instant,
+    pub touched: crate::lock::Since,
+    /// The time of the input that was looked at last.
+    pub input_at: f64,
     pub discord: crate::discord::Discord,
     pub discord_input: String,
     pub keeper: crate::kept::Keeper,
@@ -584,7 +586,8 @@ impl App {
             lock_now: false,
             pass: Default::default(),
             alone,
-            touched: Instant::now(),
+            touched: crate::lock::Since::now(),
+            input_at: 0.0,
             discord: Default::default(),
             discord_input: st_init.discord_app.clone(),
             keeper: Default::default(),
@@ -1527,14 +1530,15 @@ impl App {
                 .collect()
         });
         if self.recording.is_some() {
-            if let Some((key, m, _)) = pressed.first() {
-                self.record_key(*key, *m);
+            if let Some((key, m)) = recorded(&pressed) {
+                self.record_key(key, m);
             }
             return;
         }
         let typing = ctx.text_edit_focused() || self.dialog.is_some() || self.sheet.is_some();
         for (key, m, again) in pressed {
-            if crate::focus::takes(ctx, key, m) {
+            // One of these could be saved as a shortcut of its own up to 0.2.0.
+            if only_goes_along(key) || crate::focus::takes(ctx, key, m) {
                 continue;
             }
             if typing && !keys::while_typing(key, m) {
@@ -3716,6 +3720,27 @@ enum Nudge {
     Screens(f32),
 }
 
+/// Ctrl, Shift and the like, which only mean something together with another key.
+fn only_goes_along(k: Key) -> bool {
+    matches!(
+        k,
+        Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::SuperLeft
+            | Key::SuperRight
+    )
+}
+
+/// The key a new shortcut is made of. Those that go along with it are pressed first.
+fn recorded(pressed: &[(Key, egui::Modifiers, bool)]) -> Option<(Key, egui::Modifiers)> {
+    let (key, m, _) = pressed.iter().find(|(k, ..)| !only_goes_along(*k))?;
+    Some((*key, *m))
+}
+
 /// Turns one rehearsed step into the events a mouse or keyboard would make.
 pub fn rehearse(step: &str) -> Vec<egui::Event> {
     let mut words = step.split_whitespace();
@@ -4315,7 +4340,21 @@ fn timing_summary(intervals_ms: &[f64], draw_ms: &[f64]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::timing_summary;
+    use super::{recorded, timing_summary};
+    use eframe::egui::{Key, Modifiers};
+
+    #[test]
+    fn a_shortcut_waits_for_the_key_that_goes_with_ctrl() {
+        let ctrl = (Key::ControlLeft, Modifiers::CTRL, false);
+        let shift = (Key::ShiftRight, Modifiers::SHIFT, false);
+        assert_eq!(recorded(&[ctrl]), None);
+        assert_eq!(recorded(&[ctrl, shift]), None);
+        let g = (Key::G, Modifiers::CTRL, false);
+        assert_eq!(recorded(&[g]), Some((Key::G, Modifiers::CTRL)));
+        assert_eq!(recorded(&[ctrl, g]), Some((Key::G, Modifiers::CTRL)));
+        let (key, m) = recorded(&[ctrl, g]).unwrap();
+        assert_eq!(crate::keys::write(key, m), "Ctrl+G");
+    }
 
     #[test]
     fn timing_summary_handles_fewer_than_two_frames() {

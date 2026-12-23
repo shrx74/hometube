@@ -417,7 +417,8 @@ impl Db {
             return (Self::without_file(path, None), data);
         }
 
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::lock::private_folder(dir);
+        crate::util::restrict_private_file(&dir.join(LEGACY_BACKUP));
         let needs_migration = !exists && legacy.exists();
         let conn = match open_rw(&path) {
             Ok(c) => c,
@@ -498,7 +499,7 @@ impl Db {
     fn open_vault(dir: &Path, read_only: bool, key: &Key) -> (Self, Data) {
         let path = dir.join(VAULT_FILE);
         if !read_only {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::lock::private_folder(dir);
         }
         let plain = dir.join(DB_FILE);
         // Not encrypted yet, because there was no room for that so far.
@@ -749,10 +750,7 @@ fn read_vault(path: &Path, key: &Key) -> Result<Connection, String> {
 
 fn write_vault(conn: &mut Connection, path: &Path, key: &Key) -> Result<(), String> {
     let img = image_of(conn)?;
-    vault::write_whole(path, &vault::seal(key, FOR_LIBRARY, &img)).map_err(|e| match e.kind() {
-        std::io::ErrorKind::StorageFull => "the disk is full".into(),
-        _ => e.to_string(),
-    })
+    vault::write_whole(path, &vault::seal(key, FOR_LIBRARY, &img)).map_err(|e| vault::in_words(&e))
 }
 
 /// Whether a folder holds a library that is readable, or that this key opens.
@@ -936,7 +934,7 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
                 std::fs::remove_file(&log).map_err(|e| e.to_string())?;
             }
         }
-        vault::write_whole(&plain, &img).map_err(|e| e.to_string())?;
+        vault::write_whole(&plain, &img).map_err(|e| vault::in_words(&e))?;
         let back = zeroize::Zeroizing::new(std::fs::read(&plain).map_err(|e| e.to_string())?);
         if *back != *img {
             return Err("The readable library didn't read back the same.".into());
@@ -2444,7 +2442,8 @@ mod tests {
                     let (db, d) = Db::open(&dir, false, key.as_ref());
                     assert_eq!(db.closed(), None, "{version}, start {start}");
                     assert_eq!(d.settings.proxy, "socks5h://127.0.0.1:9050");
-                    assert_eq!((d.settings.quality, d.settings.volume), (720, 0.5));
+                    // As loud as 0.5 was then.
+                    assert_eq!((d.settings.quality, d.settings.volume), (720, 0.125));
                     assert_eq!(d.settings.theme, "nord");
                     assert_eq!(d.settings.strict_server_only, version == "0.2.0");
                     assert_eq!(d.settings.through_server, version == "0.2.0");

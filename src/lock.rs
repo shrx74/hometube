@@ -333,6 +333,9 @@ impl Root {
             .data_dir
             .clone()
             .unwrap_or_else(crate::store::default_dir);
+        if !opts.read_only() {
+            keep_to_oneself(&dir, opts.data_dir.is_none());
+        }
         let state = if vault::is_locked(&dir) {
             State::Locked(Box::new(Gate::new(ctx, dir.clone(), &opts)))
         } else {
@@ -445,7 +448,14 @@ impl eframe::App for Root {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.listen(ctx);
         match &mut self.state {
-            State::Open(app) => app.logic(ctx, frame),
+            State::Open(app) => {
+                app.logic(ctx, frame);
+                // Here and not only where it is drawn, or a covered window would stay open.
+                if app.lock_now && app.store.has_password() {
+                    self.lock(ctx);
+                    ctx.request_repaint();
+                }
+            }
             State::Locked(_) if self.opts.screenshot.is_some() => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
                 ctx.request_repaint();
@@ -528,6 +538,63 @@ impl Drop for PassForm {
     }
 }
 
+/// Whether "Lock by itself" is due after so long without a touch. While something plays or is
+/// fetched only time asleep counts, because then nobody was watching either.
+fn is_due(limit: Duration, awake: Duration, passed: Duration, busy: bool) -> bool {
+    if busy {
+        passed.saturating_sub(awake) >= limit
+    } else {
+        passed.max(awake) >= limit
+    }
+}
+
+/// Seconds on a clock that goes on while the computer sleeps.
+fn real_seconds() -> f64 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) } == 0 {
+            return t.tv_sec as f64 + t.tv_nsec as f64 / 1e9;
+        }
+    }
+    crate::util::now_ms() as f64 / 1000.0
+}
+
+/// A moment, and how long ago it was with the time asleep, which `Instant` leaves out.
+#[derive(Clone, Copy, Debug)]
+pub struct Since {
+    awake: Instant,
+    real: f64,
+}
+
+impl Since {
+    pub fn now() -> Self {
+        Self {
+            awake: Instant::now(),
+            real: real_seconds(),
+        }
+    }
+
+    pub fn awake(&self) -> Duration {
+        self.awake.elapsed()
+    }
+
+    pub fn passed(&self) -> Duration {
+        // The clock of the day can be set back.
+        let real = (real_seconds() - self.real).max(0.0);
+        Duration::try_from_secs_f64(real)
+            .unwrap_or_default()
+            .max(self.awake())
+    }
+
+    /// As it would be if the computer had slept for so long since then.
+    #[cfg(test)]
+    pub fn after_sleeping(mut self, seconds: f64) -> Self {
+        self.real -= seconds;
+        self
+    }
+}
+
 /// Makes a folder that no other user of the computer can look into.
 pub fn private_folder(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -540,6 +607,21 @@ pub fn private_folder(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     std::fs::create_dir_all(dir)
+}
+
+/// Makes sure that no other user of the computer can look into HomeTube's folder. One the person
+/// chose and that was there before may hold other things, so that is left as it is.
+pub fn keep_to_oneself(dir: &Path, own: bool) {
+    if !dir.exists() {
+        let _ = private_folder(dir);
+    }
+    #[cfg(unix)]
+    if own {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = own;
 }
 
 /// Makes the folder for what is only needed while an encrypted library is open.
@@ -840,26 +922,83 @@ impl App {
         if after == 0 || !self.store.has_password() {
             return;
         }
-        let touched = ctx.input(|i| !i.events.is_empty() || i.pointer.any_down());
+        let limit = Duration::from_secs(after as u64 * 60);
         let s = self.status();
         let playing = self.watch.is_some() && s.loaded && !s.paused && !s.ended;
-        if touched || playing || self.downloads.busy() {
-            self.touched = Instant::now();
-        }
-        let limit = Duration::from_secs(after as u64 * 60);
-        let idle = self.touched.elapsed();
-        if idle >= limit {
+        let busy = playing || self.downloads.busy();
+        // Before a new touch counts: the one that wakes the computer comes too late.
+        if is_due(limit, self.touched.awake(), self.touched.passed(), busy) {
             self.lock_now = true;
             ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(limit - idle + Duration::from_millis(50));
+            return;
         }
+        // A covered window isn't drawn, and still holds the input from when it last was.
+        let (time, touched) = ctx.input(|i| (i.time, !i.events.is_empty() || i.pointer.any_down()));
+        let new = std::mem::replace(&mut self.input_at, time) != time;
+        if busy || (touched && new) {
+            self.touched = Since::now();
+        }
+        let left = limit.saturating_sub(self.touched.passed());
+        // Not in one go: a timer stands still while the computer sleeps.
+        ctx.request_repaint_after(left.min(Duration::from_secs(10)) + Duration::from_millis(50));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_look_into_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let name = format!("hometube-own-folder-{}", crate::util::now_ms());
+        let base = std::env::temp_dir().join(name);
+        let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+        let open = |p: &Path| {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let new = base.join("new");
+        keep_to_oneself(&new, false);
+        assert_eq!(mode(&new), 0o700);
+        let (old, chosen) = (base.join("old"), base.join("chosen"));
+        open(&old);
+        open(&chosen);
+        keep_to_oneself(&old, true);
+        keep_to_oneself(&chosen, false);
+        assert_eq!((mode(&old), mode(&chosen)), (0o700, 0o755));
+
+        // The library from before 0.1.0 lies in there for everybody to read, too.
+        let bak = old.join("library.json.bak");
+        std::fs::write(&bak, "{}").unwrap();
+        std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut s = crate::store::Store::open(&old, false, None);
+        s.create_account("Other", 0, "");
+        assert_eq!(mode(&bak), 0o600);
+        assert_eq!(mode(&old.join("library.db")), 0o600);
+        assert_eq!(mode(&old.join("profiles")), 0o700);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn time_asleep_counts_for_locking() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert!(!is_due(min(10), min(9), min(9), false));
+        assert!(is_due(min(10), min(10), min(10), false));
+        assert!(is_due(min(10), min(1), min(600), false), "slept");
+        // A film goes on for hours without a touch, but not while the lid is closed.
+        assert!(!is_due(min(10), min(120), min(120), true));
+        assert!(is_due(min(10), min(0), min(600), true));
+
+        let t = Since::now();
+        assert!(t.passed() < min(1));
+        let slept = t.after_sleeping(3600.0);
+        assert!(slept.passed() >= min(59) && slept.awake() < min(1));
+        // The clock was set back.
+        assert!(t.after_sleeping(-3600.0).passed() < min(1));
+    }
 
     #[test]
     fn guessing_gets_slower() {

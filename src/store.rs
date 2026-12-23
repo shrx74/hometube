@@ -135,7 +135,10 @@ pub struct Settings {
     pub guide_open: bool,
     pub quality: i64,
     pub autoplay: bool,
+    /// 1.0 is as loud as the file, 0.5 half of that, 2.0 twice.
     pub volume: f32,
+    /// Isn't there in settings from before the slider was even; `carry_over` works those out.
+    pub volume_even: bool,
     pub muted: bool,
     pub speed: f32,
     pub captions: bool,
@@ -295,6 +298,12 @@ impl Settings {
         if from_then && !crate::discord::is_app_id(&self.discord_app) {
             self.discord = false;
         }
+        // Up to 0.2.0 the volume meant its third power, so a saved one would suddenly be much
+        // louder. Asked of what was saved: here the mark has its usual value when it is missing.
+        if raw.get("volume_even").and_then(|v| v.as_bool()) != Some(true) {
+            self.volume = self.volume.powi(3).clamp(0.0, self.max_volume());
+            self.volume_even = true;
+        }
     }
 
     /// Every switch that decides whether somebody learns something, or whether what was watched is
@@ -409,6 +418,7 @@ impl Default for Settings {
             quality: 1080,
             autoplay: true,
             volume: 1.0,
+            volume_even: true,
             muted: false,
             speed: 1.0,
             captions: false,
@@ -709,7 +719,7 @@ impl Store {
             dirs.iter().for_each(|d| crate::db::forget_vault(d));
         }
         self.db = Db::open(&self.dir, false, self.key.as_ref()).0;
-        done
+        done.map_err(|e| format!("The password couldn't be set, so everything is as before. ({e})"))
     }
 
     /// Makes the libraries of all profiles readable again, then takes the password away.
@@ -736,7 +746,7 @@ impl Store {
             }
         }
         self.db = Db::open(&self.dir, false, self.key.as_ref()).0;
-        done
+        done.map_err(|e| format!("The password couldn't be removed, so it stays. ({e})"))
     }
 
     /// True when the library can't be used: this run saves nothing.
@@ -950,6 +960,11 @@ impl Store {
     fn all_saved(&mut self) -> bool {
         self.save_if_needed(false);
         self.db.flush()
+    }
+
+    #[cfg(test)]
+    pub fn flushed(&mut self) -> bool {
+        self.all_saved()
     }
 
     fn why_not_saved(&self) -> String {
@@ -1635,11 +1650,10 @@ impl Store {
         let Some(h) = self.data.history.iter().find(|h| h.video.id == v.id) else {
             return 0.0;
         };
-        if h.watched {
-            return 0.0;
-        }
         let len = v.length.max(h.video.length) as f64;
-        if h.pos > 10.0 && h.pos < len * 0.95 {
+        // After it was watched once, its place from 90 percent on is only where it ended.
+        let end = if h.watched { 0.9 } else { 0.95 };
+        if h.pos > 10.0 && h.pos < len * end {
             h.pos
         } else {
             0.0
@@ -2985,5 +2999,52 @@ mod tests {
         assert_eq!(s.data.lists[0].name, "Mine");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_video_keeps_its_place_the_second_time_too() {
+        let dir = tmp_dir("again");
+        let mut s = Store::open(&dir, false, None);
+        let v = Video {
+            id: "aaaaaaaaaaa".into(),
+            length: 1000,
+            ..Default::default()
+        };
+        s.saw(&v, 0.0);
+        s.set_pos(&v.id, 400.0);
+        assert_eq!(s.resume_at(&v), 400.0);
+        s.set_pos(&v.id, 1000.0);
+        assert!(s.is_watched(&v.id));
+        assert_eq!(s.resume_at(&v), 0.0, "from the beginning after the end");
+        s.set_pos(&v.id, 920.0);
+        assert_eq!(s.resume_at(&v), 0.0, "stopped during the credits");
+        // The second time.
+        s.saw(&v, 0.0);
+        s.set_pos(&v.id, 300.0);
+        assert_eq!(s.resume_at(&v), 300.0);
+        assert!(s.is_watched(&v.id), "it stays marked as watched");
+        drop(s);
+        let s = Store::open(&dir, false, None);
+        assert_eq!(s.resume_at(&v), 300.0);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_volume_stays_as_loud_as_it_was() {
+        let read = |json: &str| Settings::read(json).0;
+        let old = read(r#"{"volume":0.66}"#);
+        assert!((old.volume - 0.2875).abs() < 0.001, "{}", old.volume);
+        // Only once.
+        let again = read(&serde_json::to_string(&old).unwrap());
+        assert_eq!(again.volume, old.volume);
+        assert_eq!(read(r#"{"volume":1.0}"#).volume, 1.0);
+        assert_eq!(read(r#"{"volume":2.0,"volume_boost":true}"#).volume, 2.0);
+        assert_eq!(read("{}").volume, 1.0);
+        // Also when something else in there can't be read.
+        let odd = read(r#"{"volume":0.5,"zoom":null}"#);
+        assert_eq!(odd.volume, 0.125);
+        let v = serde_json::json!({ "settings": { "volume": 0.5 }, "subs": [] });
+        assert_eq!(crate::db::read_json(v).settings.volume, 0.125);
     }
 }
