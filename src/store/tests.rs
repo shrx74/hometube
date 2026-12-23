@@ -1089,3 +1089,33 @@ fn a_saved_volume_stays_as_loud_as_it_was() {
     let v = serde_json::json!({ "settings": { "volume": 0.5 }, "subs": [] });
     assert_eq!(crate::db::read_json(v).settings.volume, 0.125);
 }
+
+/// Nobody may change what is in this folder.
+#[cfg(unix)]
+fn closed_to_changes(dir: &Path, closed: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if closed { 0o500 } else { 0o700 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deleted_profile_whose_files_stay_is_not_passed_over_in_silence() {
+    let dir = tmp_dir("undeletable");
+    let mut s = Store::open(&dir, false, None);
+    let other = s.create_account("Other", 1, "");
+    let inside = s.account_dir_for(&other).join("inside");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(inside.join("file"), "x").unwrap();
+    closed_to_changes(&inside, true);
+    assert!(s.delete_account(&other));
+    closed_to_changes(&inside, false);
+    assert_eq!(s.accounts.len(), 1, "it is gone from the list");
+    assert!(inside.exists());
+    assert!(
+        s.to_say.iter().any(|t| t.contains("Other")),
+        "and it is said"
+    );
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -149,11 +149,21 @@ impl Store {
                 return false;
             }
         }
+        let named = |a: &&AccountMeta| a.id == id;
+        let name = (self.accounts.iter().find(named)).map_or(String::new(), |a| a.name.clone());
         self.accounts.retain(|a| a.id != id);
         self.save_accounts_registry();
         if !self.read_only {
             let dir = account_dir(&self.root_dir, id);
-            let _ = std::fs::remove_dir_all(&dir);
+            match std::fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    self.to_say.push(format!(
+                        "The profile \"{name}\" is gone from the list, but not all of its files could be deleted ({e}). They are in {}.",
+                        dir.display()
+                    ));
+                }
+                _ => {}
+            }
         }
         true
     }
