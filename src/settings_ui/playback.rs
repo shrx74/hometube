@@ -1,11 +1,40 @@
 //! Settings › Playback.
 
+use super::button_row;
 use crate::app::App;
 use crate::rows::*;
 use crate::store::Settings;
+use crate::substyle::{SubStyle, COLORS, EDGES, FONTS, POSITIONS};
+use crate::watch::SPEEDS;
 use crate::widgets::*;
 use eframe::egui::{Color32, Ui};
 use egui_material_icons::icons::*;
+
+const USUAL_SIZE: u32 = 40;
+const USUAL_BOX: u8 = 75;
+
+fn size_words(size: u32) -> String {
+    let share = (size as f32 / USUAL_SIZE as f32 * 100.0).round();
+    format!("{}%", share as i32)
+}
+
+/// The looks everybody starts with. How many lines show at once has a row of its own.
+fn usual_look(s: &Settings) -> SubStyle {
+    SubStyle {
+        as_written: s.sub_style.as_written,
+        ..Default::default()
+    }
+}
+
+fn is_usual(s: &Settings) -> bool {
+    s.sub_style == usual_look(s) && s.caption_size == USUAL_SIZE && s.caption_bg == USUAL_BOX
+}
+
+fn usual_style(s: &mut Settings) {
+    s.sub_style = usual_look(s);
+    s.caption_size = USUAL_SIZE;
+    s.caption_bg = USUAL_BOX;
+}
 
 impl App {
     pub(super) fn tab_playback(
@@ -14,6 +43,14 @@ impl App {
         s: &mut Settings,
         speed_pick: &mut Option<f32>,
     ) {
+        self.player_card(ui, s, speed_pick);
+        ui.add_space(16.0);
+        self.subtitles_card(ui, s);
+        ui.add_space(16.0);
+        self.subtitle_style_card(ui, s);
+    }
+
+    fn player_card(&mut self, ui: &mut Ui, s: &mut Settings, speed_pick: &mut Option<f32>) {
         let pal = self.pal;
         panel_card(ui, &pal, "Video & audio", "tab-player", |ui| {
             let sizes = [2160, 1440, 1080, 720, 480, 360];
@@ -24,17 +61,13 @@ impl App {
                 s.quality = sizes[i];
             }
 
-            let slabels_owned: Vec<String> = crate::watch::SPEEDS
-                .iter()
-                .map(|v| format!("{v}x"))
-                .collect();
-            let slabels: Vec<&str> = slabels_owned.iter().map(|s| s.as_str()).collect();
-            let son = crate::watch::SPEEDS
-                .iter()
-                .position(|v| (v - s.speed).abs() < 0.01)
-                .unwrap_or(usize::MAX);
-            if let Some(i) = dropdown_row(ui, "speed", "Default speed", "", &slabels, son, &pal) {
-                *speed_pick = Some(crate::watch::SPEEDS[i]);
+            let names = SPEEDS.map(|v| format!("{v}x"));
+            let names = names.each_ref().map(String::as_str);
+            let on = SPEEDS.iter().position(|v| (v - s.speed).abs() < 0.01);
+            // A speed that isn't in the list shows as "Custom".
+            let on = on.unwrap_or(usize::MAX);
+            if let Some(i) = dropdown_row(ui, "speed", "Default speed", "", &names, on, &pal) {
+                *speed_pick = Some(SPEEDS[i]);
             }
 
             language_row(
@@ -60,8 +93,11 @@ impl App {
                 ],
             );
         });
+    }
 
-        ui.add_space(16.0);
+    /// Whether and how they show.
+    fn subtitles_card(&mut self, ui: &mut Ui, s: &mut Settings) {
+        let pal = self.pal;
         panel_card(ui, &pal, "Subtitles", "tab-subs", |ui| {
             toggle_grid(
                 ui,
@@ -97,48 +133,33 @@ impl App {
                 s.sub_style.as_written = i == 1;
             }
         });
+    }
 
-        ui.add_space(16.0);
+    /// Their looks, with an example that changes along.
+    fn subtitle_style_card(&mut self, ui: &mut Ui, s: &mut Settings) {
+        let pal = self.pal;
         panel_card(ui, &pal, "Subtitle style", "tab-sub-style", |ui| {
-            use crate::substyle::{COLORS, EDGES, FONTS, POSITIONS};
             sub_preview(ui, s, &pal);
             ui.add_space(8.0);
-            let mut cap_size = (s.caption_size as f32).clamp(24.0, 64.0);
-            let pct = (s.caption_size as f32 / 40.0 * 100.0).round() as i32;
-            let cap_size_text = format!("{pct}%");
-            if slider_row(
-                ui,
-                "cap-size",
-                "Text size",
-                "",
-                &mut cap_size,
-                24.0,
-                64.0,
-                2.0,
-                &cap_size_text,
-                &pal,
-            ) {
-                s.caption_size = cap_size.round() as u32;
-            }
-            let mut cap_bg = (s.caption_bg as f32).clamp(0.0, 100.0);
-            let cap_bg_text = if s.caption_bg == 0 {
-                "Off".to_string()
-            } else {
-                format!("{}%", s.caption_bg)
+            // Between which amounts a slider goes, in which steps, and what it says.
+            let slide = |ui: &mut Ui, id, label, value: u32, (from, to, step), shown: &str| {
+                let mut x = (value as f32).clamp(from, to);
+                slider_row(ui, id, label, "", &mut x, from, to, step, shown, &pal)
+                    .then(|| x.round() as u32)
             };
-            if slider_row(
-                ui,
-                "cap-bg",
-                "Background opacity",
-                "",
-                &mut cap_bg,
-                0.0,
-                100.0,
-                5.0,
-                &cap_bg_text,
-                &pal,
-            ) {
-                s.caption_bg = cap_bg.round() as u8;
+            let range = (24.0, 64.0, 2.0);
+            let shown = size_words(s.caption_size);
+            if let Some(n) = slide(ui, "cap-size", "Text size", s.caption_size, range, &shown) {
+                s.caption_size = n;
+            }
+            let bg = u32::from(s.caption_bg);
+            let range = (0.0, 100.0, 5.0);
+            let shown = match bg {
+                0 => "Off".to_string(),
+                n => format!("{n}%"),
+            };
+            if let Some(n) = slide(ui, "cap-bg", "Background opacity", bg, range, &shown) {
+                s.caption_bg = n as u8;
             }
             let boxed = s.caption_bg > 0;
             let st = &mut s.sub_style;
@@ -156,7 +177,7 @@ impl App {
             }
             let colors: Vec<(&str, Option<Color32>)> = COLORS
                 .iter()
-                .map(|c| (c.0, Some(Color32::from_rgb(c.1[0], c.1[1], c.1[2]))))
+                .map(|(name, [r, g, b])| (*name, Some(Color32::from_rgb(*r, *g, *b))))
                 .collect();
             let last = COLORS.len() - 1;
             if let Some(i) = swatch_row(
@@ -170,21 +191,11 @@ impl App {
             ) {
                 st.color = i;
             }
-            let mut opacity = st.text_opacity.clamp(25, 100) as f32;
-            let shown = format!("{}%", opacity as u8);
-            if slider_row(
-                ui,
-                "sub-opacity",
-                "Text opacity",
-                "",
-                &mut opacity,
-                25.0,
-                100.0,
-                5.0,
-                &shown,
-                &pal,
-            ) {
-                st.text_opacity = opacity.round() as u8;
+            let opacity = u32::from(st.text_opacity.clamp(25, 100));
+            let range = (25.0, 100.0, 5.0);
+            let shown = format!("{opacity}%");
+            if let Some(n) = slide(ui, "sub-opacity", "Text opacity", opacity, range, &shown) {
+                st.text_opacity = n as u8;
             }
             if boxed {
                 if let Some(i) = swatch_row(
@@ -222,25 +233,51 @@ impl App {
                 st.position = i;
             }
             toggle_row(ui, "Bold", "", &mut st.bold, &pal);
-            let plain = crate::substyle::SubStyle {
-                as_written: st.as_written,
-                ..Default::default()
-            };
             // Only offered when there is something to undo.
-            if (*st != plain || s.caption_size != 40 || s.caption_bg != 75)
-                && action_row(
+            if !is_usual(s)
+                && button_row(
                     ui,
                     "Usual style",
                     "White on a dark box",
-                    &[(Some(ICON_RESTART_ALT), "Reset", Tone::Soft)],
+                    (Some(ICON_RESTART_ALT), "Reset", Tone::Soft),
                     &pal,
-                )[0]
-                .clicked()
+                )
             {
-                s.sub_style = plain;
-                s.caption_size = 40;
-                s.caption_bg = 75;
+                usual_style(s);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reset_changes_the_looks_and_nothing_else() {
+        let new = Settings::default();
+        assert!(is_usual(&new), "nobody starts with something to undo");
+        let mut s = Settings {
+            caption_size: 64,
+            speed: 2.0,
+            ..Default::default()
+        };
+        s.sub_style.color = 3;
+        s.sub_style.as_written = true;
+        assert!(!is_usual(&s));
+        usual_style(&mut s);
+        assert!(is_usual(&s));
+        assert!(
+            s.sub_style.as_written,
+            "how many lines show isn't about looks"
+        );
+        assert_eq!((s.caption_size, s.speed), (new.caption_size, 2.0));
+    }
+
+    #[test]
+    fn sizes_are_said_beside_the_usual_one() {
+        assert_eq!(size_words(40), "100%");
+        assert_eq!(size_words(24), "60%");
+        assert_eq!(size_words(0), "0%");
     }
 }

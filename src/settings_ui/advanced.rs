@@ -1,5 +1,6 @@
 //! Settings › Advanced.
 
+use super::{button_row, word_row};
 use crate::app::{note, App};
 use crate::rows::*;
 use crate::store::Settings;
@@ -18,20 +19,39 @@ const BROWSERS: [(&str, &str); 8] = [
     ("opera", "Opera"),
 ];
 
+/// The players that need no more than their name.
+const PLAYERS: [&str; 2] = ["mpv", "vlc"];
+
+/// Which of the choices is on; the last one is for any other player.
+fn player_choice(player: &str) -> usize {
+    let known = PLAYERS.iter().position(|p| *p == player);
+    known.unwrap_or(PLAYERS.len())
+}
+
+/// The address of a server as it is kept. Emptied means back to the usual one, and nothing comes
+/// back for something that isn't an address.
+fn address(typed: &str, usual: &str) -> Option<String> {
+    let typed = typed.trim().trim_end_matches('/');
+    let next = if typed.is_empty() { usual } else { typed };
+    let web = next.starts_with("https://") || next.starts_with("http://");
+    web.then(|| next.to_string())
+}
+
 impl App {
     pub(super) fn tab_advanced(&mut self, ui: &mut Ui, s: &mut Settings) {
+        self.servers_card(ui, s);
+        ui.add_space(16.0);
+        self.ext_player_card(ui, s);
+        ui.add_space(16.0);
+        self.tools_card(ui, s);
+    }
+
+    fn servers_card(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
 
         panel_card(ui, &pal, "Servers", "tab-adv-server", |ui| {
-            if action_row(
-                ui,
-                "Video server",
-                &s.server,
-                &[(Some(ICON_DNS.outlined()), "Manage", Tone::Soft)],
-                &pal,
-            )[0]
-            .clicked()
-            {
+            let manage = (Some(ICON_DNS.outlined()), "Manage", Tone::Soft);
+            if button_row(ui, "Video server", &s.server, manage, &pal) {
                 self.acts.push(Act::Go(Route::Server));
             }
             toggle_row(
@@ -48,18 +68,12 @@ impl App {
                     if !saved_field_row(ui, label, "", usual, input, saved, &pal) {
                         return;
                     }
-                    let typed = input.trim().trim_end_matches('/').to_string();
-                    // Emptied means back to the usual one.
-                    let next = if typed.is_empty() {
-                        usual.to_string()
-                    } else {
-                        typed
-                    };
-                    if next.starts_with("https://") || next.starts_with("http://") {
-                        *input = next.clone();
-                        *saved = next;
-                    } else {
-                        bad = true;
+                    match address(input, usual) {
+                        Some(next) => {
+                            *input = next.clone();
+                            *saved = next;
+                        }
+                        None => bad = true,
                     }
                 };
             server(
@@ -111,11 +125,13 @@ impl App {
                 &pal,
             );
         });
+    }
 
-        ui.add_space(16.0);
+    /// Which other program a video can be opened in.
+    fn ext_player_card(&mut self, ui: &mut Ui, s: &mut Settings) {
+        let pal = self.pal;
         panel_card(ui, &pal, "External player", "tab-adv-ext", |ui| {
-            let known = ["mpv", "vlc"];
-            let on = known.iter().position(|p| *p == s.ext_player).unwrap_or(2);
+            let on = player_choice(&s.ext_player);
             if let Some(i) = segmented_row(
                 ui,
                 "ext-player",
@@ -125,10 +141,10 @@ impl App {
                 on,
                 &pal,
             ) {
-                s.ext_player = known.get(i).copied().unwrap_or("").into();
+                s.ext_player = PLAYERS.get(i).copied().unwrap_or("").into();
                 self.prefs.player = s.ext_player.clone();
             }
-            if on == 2 {
+            if on == PLAYERS.len() {
                 field_row(
                     ui,
                     "Command",
@@ -139,7 +155,7 @@ impl App {
                 );
                 // Typing "mpv" is not finished typing "mpvnet": only leave this choice by a press.
                 let typed = self.prefs.player.trim();
-                if !known.contains(&typed) {
+                if !PLAYERS.contains(&typed) {
                     s.ext_player = typed.into();
                 }
             }
@@ -153,26 +169,21 @@ impl App {
             );
             s.ext_player_args = self.prefs.player_args.clone();
         });
+    }
 
-        ui.add_space(16.0);
+    /// The programs downloads need, and where pictures of videos go.
+    fn tools_card(&mut self, ui: &mut Ui, s: &mut Settings) {
+        let pal = self.pal;
         panel_card(ui, &pal, "Tools & screenshots", "tab-adv-tools", |ui| {
-            let blabels: Vec<&str> = BROWSERS.iter().map(|(_, l)| *l).collect();
-            let bon = BROWSERS
-                .iter()
-                .position(|(k, _)| *k == s.dl_browser)
-                .unwrap_or(0);
-            if let Some(i) = dropdown_row(
+            word_row(
                 ui,
                 "dl-browser",
                 "Browser sign-in",
                 "For downloads that need an account",
-                &blabels,
-                bon,
+                &BROWSERS,
+                &mut s.dl_browser,
                 &pal,
-            ) {
-                s.dl_browser = BROWSERS[i].0.into();
-            }
-
+            );
             toggle_row(
                 ui,
                 "Check for yt-dlp updates automatically",
@@ -199,5 +210,32 @@ impl App {
                 &pal,
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_emptied_server_is_the_usual_one() {
+        let usual = "https://usual.example";
+        let kept = |typed| address(typed, usual);
+        assert_eq!(kept("  ").as_deref(), Some(usual));
+        assert_eq!(kept("/").as_deref(), Some(usual));
+        assert_eq!(
+            kept(" http://a.example// ").as_deref(),
+            Some("http://a.example")
+        );
+        assert_eq!(kept("a.example"), None);
+        assert_eq!(kept("file:///etc"), None);
+    }
+
+    #[test]
+    fn any_other_player_can_be_typed() {
+        assert_eq!(player_choice("mpv"), 0);
+        assert_eq!(player_choice("vlc"), 1);
+        assert_eq!(player_choice("mpvnet"), 2);
+        assert_eq!(player_choice(""), 2);
     }
 }
