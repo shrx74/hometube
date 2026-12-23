@@ -218,15 +218,11 @@ impl Source {
     fn fetch(&self, n: u64, mark: u64, second: bool) {
         let mut turn = 0;
         loop {
-            match self.fetch_once(n, mark, second) {
+            let no = match self.fetch_once(n, mark, second) {
                 Ok(()) => return,
-                Err(Trouble::Refused) if second => return,
-                Err(Trouble::Refused) => {
-                    self.refused.store(true, Ordering::SeqCst);
-                    break;
-                }
-                Err(Trouble::Again) => {}
-            }
+                Err(Trouble::Refused) => true,
+                Err(Trouble::Again) => false,
+            };
             // The second one only counts once it was the first to be answered.
             let st = self.state.lock().unwrap();
             if second
@@ -238,6 +234,10 @@ impl Source {
                 return;
             }
             drop(st);
+            if no {
+                self.refused.store(true, Ordering::SeqCst);
+                break;
+            }
             turn += 1;
             let begun = self.state.lock().unwrap().size.is_some();
             if !begun && turn >= FIRST_TRIES {
@@ -856,6 +856,53 @@ mod tests {
     #[ignore = "Takes a minute"]
     fn a_file_goes_on_after_a_long_time_without_network() {
         through_an_outage(Duration::from_secs(50));
+    }
+
+    /// A server of which each request goes to `answer`, with its number and where it begins.
+    fn odd(
+        answer: impl Fn(usize, u64, &mut std::net::TcpStream) + Send + Sync + 'static,
+    ) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for (i, c) in l.incoming().enumerate() {
+                let (mut c, answer) = (c.unwrap(), answer.clone());
+                std::thread::spawn(move || {
+                    let lines = BufReader::new(c.try_clone().unwrap()).lines();
+                    let mut from = 0;
+                    for l in lines.map_while(Result::ok).take_while(|l| !l.is_empty()) {
+                        if let Some(r) = l.to_lowercase().strip_prefix("range: bytes=") {
+                            from = r.split_once('-').unwrap().0.parse().unwrap();
+                        }
+                    }
+                    answer(i, from, &mut c);
+                });
+            }
+        });
+        at
+    }
+
+    const NO: &[u8] = b"HTTP/1.1 403 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[test]
+    fn a_wait_ends_when_the_second_request_is_refused_later() {
+        // The first is slow, the second breaks off half way, and then the address is no good.
+        let url = odd(|i, _, c| match i {
+            0 => std::thread::sleep(Duration::from_secs(30)),
+            1 => {
+                let _ = c.write_all(b"HTTP/1.1 206 P\r\nContent-Range: bytes 0-1048575/9000000\r\nContent-Length: 1048576\r\n\r\nabc");
+            }
+            _ => {
+                let _ = c.write_all(NO);
+            }
+        });
+        let r = reader(&format!("{url}/second"));
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(all(&r)));
+        let got = heard.recv_timeout(Duration::from_secs(8));
+        assert_eq!(got.expect("it still waits"), b"abc");
+        assert!(refused(&format!("{url}/second")));
     }
 
     #[test]
