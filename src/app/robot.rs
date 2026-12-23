@@ -758,6 +758,43 @@ mod tests {
     }
 
     #[test]
+    fn undo_is_only_offered_for_its_own_message() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.store.toggle_later(&crate::api::Video {
+            id: "demo0000000".into(),
+            ..Default::default()
+        });
+        r.frames(3);
+        assert!(r.says("Undo"));
+        r.ask(Dialog::NewList(None));
+        r.write("Later on");
+        r.key(Key::Enter, Modifiers::NONE);
+        assert!(r.says("created"), "{:?}", r.words);
+        assert!(!r.says("Undo"));
+    }
+
+    #[test]
+    fn stopping_at_the_end_and_starting_over_exclude_each_other() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.set_looping(true);
+        r.app.stop_at_the_end();
+        assert!(!r.app.playing.screen.looping);
+        r.app.set_looping(true);
+        assert!(r.app.playing.sleep.is_none());
+    }
+
+    #[test]
+    fn the_settings_follow_the_profile_that_is_open() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let other = crate::store::Settings {
+            discord_app: "123456789012345678".into(),
+            ..Default::default()
+        };
+        r.app.prefs.follow(&other);
+        assert_eq!(r.app.prefs.discord_app, other.discord_app);
+    }
+
+    #[test]
     fn a_menu_shows_whole_when_there_is_room_for_it() {
         let mut r = Robot::with(Mood::Fine, library);
         r.go(Route::Later);

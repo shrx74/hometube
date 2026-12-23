@@ -522,4 +522,11 @@ mod tests {
         shuffle(&mut one, 3);
         assert_eq!(one, [1]);
     }
+
+    #[test]
+    fn one_view_is_not_many() {
+        assert_eq!(viewed(1, commas(1)), "1 view");
+        assert_eq!(viewed(1_200, commas(1_200)), "1,200 views");
+        assert_eq!(viewed(0, commas(0)), "0 views");
+    }
 }

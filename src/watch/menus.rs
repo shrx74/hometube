@@ -237,10 +237,7 @@ impl App {
         let looping = self.playing.screen.looping;
         let label = if looping { "Loop: on" } else { "Loop: off" };
         if m.line(Some(ICON_REPEAT), label) {
-            self.playing.screen.looping = !looping;
-            if let Some(e) = &self.playing.engine {
-                e.set_loop(!looping);
-            }
+            self.set_looping(!looping);
         }
         let sleep = sleep_name(self.playing.sleep, self.clock());
         if m.way_to(ICON_BEDTIME.outlined(), "Sleep timer", &sleep) {
@@ -256,6 +253,23 @@ impl App {
             next = None;
         }
         next
+    }
+
+    /// A video that starts over has no end to stop at, so the one switches the other off.
+    pub fn set_looping(&mut self, on: bool) {
+        self.playing.screen.looping = on;
+        if let Some(e) = &self.playing.engine {
+            e.set_loop(on);
+        }
+        if on && self.playing.sleep == Some(Sleep::EndOfVideo) {
+            self.playing.sleep = None;
+        }
+    }
+
+    pub fn stop_at_the_end(&mut self) {
+        self.set_looping(false);
+        self.playing.sleep = Some(Sleep::EndOfVideo);
+        self.toast("Stopping when this video ends");
     }
 
     fn sleep_menu(&mut self, m: &mut Lines) -> Option<Menu> {
@@ -279,8 +293,7 @@ impl App {
             }
         }
         if m.choice(sleep == Some(Sleep::EndOfVideo), "End of video") {
-            self.playing.sleep = Some(Sleep::EndOfVideo);
-            self.toast("Stopping when this video ends");
+            self.stop_at_the_end();
             next = None;
         }
         next

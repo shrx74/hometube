@@ -116,10 +116,8 @@ impl App {
             return;
         }
         let who = &w.video.author;
-        // Hiding a channel can leave nothing to choose from; then all of them show.
-        let mut on = 0;
+        let shown = filtered(&related, who, w.related_filter);
         if let Some(label) = maker_chip(&related, who) {
-            on = w.related_filter;
             let (press, h) = chips(
                 ui,
                 ui.cursor().min,
@@ -134,12 +132,10 @@ impl App {
             ui.add_space(h + 16.0);
         }
         let mut clicked = Vec::new();
-        for v in related {
-            if on == 0 || v.author == *who {
-                link(&side_row(ui, cx, v), &pal, &mut clicked, &v.title, || {
-                    play(v)
-                });
-            }
+        for v in shown {
+            link(&side_row(ui, cx, v), &pal, &mut clicked, &v.title, || {
+                play(v)
+            });
         }
         cx.acts.extend(clicked);
     }
@@ -199,6 +195,14 @@ fn related_loading(ui: &mut Ui, pal: &Pal, width: f32) {
             );
         }
     }
+}
+
+/// What shows with this filter. Hiding a channel can leave nothing to choose from, and then the
+/// filter from before counts for nothing.
+fn filtered<'a>(related: &[&'a Video], who: &str, filter: usize) -> Vec<&'a Video> {
+    let all = filter == 0 || maker_chip(related, who).is_none();
+    let fits = |v: &&&Video| all || v.author == who;
+    related.iter().filter(fits).copied().collect()
 }
 
 /// The name of the filter for videos of the same channel, if it would leave some and hide some.
@@ -347,5 +351,18 @@ mod tests {
         assert!(!with(0).has_company(true));
         assert!(!with(1).has_company(true));
         assert!(with(2).has_company(true));
+    }
+
+    #[test]
+    fn a_filter_that_leaves_nothing_is_forgotten() {
+        let by = |who: &str| Video {
+            author: who.into(),
+            ..Default::default()
+        };
+        let (a, b) = (by("a"), by("b"));
+        assert_eq!(filtered(&[&a, &b], "a", 1).len(), 1);
+        assert_eq!(filtered(&[&a, &b], "a", 0).len(), 2);
+        // The channel "a" was hidden while only its videos showed.
+        assert_eq!(filtered(&[&b], "a", 1).len(), 1);
     }
 }
