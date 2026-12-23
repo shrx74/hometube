@@ -76,11 +76,13 @@ fn lasting_popup<'a>(button: &Response, width: f32, pal: &Pal) -> egui::Popup<'a
 }
 
 /// A menu that is higher than the window can be scrolled.
-fn scrolling(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
-    let room = ui.ctx().content_rect().height() - 40.0;
+pub fn scrolling(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    let room = (ui.ctx().content_rect().height() - 40.0).max(120.0);
+    // A new popup has only 400 for itself, whatever the window has.
+    ui.set_max_height(room);
     egui::ScrollArea::vertical()
         .id_salt("menu")
-        .max_height(room.max(120.0))
+        .max_height(room)
         .show(ui, |ui| {
             crate::focus::follow(ui);
             content(ui);

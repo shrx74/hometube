@@ -160,8 +160,11 @@ impl App {
                 egui::Popup::menu(&b)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .frame(menu_frame(&pal).inner_margin(24))
-                    .width(640.0)
-                    .show(|ui| filter_panel(ui, &mut filters, &pal));
+                    .width(filters_width(ui))
+                    .show(|ui| {
+                        ui.set_width(filters_width(ui));
+                        scrolling(ui, |ui| filter_panel(ui, &mut filters, &pal));
+                    });
                 let pic_w = picture_width(width);
                 let mut feed = app.entry_mut().feed.take();
                 if let Some(f) = &mut feed {
@@ -220,9 +223,18 @@ impl App {
     }
 }
 
+/// As wide as the window leaves it, with the edge around it.
+fn filters_width(ui: &Ui) -> f32 {
+    (ui.ctx().content_rect().width() - 72.0).min(640.0)
+}
+
 fn filter_panel(ui: &mut Ui, f: &mut Filters, pal: &Pal) {
-    ui.set_width(640.0);
-    let (r, _) = ui.allocate_exact_size(vec2(640.0, 320.0), Sense::hover());
+    let width = filters_width(ui);
+    // Two above each other where four beside each other would be too narrow to read.
+    let beside = if width < 520.0 { 2 } else { 4 };
+    let col_w = width / beside as f32;
+    let high = if beside == 2 { 568.0 } else { 320.0 };
+    let (r, _) = ui.allocate_exact_size(vec2(width, high), Sense::hover());
     text(
         ui.painter(),
         r.min,
@@ -230,17 +242,18 @@ fn filter_panel(ui: &mut Ui, f: &mut Filters, pal: &Pal) {
         spec(medium(18.0), pal.text, 300.0, 1, 26.0),
     );
     let col = |ui: &Ui, i: usize, title: &str, rows: Vec<(&str, bool)>| -> Option<usize> {
-        let x = r.left() + i as f32 * 160.0;
+        let x = r.left() + (i % beside) as f32 * col_w;
+        let top = r.top() + 44.0 + (i / beside) as f32 * 248.0;
         text(
             ui.painter(),
-            pos2(x, r.top() + 44.0),
+            pos2(x, top),
             title,
-            spec(medium(13.0), pal.sub, 150.0, 1, 20.0),
+            spec(medium(13.0), pal.sub, col_w - 10.0, 1, 20.0),
         );
         let mut out = None;
         for (j, (label, on)) in rows.into_iter().enumerate() {
-            let y = r.top() + 76.0 + j as f32 * 34.0;
-            let row = Rect::from_min_size(pos2(x - 8.0, y - 4.0), vec2(152.0, 30.0));
+            let y = top + 32.0 + j as f32 * 34.0;
+            let row = Rect::from_min_size(pos2(x - 8.0, y - 4.0), vec2(col_w - 8.0, 30.0));
             let resp = hit(ui, row, ("filter", i, j)).choice(on, label);
             if resp.hovered() || on {
                 ui.painter().rect_filled(
@@ -256,7 +269,7 @@ fn filter_panel(ui: &mut Ui, f: &mut Filters, pal: &Pal) {
                 spec(
                     if on { medium(14.0) } else { regular(14.0) },
                     pal.text,
-                    140.0,
+                    col_w - 20.0,
                     1,
                     21.0,
                 ),
@@ -292,12 +305,12 @@ fn filter_panel(ui: &mut Ui, f: &mut Filters, pal: &Pal) {
     }
 }
 
-/// Stands in for a result that is still loading.
 /// How wide the pictures beside the results are.
 fn picture_width(width: f32) -> f32 {
     (width * 0.4).clamp(200.0, 500.0)
 }
 
+/// Stands in for a result that is still loading.
 fn waiting_row(ui: &mut Ui, width: f32, pic_w: f32, pal: &Pal) {
     let h = pic_w * 9.0 / 16.0;
     let (r, _) = ui.allocate_exact_size(vec2(width, h + 16.0), Sense::hover());

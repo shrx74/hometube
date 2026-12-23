@@ -340,7 +340,8 @@ fn read(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
         egui::Shape::Text(t) => {
             let at = t.galley.rect.translate(t.pos.to_vec2());
             if clip.intersects(at) && !t.galley.is_empty() && t.opacity_factor > 0.05 {
-                out.push((t.galley.job.text.clone(), at));
+                // Only the part that shows.
+                out.push((t.galley.job.text.clone(), at.intersect(clip)));
             }
         }
         _ => {}
@@ -754,6 +755,44 @@ mod tests {
         });
         let wrong: Vec<String> = wrong.map(|f| format!("{}: {}", f.label, f.about)).collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_menu_shows_whole_when_there_is_room_for_it() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Later);
+        r.press("More for Invented video 2");
+        r.frames(20);
+        let high = |line: &str| {
+            let drawn = r.words.iter().find(|(w, _)| w == line);
+            drawn.map(|(_, at)| at.height())
+        };
+        assert_eq!(high("Remove from playlist"), high("Add to queue"));
+    }
+
+    #[test]
+    fn all_filters_can_be_reached_in_a_narrow_window() {
+        for wide in [1440.0, 640.0, 480.0] {
+            let mut r = Robot::with(Mood::Fine, library);
+            r.size = vec2(wide, 800.0);
+            r.go(Route::Search("cabin".into()));
+            r.press("Filters");
+            r.frames(20);
+            for name in [
+                "Any",
+                "Last hour",
+                "Creative Commons",
+                "Relevance",
+                "View count",
+            ] {
+                let t = r.find(name).unwrap_or_else(|| panic!("{name} at {wide}"));
+                assert!(
+                    t.rect.left() >= 0.0 && t.rect.right() <= wide,
+                    "{name}: {t:?}"
+                );
+                assert!(r.says(name), "{name} at {wide}");
+            }
+        }
     }
 
     #[test]
