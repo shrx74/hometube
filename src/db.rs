@@ -2445,7 +2445,8 @@ mod tests {
                     let (db, d) = Db::open(&dir, false, key.as_ref());
                     assert_eq!(db.closed(), None, "{version}, start {start}");
                     assert_eq!(d.settings.proxy, "socks5h://127.0.0.1:9050");
-                    assert_eq!((d.settings.quality, d.settings.volume), (720, 0.5));
+                    // As loud as 0.5 was then.
+                    assert_eq!((d.settings.quality, d.settings.volume), (720, 0.125));
                     assert_eq!(d.settings.theme, "nord");
                     assert_eq!(d.settings.strict_server_only, version == "0.2.0");
                     assert_eq!(d.settings.through_server, version == "0.2.0");

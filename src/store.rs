@@ -135,7 +135,10 @@ pub struct Settings {
     pub guide_open: bool,
     pub quality: i64,
     pub autoplay: bool,
+    /// 1.0 is as loud as the file, 0.5 half of that, 2.0 twice.
     pub volume: f32,
+    /// Isn't there in settings from before the slider was even; `carry_over` works those out.
+    pub volume_even: bool,
     pub muted: bool,
     pub speed: f32,
     pub captions: bool,
@@ -295,6 +298,12 @@ impl Settings {
         if from_then && !crate::discord::is_app_id(&self.discord_app) {
             self.discord = false;
         }
+        // Up to 0.2.0 the volume meant its third power, so a saved one would suddenly be much
+        // louder. Asked of what was saved: here the mark has its usual value when it is missing.
+        if raw.get("volume_even").and_then(|v| v.as_bool()) != Some(true) {
+            self.volume = self.volume.powi(3).clamp(0.0, self.max_volume());
+            self.volume_even = true;
+        }
     }
 
     /// Every switch that decides whether somebody learns something, or whether what was watched is
@@ -409,6 +418,7 @@ impl Default for Settings {
             quality: 1080,
             autoplay: true,
             volume: 1.0,
+            volume_even: true,
             muted: false,
             speed: 1.0,
             captions: false,
@@ -3015,5 +3025,23 @@ mod tests {
         assert_eq!(s.resume_at(&v), 300.0);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_volume_stays_as_loud_as_it_was() {
+        let read = |json: &str| Settings::read(json).0;
+        let old = read(r#"{"volume":0.66}"#);
+        assert!((old.volume - 0.2875).abs() < 0.001, "{}", old.volume);
+        // Only once.
+        let again = read(&serde_json::to_string(&old).unwrap());
+        assert_eq!(again.volume, old.volume);
+        assert_eq!(read(r#"{"volume":1.0}"#).volume, 1.0);
+        assert_eq!(read(r#"{"volume":2.0,"volume_boost":true}"#).volume, 2.0);
+        assert_eq!(read("{}").volume, 1.0);
+        // Also when something else in there can't be read.
+        let odd = read(r#"{"volume":0.5,"zoom":null}"#);
+        assert_eq!(odd.volume, 0.125);
+        let v = serde_json::json!({ "settings": { "volume": 0.5 }, "subs": [] });
+        assert_eq!(crate::db::read_json(v).settings.volume, 0.125);
     }
 }
