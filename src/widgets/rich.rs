@@ -45,7 +45,10 @@ pub(super) fn pieces(text: &str) -> Vec<(String, Option<Piece>)> {
 
 /// Draws text whose links, times and tags can be pressed; returns its height
 /// and whether some of it was cut off.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the channel and watch pages call it like this"
+)]
 pub fn rich(
     ui: &Ui,
     cx: &mut Cx,

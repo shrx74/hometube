@@ -1,5 +1,6 @@
 //! The person's own picture. It is copied next to the library and never leaves the computer.
 
+use crate::util::MayFail;
 use eframe::egui::ColorImage;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::path::Path;
@@ -82,7 +83,9 @@ pub fn choose(dir: &Path) -> Result<ColorImage, String> {
 
 /// Goes back to the letter. The old picture is kept aside, out of use.
 pub fn clear(dir: &Path) {
-    let _ = std::fs::rename(dir.join(FILE), dir.join("profile-previous.png"));
+    std::fs::rename(dir.join(FILE), dir.join("profile-previous.png")).may_fail(
+        "mostly there was none; one that can't be moved is there again at the next start",
+    );
 }
 
 #[cfg(test)]

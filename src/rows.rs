@@ -332,7 +332,10 @@ pub fn toggle_grid(ui: &mut Ui, pal: &Pal, items: &mut [(&str, &str, &mut bool)]
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "three pages call it like this, and each value is one the row shows"
+)]
 pub fn slider_row(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -403,7 +406,7 @@ pub fn slider_row(
 }
 
 /// A small scene with a subtitle line drawn the way the player will draw it.
-pub fn sub_preview(ui: &mut Ui, s: &crate::store::Settings, pal: &Pal) {
+pub fn sub_preview(ui: &mut Ui, s: &crate::store::Settings, _pal: &Pal) {
     let st = &s.sub_style;
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(w, 168.0), Sense::hover());
@@ -440,7 +443,6 @@ pub fn sub_preview(ui: &mut Ui, s: &crate::store::Settings, pal: &Pal) {
         mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
     }
     ui.painter().add(egui::Shape::mesh(mesh));
-    let _ = pal;
 
     let rgba = |rgb: [u8; 3], opacity: u8| {
         Color32::from_rgba_unmultiplied(
