@@ -60,9 +60,9 @@ impl Activity {
             } else {
                 st.speed.max(0.1) as f64
             };
-            let start = crate::util::now() - (pos / speed) as i64;
+            let start = crate::util::now().saturating_sub((pos / speed) as i64);
             a.start = Some(start);
-            a.end = (!v.live && dur > 0.0).then(|| start + (dur / speed) as i64);
+            a.end = (!v.live && dur > 0.0).then(|| start.saturating_add((dur / speed) as i64));
         }
         // Picture, channel and link give away the title too.
         if !st.discord_title {
@@ -93,7 +93,7 @@ impl Activity {
     /// The clock wobbles a little; only a jump is worth telling.
     fn same(&self, b: &Self) -> bool {
         let near = |x: Option<i64>, y: Option<i64>| match (x, y) {
-            (Some(x), Some(y)) => (x - y).abs() <= 3,
+            (Some(x), Some(y)) => x.abs_diff(y) <= 3,
             _ => x == y,
         };
         near(self.start, b.start)
@@ -325,7 +325,7 @@ fn message(a: Option<&Activity>, nonce: u64) -> Value {
         // Discord counts in thousandths of a second.
         for (name, at) in [("start", a.start), ("end", a.end)] {
             if let Some(at) = at {
-                v["timestamps"][name] = json!(at * 1000);
+                v["timestamps"][name] = json!(at.saturating_mul(1000));
             }
         }
         if !a.channel.is_empty() {
@@ -704,5 +704,19 @@ mod tests {
         assert!(is_app_id(ID) && !is_app_id("12a") && !is_app_id(""));
         assert!(is_app_id(app_id("")), "the one built in");
         assert_eq!(app_id(ID), ID);
+    }
+
+    #[test]
+    fn an_absurd_length_is_no_trouble() {
+        let st = Settings {
+            discord_time: true,
+            ..Default::default()
+        };
+        let v = Video::default();
+        for (pos, dur) in [(0.0, 1e300), (1e300, 1e300), (f64::MIN, f64::MAX)] {
+            let a = Activity::about(&v, &st, pos, dur, "");
+            assert!(message(Some(&a), 1)["args"]["activity"]["timestamps"]["end"].is_i64());
+            assert!(a.same(&a.clone()));
+        }
     }
 }
