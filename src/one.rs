@@ -126,11 +126,12 @@ fn hand_over(dir: &Path, what: Option<&str>) -> bool {
     let Ok(mut c) = TcpStream::connect_timeout(&to, WAIT) else {
         return false;
     };
+    c.set_read_timeout(Some(WAIT))
+        .may_fail("this start then waits as long as the other window takes");
     let what = what.unwrap_or_default().replace(['\n', '\r'], " ");
-    let asked = c
-        .set_read_timeout(Some(WAIT))
-        .and_then(|_| c.write_all(format!("{HELLO} {secret} {what}\n").as_bytes()));
-    if asked.is_err() {
+    if c.write_all(format!("{HELLO} {secret} {what}\n").as_bytes())
+        .is_err()
+    {
         return false;
     }
     let mut answer = String::new();
