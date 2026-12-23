@@ -300,6 +300,11 @@ impl Robot {
         self.click(t.rect.center());
     }
 
+    /// Whether these words are to be seen.
+    pub fn says(&self, words: &str) -> bool {
+        self.words.iter().any(|(w, _)| w.contains(words))
+    }
+
     pub fn focused(&self) -> Option<&Thing> {
         self.things.iter().find(|t| Some(t.id) == self.focus)
     }
@@ -621,5 +626,31 @@ mod tests {
         }
         r.key(Key::Enter, Modifiers::NONE);
         assert!(r.app.store.data.notes.is_empty());
+    }
+
+    #[test]
+    fn links_within_a_text_are_reached_with_the_keyboard() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Watch("demo0000001".into()));
+        r.until("its description is there", |r| r.says("The middle"));
+        for _ in 0..200 {
+            if r.focused().is_some_and(|t| t.name == "0:12") {
+                break;
+            }
+            r.key(Key::Tab, Modifiers::NONE);
+        }
+        let link = r.focused().expect("the link is chosen").clone();
+        assert_eq!((link.role, &*link.name), (Role::Link, "0:12"));
+        let (words, all) = r
+            .words
+            .iter()
+            .find(|(w, _)| w.contains("The middle"))
+            .unwrap();
+        assert!(words.starts_with("See") && all.expand(1.0).contains_rect(link.rect));
+        assert!(
+            link.rect.width() < 40.0,
+            "only around itself: {:?}",
+            link.rect
+        );
     }
 }

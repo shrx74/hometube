@@ -78,6 +78,7 @@ pub fn rich(
     rows: usize,
     salt: impl std::hash::Hash + std::fmt::Debug,
 ) -> (f32, bool) {
+    let id = ui.scope_id().with(("rich", salt));
     let mut job = egui::text::LayoutJob::default();
     let parts = pieces(body);
     for (s, kind) in &parts {
@@ -107,6 +108,9 @@ pub fn rich(
     let rect = Rect::from_min_size(pos, g.size());
     ui.painter().galley(pos, g.clone(), cx.pal.text);
     if parts.iter().any(|p| p.1.is_some()) {
+        if ui.is_rect_visible(rect) {
+            for_the_keyboard(ui, cx, pos, &laid, &parts, id);
+        }
         let over = ui
             .ctx()
             .pointer_hover_pos()
@@ -114,7 +118,7 @@ pub fn rich(
         if let Some(p) = over {
             let at = laid.place(ui.painter(), p - pos);
             if let Some(piece) = piece_at(&parts, at) {
-                let r = ui.interact(rect, ui.scope_id().with(("rich", salt)), Sense::click());
+                let r = ui.interact(rect, id, Sense::CLICK);
                 if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     cx.acts.push(act_of(piece));
                 }
@@ -122,6 +126,29 @@ pub fn rich(
         }
     }
     (g.size().y, laid.cut)
+}
+
+/// Each link once more by itself, so that Tab and screen readers find it. The mouse has the text.
+fn for_the_keyboard(
+    ui: &Ui,
+    cx: &mut Cx,
+    pos: Pos2,
+    laid: &crate::bidi::Laid,
+    parts: &[(String, Option<Piece>)],
+    id: Id,
+) {
+    let mut from = 0;
+    for (words, piece) in parts {
+        let count = words.chars().count();
+        if let Some((piece, spot)) = piece.as_ref().zip(laid.spot(from, count)) {
+            let at = spot.translate(pos.to_vec2());
+            let r = ui.interact(at, id.with(from), Sense::click());
+            if r.link_to(words).clicked() {
+                cx.acts.push(act_of(piece));
+            }
+        }
+        from += count;
+    }
 }
 
 /// Video links open here; everything else opens in the web browser.

@@ -5,8 +5,8 @@
 //! direction in another: hardly any title has them, and they are skipped.
 
 use eframe::egui::cache::FramePublisher;
-use eframe::egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping};
-use eframe::egui::{Galley, Painter, Vec2};
+use eframe::egui::text::{ByteIndex, CCursor, LayoutJob, LayoutSection, TextFormat, TextWrapping};
+use eframe::egui::{pos2, Galley, Painter, Rect, Vec2};
 use eframe::epaint::text::ByteRangeExt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -462,6 +462,38 @@ pub struct Laid {
 }
 
 impl Laid {
+    /// Where these letters are in the picture, counted from the first; on their first line if they
+    /// go over several. None when they were cut off.
+    pub fn spot(&self, from: usize, count: usize) -> Option<Rect> {
+        let g = &self.galley;
+        if self.places.is_some() {
+            // Not known for each word here, so it is the whole text.
+            return Some(g.rect);
+        }
+        let shown: usize = g
+            .rows
+            .iter()
+            .map(|r| r.char_count_including_newline().0)
+            .sum();
+        if from >= shown {
+            return None;
+        }
+        let at = |n: usize, prefer_next_row| {
+            let index = n.into();
+            g.pos_from_cursor(CCursor {
+                index,
+                prefer_next_row,
+            })
+        };
+        let (start, end) = (at(from, true), at(from + count, false));
+        let right = if end.top() > start.top() + 1.0 {
+            g.rect.right()
+        } else {
+            end.right()
+        };
+        Some(Rect::from_min_max(start.min, pos2(right, start.bottom())))
+    }
+
     /// Which byte of the text is at this place in the picture; of a word or a link its first.
     pub fn place(&self, p: &Painter, at: Vec2) -> usize {
         let job = &self.galley.job;
