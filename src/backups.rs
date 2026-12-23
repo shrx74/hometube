@@ -2,6 +2,7 @@
 //! backup, as the "Back up" button writes it; with a password they are encrypted like the library.
 
 use crate::store::Data;
+use crate::util::MayFail;
 use crate::vault::{self, Key};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -10,6 +11,7 @@ use zeroize::Zeroizing;
 
 const FOLDER: &str = "backups";
 const SEALED: &str = "vault";
+const UNREAD: &str = "unread";
 const FOR_COPY: &[u8] = b"hometube copy";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,14 +53,7 @@ pub fn folder(dir: &Path) -> PathBuf {
 pub fn stamp(t: i64) -> String {
     let t = crate::util::local(t);
     let s = t.rem_euclid(86_400);
-    // Days since 1 March of the year 0, so that a leap day comes last.
-    let z = t.div_euclid(86_400) + 719_468;
-    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (m, d) = ((mp + 2) % 12 + 1, doy - (153 * mp + 2) / 5 + 1);
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    let (y, m, d) = crate::util::calendar(t);
     format!(
         "{y:04}-{m:02}-{d:02}-{:02}{:02}{:02}",
         s / 3600,
@@ -165,7 +160,7 @@ pub struct Forget {
 /// Takes it out of every copy.
 pub fn forget(dir: &Path, key: Option<&Key>, what: &Forget) {
     for path in all(dir) {
-        if name_of(&path).starts_with("unread") {
+        if name_of(&path).starts_with(UNREAD) {
             // Nobody can look into these and take out one thing.
             if what.history {
                 let _ = std::fs::remove_file(&path);
@@ -204,14 +199,26 @@ pub fn forget(dir: &Path, key: Option<&Key>, what: &Forget) {
     }
 }
 
+/// The folder with the copies, made if it isn't there.
+fn made_folder(dir: &Path) -> Result<PathBuf, String> {
+    let folder = folder(dir);
+    crate::lock::private_folder(&folder).map_err(|e| e.to_string())?;
+    Ok(folder)
+}
+
+/// What a file is called that nobody could read as a library.
+fn unread_name(name: &str) -> String {
+    format!("{UNREAD}-{}-{name}", stamp(crate::util::now()))
+}
+
 /// Keeps a copy of `data`, and lets go of the oldest ones made for the same reason.
 pub fn keep(dir: &Path, key: Option<&Key>, why: Why, data: &Data) -> Result<PathBuf, String> {
     let text = Zeroizing::new(crate::import::export_backup_json(data)?);
-    crate::lock::private_folder(&folder(dir)).map_err(|e| e.to_string())?;
+    let folder = made_folder(dir)?;
     let base = format!("{}-{}", why.name(), stamp(crate::util::now()));
     // Two within one second.
     let path = (1..)
-        .map(|n| folder(dir).join(format!("{base}-{n}.json")))
+        .map(|n| folder.join(format!("{base}-{n}.json")))
         .find(|p| !p.exists() && !sealed_name(p).exists())
         .unwrap_or_default();
     let path = match key {
@@ -222,8 +229,8 @@ pub fn keep(dir: &Path, key: Option<&Key>, why: Why, data: &Data) -> Result<Path
     let mut same = all(dir);
     same.retain(|p| name_of(p).starts_with(why.name()));
     let extra = same.len().saturating_sub(why.most());
-    for old in &same[..extra] {
-        let _ = std::fs::remove_file(old);
+    for old in same.iter().take(extra) {
+        std::fs::remove_file(old).may_fail("one that stays goes when the next copy is made");
     }
     Ok(path)
 }
@@ -281,28 +288,22 @@ pub fn open_all(dir: &Path, key: &Key) -> Result<(), String> {
 pub fn drop_sealed(dir: &Path) {
     for path in all(dir).iter().filter(|p| is_sealed(p)) {
         if path.with_extension("").exists() {
-            let _ = std::fs::remove_file(path);
+            std::fs::remove_file(path)
+                .may_fail("nobody can read it any more, and it is passed over then");
         }
     }
 }
 
 /// Moves a library that can't be used out of the way, without changing it.
 pub fn set_aside(dir: &Path, file: &Path) -> Result<PathBuf, String> {
-    crate::lock::private_folder(&folder(dir)).map_err(|e| e.to_string())?;
-    let name = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    let to = folder(dir).join(format!("unread-{}-{name}", stamp(crate::util::now())));
+    let to = made_folder(dir)?.join(unread_name(name_of(file)));
     std::fs::rename(file, &to).map_err(|e| e.to_string())?;
     Ok(to)
 }
 
 /// Keeps a file that can't be read as a library, encrypted.
 pub fn keep_raw(dir: &Path, key: &Key, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    crate::lock::private_folder(&folder(dir)).map_err(|e| e.to_string())?;
-    let name = format!("unread-{}-{name}", stamp(crate::util::now()));
-    let path = sealed_name(&folder(dir).join(name));
+    let path = sealed_name(&made_folder(dir)?.join(unread_name(name)));
     vault::write_sealed(&path, key, FOR_COPY, bytes)?;
     Ok(path)
 }
