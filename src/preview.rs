@@ -96,7 +96,10 @@ impl HoverPreview {
         pick_stream_from(&candidates, through_server, server_base)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the app's main loop calls it with these, and nothing else does"
+    )]
     pub fn tick(
         &mut self,
         ctx: &egui::Context,
