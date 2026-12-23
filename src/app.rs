@@ -357,7 +357,9 @@ pub struct App {
     /// Kept while this window has the library open.
     pub alone: Option<crate::vault::Alone>,
     /// When a key or the mouse was last used.
-    pub touched: Instant,
+    pub touched: crate::lock::Since,
+    /// The time of the input that was looked at last.
+    pub input_at: f64,
     pub discord: crate::discord::Discord,
     pub discord_input: String,
     pub keeper: crate::kept::Keeper,
@@ -584,7 +586,8 @@ impl App {
             lock_now: false,
             pass: Default::default(),
             alone,
-            touched: Instant::now(),
+            touched: crate::lock::Since::now(),
+            input_at: 0.0,
             discord: Default::default(),
             discord_input: st_init.discord_app.clone(),
             keeper: Default::default(),

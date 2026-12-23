@@ -445,7 +445,14 @@ impl eframe::App for Root {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.listen(ctx);
         match &mut self.state {
-            State::Open(app) => app.logic(ctx, frame),
+            State::Open(app) => {
+                app.logic(ctx, frame);
+                // Here and not only where it is drawn, or a covered window would stay open.
+                if app.lock_now && app.store.has_password() {
+                    self.lock(ctx);
+                    ctx.request_repaint();
+                }
+            }
             State::Locked(_) if self.opts.screenshot.is_some() => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
                 ctx.request_repaint();
@@ -525,6 +532,63 @@ impl PassForm {
 impl Drop for PassForm {
     fn drop(&mut self) {
         self.wipe();
+    }
+}
+
+/// Whether "Lock by itself" is due after so long without a touch. While something plays or is
+/// fetched only time asleep counts, because then nobody was watching either.
+fn is_due(limit: Duration, awake: Duration, passed: Duration, busy: bool) -> bool {
+    if busy {
+        passed.saturating_sub(awake) >= limit
+    } else {
+        passed.max(awake) >= limit
+    }
+}
+
+/// Seconds on a clock that goes on while the computer sleeps.
+fn real_seconds() -> f64 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) } == 0 {
+            return t.tv_sec as f64 + t.tv_nsec as f64 / 1e9;
+        }
+    }
+    crate::util::now_ms() as f64 / 1000.0
+}
+
+/// A moment, and how long ago it was with the time asleep, which `Instant` leaves out.
+#[derive(Clone, Copy, Debug)]
+pub struct Since {
+    awake: Instant,
+    real: f64,
+}
+
+impl Since {
+    pub fn now() -> Self {
+        Self {
+            awake: Instant::now(),
+            real: real_seconds(),
+        }
+    }
+
+    pub fn awake(&self) -> Duration {
+        self.awake.elapsed()
+    }
+
+    pub fn passed(&self) -> Duration {
+        // The clock of the day can be set back.
+        let real = (real_seconds() - self.real).max(0.0);
+        Duration::try_from_secs_f64(real)
+            .unwrap_or_default()
+            .max(self.awake())
+    }
+
+    /// As it would be if the computer had slept for so long since then.
+    #[cfg(test)]
+    pub fn after_sleeping(mut self, seconds: f64) -> Self {
+        self.real -= seconds;
+        self
     }
 }
 
@@ -840,26 +904,49 @@ impl App {
         if after == 0 || !self.store.has_password() {
             return;
         }
-        let touched = ctx.input(|i| !i.events.is_empty() || i.pointer.any_down());
+        let limit = Duration::from_secs(after as u64 * 60);
         let s = self.status();
         let playing = self.watch.is_some() && s.loaded && !s.paused && !s.ended;
-        if touched || playing || self.downloads.busy() {
-            self.touched = Instant::now();
-        }
-        let limit = Duration::from_secs(after as u64 * 60);
-        let idle = self.touched.elapsed();
-        if idle >= limit {
+        let busy = playing || self.downloads.busy();
+        // Before a new touch counts: the one that wakes the computer comes too late.
+        if is_due(limit, self.touched.awake(), self.touched.passed(), busy) {
             self.lock_now = true;
             ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(limit - idle + Duration::from_millis(50));
+            return;
         }
+        // A covered window isn't drawn, and still holds the input from when it last was.
+        let (time, touched) = ctx.input(|i| (i.time, !i.events.is_empty() || i.pointer.any_down()));
+        let new = std::mem::replace(&mut self.input_at, time) != time;
+        if busy || (touched && new) {
+            self.touched = Since::now();
+        }
+        let left = limit.saturating_sub(self.touched.passed());
+        // Not in one go: a timer stands still while the computer sleeps.
+        ctx.request_repaint_after(left.min(Duration::from_secs(10)) + Duration::from_millis(50));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_asleep_counts_for_locking() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert!(!is_due(min(10), min(9), min(9), false));
+        assert!(is_due(min(10), min(10), min(10), false));
+        assert!(is_due(min(10), min(1), min(600), false), "slept");
+        // A film goes on for hours without a touch, but not while the lid is closed.
+        assert!(!is_due(min(10), min(120), min(120), true));
+        assert!(is_due(min(10), min(0), min(600), true));
+
+        let t = Since::now();
+        assert!(t.passed() < min(1));
+        let slept = t.after_sleeping(3600.0);
+        assert!(slept.passed() >= min(59) && slept.awake() < min(1));
+        // The clock was set back.
+        assert!(t.after_sleeping(-3600.0).passed() < min(1));
+    }
 
     #[test]
     fn guessing_gets_slower() {

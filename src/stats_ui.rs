@@ -1,6 +1,7 @@
 //! Counting what is watched, the Stats page, and the limits and breaks people set themselves.
 
 use crate::app::{cx, App, Dialog};
+use crate::lock::Since;
 use crate::motion;
 use crate::rows::*;
 use crate::stats::{self, Tally};
@@ -28,7 +29,7 @@ pub struct Usage {
     scroll: Option<(u64, f32)>,
     /// Seconds watched since the last break, and when that last grew.
     stretch: f64,
-    played_at: Option<Instant>,
+    played_at: Option<Since>,
     /// Seconds allowed on top of today's limits (everything, Shorts) and the day that is for.
     more: (i64, [f64; 2]),
     pub range: usize,
@@ -48,6 +49,15 @@ impl Default for Usage {
             played_at: None,
             more: (0, [0.0; 2]),
             range: 1,
+        }
+    }
+}
+
+impl Usage {
+    /// Begins a new stretch if the last one was long enough ago.
+    fn rest(&mut self) {
+        if self.played_at.is_some_and(|t| t.passed() > REST) {
+            self.stretch = 0.0;
         }
     }
 }
@@ -292,8 +302,10 @@ impl App {
                 (u.played, u.counted) = (0.0, false);
             }
             u.played += dt;
+            // Also time asleep, which has to be looked at before this moment takes its place.
+            u.rest();
             u.stretch += dt;
-            u.played_at = Some(now);
+            u.played_at = Some(Since::now());
             kind = if shorts_page || crate::api::is_short(v) {
                 stats::SHORT
             } else if v.live {
@@ -324,9 +336,7 @@ impl App {
             }
             ctx.request_repaint_after(Duration::from_secs(5));
         }
-        if u.played_at.is_some_and(|t| now - t > REST) {
-            u.stretch = 0.0;
-        }
+        u.rest();
         if now - u.flushed > Duration::from_secs(15) {
             self.keep_usage();
         }
@@ -847,6 +857,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_night_asleep_is_a_break() {
+        let mut u = Usage {
+            stretch: 2400.0,
+            played_at: Some(Since::now()),
+            ..Default::default()
+        };
+        u.rest();
+        assert_eq!(u.stretch, 2400.0);
+        u.played_at = u.played_at.map(|t| t.after_sleeping(8.0 * 3600.0));
+        u.rest();
+        assert_eq!(u.stretch, 0.0);
+    }
 
     #[test]
     fn the_chart_never_has_too_many_lines() {
