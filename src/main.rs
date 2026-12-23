@@ -4,6 +4,7 @@ mod ahead;
 mod alerts;
 mod api;
 mod app;
+mod bidi;
 mod bridge;
 mod chat;
 mod db;
@@ -11,6 +12,7 @@ mod dearrow;
 mod discord;
 mod downloads;
 mod downloads_ui;
+mod focus;
 #[cfg(test)]
 mod fuzz;
 mod images;

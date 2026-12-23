@@ -845,7 +845,7 @@ impl App {
             let key = Id::unique(("tab", id));
             let left = match self.tab_drag.zip(pointer).filter(|(d, _)| d.0 == id) {
                 Some(((_, grab), p)) => {
-                    let x = (p.x - grab).clamp(row.left(), row.right() - w);
+                    let x = between(p.x - grab, row.left(), row.right() - w);
                     let to = lay.place(i, x + w / 2.0 - begin);
                     if to != i {
                         moved = Some((i, to));

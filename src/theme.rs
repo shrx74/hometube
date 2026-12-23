@@ -340,6 +340,7 @@ pub fn install_fonts(ctx: &Context) {
 }
 
 pub fn apply(ctx: &Context, pal: &Pal) {
+    crate::focus::install(ctx);
     let mut v = if pal.dark {
         egui::Visuals::dark()
     } else {
@@ -415,7 +416,7 @@ pub fn galley(p: &Painter, text: &str, s: &TextSpec) -> Arc<Galley> {
         break_anywhere: s.rows == 1,
         overflow_character: Some('…'),
     };
-    p.layout_job(job)
+    crate::bidi::lay(p, job).galley
 }
 
 /// Draws text with its top left corner at `pos` and says how much room it took.

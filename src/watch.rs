@@ -374,6 +374,23 @@ const FAST: f32 = 2.0;
 
 const WHITE: Color32 = Color32::WHITE;
 
+/// Where a video goes on when its stream is started again. One that never began has no place yet,
+/// except where it was meant to begin.
+fn goes_on_at(s: &Status, start: f64) -> f64 {
+    if s.loaded {
+        s.pos
+    } else {
+        start
+    }
+}
+
+/// Where the middle of the preview above the seek bar goes: over the pointer, but inside the
+/// picture. A Short in a low window is narrower than the preview itself.
+fn preview_middle(pointer: f32, wide: f32, screen: Rect) -> f32 {
+    let edge = wide / 2.0 + 12.0;
+    between(pointer, screen.left() + edge, screen.right() - edge)
+}
+
 fn glass(ui: &Ui, rect: Rect, strong: bool) {
     ui.painter().rect_filled(
         rect,
@@ -777,6 +794,20 @@ impl App {
             }
         }
         true
+    }
+
+    /// The person chose another quality or sound: the same video from the same place, and still
+    /// paused if it was.
+    fn start_stream_again(&mut self, ctx: &egui::Context) {
+        let s = self.status();
+        let Some(w) = &mut self.watch else { return };
+        w.tried.clear();
+        w.problem = None;
+        let at = goes_on_at(&s, w.start);
+        self.start_stream(ctx, at);
+        if let Some(e) = self.engine.as_ref().filter(|_| s.paused && !s.ended) {
+            e.set_paused(true);
+        }
     }
 
     /// Starts the best stream that hasn't failed yet, from `at` seconds.
@@ -1392,25 +1423,17 @@ impl App {
     }
 
     pub fn choose_audio_track(&mut self, ctx: &egui::Context, idx: usize) {
-        let at = self.status().pos;
         if let Some(w) = &mut self.watch {
-            w.tried.clear();
             w.audio_track = Some(idx);
-            w.problem = None;
         }
-        self.start_stream(ctx, at);
+        self.start_stream_again(ctx);
     }
 
     pub fn toggle_audio_only(&mut self, ctx: &egui::Context) {
         let on = !self.store.data.settings.audio_only;
         self.store.data.settings.audio_only = on;
         self.store.touch();
-        let at = self.status().pos;
-        if let Some(w) = &mut self.watch {
-            w.tried.clear();
-            w.problem = None;
-        }
-        self.start_stream(ctx, at);
+        self.start_stream_again(ctx);
         self.toast(if on {
             "Audio-only mode on"
         } else {
@@ -1450,13 +1473,10 @@ impl App {
     }
 
     pub fn choose_quality(&mut self, ctx: &egui::Context, q: Quality) {
-        let at = self.status().pos;
         if let Some(w) = &mut self.watch {
-            w.tried.clear();
             w.current = Some(q);
-            w.problem = None;
         }
-        self.start_stream(ctx, at);
+        self.start_stream_again(ctx);
     }
 
     pub fn choose_caption(&mut self, ctx: &egui::Context, which: Option<usize>) {
@@ -2117,9 +2137,8 @@ impl App {
             _ => {}
         }
         if renew || retry {
-            // One that never began has no place yet, except where it was meant to begin.
             let from = self.watch.as_ref().map_or(0.0, |w| w.start);
-            let at = if s.loaded { s.pos } else { from };
+            let at = goes_on_at(&s, from);
             if renew {
                 self.renew(ctx, at);
             } else {
@@ -2700,7 +2719,8 @@ impl App {
         let round_button = |ui: &mut Ui, x: f32, ic, tip: &str| {
             let at = pos2(x + 20.0, mid);
             let area = Rect::from_center_size(at, Vec2::splat(40.0));
-            let r = hit(ui, area, ("ctl", tip.len(), x as i32));
+            // Not by its name: "Pause" turns into "Play" when it is pressed, and stays chosen.
+            let r = hit(ui, area, ("ctl", (x - rect.left()) as i32));
             glass(ui, area, r.hovered());
             icon(ui.painter(), at, ic, 26.0, WHITE);
             r.on_hover_text(tip)
@@ -3131,15 +3151,13 @@ impl App {
             .watch
             .as_ref()
             .and_then(|w| w.previews.ready())
-            .and_then(|p| p.iter().find(|p| h >= p.from && h < p.to).cloned());
+            .and_then(|p| p.iter().find(|p| h >= p.from && h < p.to).cloned())
+            .filter(|p| p.rect.iter().all(|n| n.is_finite()));
         let size = shot
             .as_ref()
             .map(|p| vec2(p.rect[2], p.rect[3]) * (176.0 / p.rect[2].max(1.0)))
             .unwrap_or(vec2(60.0, 0.0));
-        let cx = x_of(h).clamp(
-            screen.left() + size.x / 2.0 + 12.0,
-            screen.right() - size.x / 2.0 - 12.0,
-        );
+        let cx = preview_middle(x_of(h), size.x, screen);
         let mut y = bar.top() - 34.0;
         let line = |text: &str, y: f32, bold: bool| {
             let g = galley(
@@ -3552,6 +3570,7 @@ impl App {
             .auto_shrink(false)
             .show(ui, |ui| {
                 self.nudge_page(ui, view.height());
+                crate::focus::follow(ui);
                 ui.set_width(view.width());
                 let left = ui.min_rect().left();
                 let mut y = ui.cursor().top();
@@ -4888,15 +4907,13 @@ impl App {
             self.flip_armed = false;
             step = if wheel < 0.0 { 1 } else { -1 };
         }
-        if !ctx.egui_wants_keyboard_input() {
-            ui.input(|i| {
-                if i.key_pressed(egui::Key::ArrowDown) {
-                    step = 1;
+        if !ctx.text_edit_focused() {
+            for (key, by) in [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, -1)] {
+                let taken = crate::focus::takes(&ctx, key, egui::Modifiers::NONE);
+                if !taken && ui.input(|i| i.key_pressed(key)) {
+                    step = by;
                 }
-                if i.key_pressed(egui::Key::ArrowUp) {
-                    step = -1;
-                }
-            });
+            }
         }
         if step != 0 {
             self.last_flip = now;
@@ -5136,6 +5153,29 @@ fn comment_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_fits_over_a_narrow_short() {
+        let at = |w: f32| Rect::from_min_size(pos2(175.0, 40.0), vec2(w, 300.0));
+        // A Short in the lowest window: 169 wide, and the preview is 176.
+        assert_eq!(preview_middle(200.0, 176.0, at(168.75)), 259.375);
+        // Enough room: over the pointer, and never past the edges.
+        assert_eq!(preview_middle(400.0, 176.0, at(500.0)), 400.0);
+        assert_eq!(preview_middle(180.0, 176.0, at(500.0)), 275.0);
+        assert_eq!(preview_middle(660.0, 176.0, at(500.0)), 575.0);
+        // A preview list full of nonsense.
+        preview_middle(400.0, f32::NAN, at(500.0));
+        preview_middle(f32::NAN, 176.0, at(500.0));
+    }
+    #[test]
+    fn a_choice_made_too_early_keeps_the_place() {
+        let mut s = Status::default();
+        assert_eq!(goes_on_at(&s, 754.0), 754.0);
+        // Once it plays, its own place counts.
+        s.loaded = true;
+        s.pos = 760.5;
+        assert_eq!(goes_on_at(&s, 754.0), 760.5);
+    }
 
     fn with(n: usize, live: bool) -> Result<Details, String> {
         let mut d = Details {

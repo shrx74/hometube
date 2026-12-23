@@ -1123,7 +1123,7 @@ pub fn saved_field_row(
 /// The space around the letters belongs to a field too: true when it was pressed there.
 /// Call it before the letters are put in, so that they come first.
 pub fn field_edge(ui: &Ui, at: Rect) -> bool {
-    ui.interact(at, ui.scope_id().with("edge"), Sense::click())
+    ui.interact(at, ui.scope_id().with("edge"), Sense::CLICK)
         .on_hover_cursor(CursorIcon::Text)
         .clicked()
 }
