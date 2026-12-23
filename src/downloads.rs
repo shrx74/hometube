@@ -4191,17 +4191,12 @@ says() {{ printf '\001M{{"title":"Talk","filepath":"%s"}}\n' "$1"; }}
 
     #[cfg(unix)]
     #[test]
-    fn a_part_with_a_hole_is_not_a_finished_download() {
+    fn a_download_with_a_hole_is_not_finished() {
         let base = empty("hole");
         let root = base.join("downloads");
-        let part = DlOptions {
-            from: "0:05".into(),
-            to: "0:50".into(),
-            ..Default::default()
-        };
         let script = r#"echo '[hls @ 0x1] Segment 5 of playlist 0 failed too many times, skipping' >&2
 echo x > "$dir/Talk.mp4"; says "$dir/Talk.mp4""#;
-        let d = download_with(&base, &root, part, script);
+        let d = download_with(&base, &root, DlOptions::default(), script);
         let jobs = d.jobs();
         assert_eq!(jobs[0].error, PIECE_MISSING);
         assert!(
