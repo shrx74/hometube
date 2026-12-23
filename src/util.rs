@@ -75,17 +75,22 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// Unix time → "Dec 21, 2026"
-pub fn date(t: i64) -> String {
+/// Unix time → year, month (1 to 12) and day of the month.
+pub fn calendar(t: i64) -> (i64, i64, i64) {
+    // Days since 1 March of the year 0, so that a leap day comes last.
     let z = t.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
+    let month = (mp + 2) % 12 + 1;
     let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + (month <= 2) as i64;
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// Unix time → "Dec 21, 2026"
+pub fn date(t: i64) -> String {
+    let (year, month, day) = calendar(t);
     format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
 }
 
@@ -272,15 +277,17 @@ impl<T, E> MayFail for Result<T, E> {
 }
 
 /// Best-effort Unix `0o600` permission hardening for files containing private user data or keys.
+#[cfg(unix)]
 pub fn restrict_private_file(path: &std::path::Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).may_fail(
+        "some of the files it is asked for aren't there, and some disks know no permissions",
+    );
 }
+
+/// On Windows the person's own folders are closed to others already.
+#[cfg(not(unix))]
+pub fn restrict_private_file(_path: &std::path::Path) {}
 
 /// Writes `bytes` to `path` with Unix mode `0o600` (also tightening permissions if the file already existed).
 pub fn write_private_file(path: &std::path::Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
@@ -315,8 +322,13 @@ pub fn local(t: i64) -> i64 {
     #[cfg(unix)]
     {
         let at = t as libc::time_t;
+        // SAFETY: a `tm` is numbers and one pointer that may be null, so all zeros is a valid one.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        if !unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
+        // SAFETY: both pointers are to variables that live until after the call, and it writes to
+        // nothing but `tm`. It reads the variable TZ, which the app never changes: `net.rs` takes
+        // others out, but before any thread is started.
+        let known = !unsafe { libc::localtime_r(&at, &mut tm) }.is_null();
+        if known {
             return t + tm.tm_gmtoff as i64;
         }
     }
