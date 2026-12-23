@@ -1,0 +1,246 @@
+//! The video player and the page around it.
+
+mod captions;
+mod comments;
+mod controls;
+mod menus;
+mod opening;
+mod page;
+mod player;
+mod playing;
+mod queue;
+mod shorts;
+
+use crate::api::*;
+use crate::chat::LiveChat;
+use crate::live::Live;
+use crate::mpv::{Player, Status};
+use crate::sponsor::Segment;
+use eframe::egui::{TextureHandle, TextureId};
+use egui_material_icons::MaterialIcon;
+use std::collections::HashMap;
+
+pub const SPEEDS: [f32; 11] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    Page,
+    Theater,
+    Full,
+    Mini,
+    Short,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Menu {
+    Main,
+    Speed,
+    Quality,
+    Audio,
+    Captions,
+    Sleep,
+}
+
+/// The sleep timer: pause at a moment (app clock seconds), or when this video ends.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sleep {
+    At(f64),
+    EndOfVideo,
+}
+
+#[derive(Default)]
+pub struct Replies {
+    open: bool,
+    list: Vec<Comment>,
+    next: Option<String>,
+    busy: Option<Fetch<CommentPage>>,
+    failed: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum PendingCaption {
+    #[allow(dead_code)]
+    Url(String, String),
+    File(std::path::PathBuf, String),
+}
+
+#[derive(Default)]
+pub struct Watch {
+    pub video: Video,
+    pub details: Load<Details>,
+    pub queue: Vec<Video>,
+    pub queue_title: String,
+    pub queue_at: usize,
+    start: f64,
+    started: bool,
+    current: Option<Quality>,
+    audio_track: Option<usize>,
+    tried: Vec<String>,
+    pub caption: Option<usize>,
+    pub is_local: bool,
+    pub sub_job: Option<Fetch<crate::subtitles::SubFetchResult>>,
+    pub sub_active: Option<crate::subtitles::SubFetchResult>,
+    pub sub_attempted: std::collections::HashSet<String>,
+    pub sub_wanted: bool,
+    /// The transcript panel, when open: (start seconds, line).
+    pub transcript: Option<Load<Vec<(f64, String)>>>,
+    previews: Load<Vec<Preview>>,
+    comments: Vec<Comment>,
+    comment_total: Option<i64>,
+    comment_next: Option<String>,
+    comment_busy: Option<Fetch<CommentPage>>,
+    comment_error: Option<String>,
+    comments_asked: bool,
+    newest: bool,
+    replies: HashMap<String, Replies>,
+    open_comments: std::collections::HashSet<usize>,
+    desc_open: bool,
+    related_filter: usize,
+    problem: Option<String>,
+    ended_at: Option<f64>,
+    stay: bool,
+    segments: Load<Vec<Segment>>,
+    /// Segments the person asked to see after all.
+    kept: std::collections::HashSet<usize>,
+    /// The last segment that was jumped over, and when.
+    skipped: Option<(usize, f64)>,
+    /// User toggled "Show original title/thumbnail" for DeArrow on this watch page.
+    show_original_branding: bool,
+    chat: Option<LiveChat>,
+    live: Live,
+    /// Opened again by itself because the livestream broke off.
+    rejoined: bool,
+    /// Paused because a video in another tab took over; goes on when its tab is looked at.
+    pub held: bool,
+    /// Its player went to another tab: where it was, and whether it goes on by itself.
+    asleep: Option<(f64, bool)>,
+    /// Waits for the person once it has loaded.
+    pub begin_paused: bool,
+    /// The answer about the video has been looked at, and what follows from it was done.
+    met: bool,
+    /// The answer was asked for before the video was opened, from the server alone.
+    guessed: bool,
+    /// The person said that YouTube itself may be asked for this one.
+    agreed: bool,
+    /// The addresses being played: the picture (or everything) and the sound.
+    playing: Vec<String>,
+    /// New addresses on their way because the old ones were turned away, the place to go on
+    /// from, and when that last happened.
+    renewal: Option<(Fetch<Details>, f64)>,
+    renewed: Option<f64>,
+    /// Subtitles to fetch once the video itself has begun: (language, may use yt-dlp).
+    sub_later: Option<(String, bool)>,
+    /// The little pictures above the seek bar, also fetched after that.
+    previews_later: Option<String>,
+    /// When its addresses were asked for (seconds since 1970); they run out after some hours.
+    asked_at: i64,
+}
+
+const FROM_YOUTUBE: &str = "Get it from YouTube";
+
+const NOT_FROM_YOUTUBE: &str = "This stream isn't available from your server, and Privacy settings say never to contact YouTube directly.";
+
+impl Watch {
+    /// Pauses for another tab. Something the person paused stays theirs to start again.
+    pub fn hold(&mut self, player: Option<&Player>) {
+        if self.held || self.asleep.is_some() || self.problem.is_some() {
+            return;
+        }
+        let Some(e) = player.filter(|_| self.started) else {
+            // Not begun yet: that then waits until its tab is looked at.
+            self.held = true;
+            return;
+        };
+        let s = e.status();
+        if s.ended || !s.paused {
+            e.set_paused(true);
+            self.held = true;
+        }
+    }
+
+    /// Remembers its place, so its player can go to another tab.
+    pub fn doze(&mut self, s: &Status) {
+        if self.started && self.asleep.is_none() && self.problem.is_none() {
+            let at = if s.ended {
+                0.0
+            } else if s.loaded {
+                s.pos
+            } else {
+                self.start
+            };
+            self.asleep = Some((at, std::mem::take(&mut self.held) && !s.ended));
+        }
+    }
+
+    /// Where it is, or where it will go on.
+    pub fn place(&self, player: Option<&Player>) -> f64 {
+        if let Some((at, _)) = self.asleep {
+            return at;
+        }
+        match player.map(|p| p.status()) {
+            Some(s) if self.started && s.ended => 0.0,
+            Some(s) if self.started && s.loaded => s.pos,
+            _ => self.start,
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        self.problem.is_some()
+    }
+
+    /// Whether the way out is to get it from YouTube, and that wasn't tried yet.
+    fn asks(&self) -> bool {
+        !self.agreed && self.details.ready().is_some_and(|d| d.ask)
+    }
+}
+
+pub struct Screen {
+    tex: Option<TextureHandle>,
+    gl_tex: Option<(TextureId, [usize; 2])>,
+    moved: f64,
+    pub menu: Option<Menu>,
+    pub drag: Option<f64>,
+    flash: Option<(MaterialIcon, f64)>,
+    pub looping: bool,
+    sponsor_muted: bool,
+    /// The subtitles' bottom margin last given to the player (raised above the controls).
+    sub_margin: i32,
+}
+
+impl Screen {
+    /// Lets go of the picture when its player goes to another tab.
+    pub fn blank(&mut self) {
+        self.tex = None;
+        self.gl_tex = None;
+        self.menu = None;
+        self.drag = None;
+        self.sponsor_muted = false;
+        self.sub_margin = 22;
+    }
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            tex: None,
+            gl_tex: None,
+            moved: -10.0,
+            menu: None,
+            drag: None,
+            flash: None,
+            looping: false,
+            sponsor_muted: false,
+            sub_margin: 22,
+        }
+    }
+}
+
+/// Space is held down.
+#[derive(Clone, Copy)]
+pub struct Held {
+    since: f64,
+    /// Long enough for the video to go faster.
+    fast: bool,
+    /// It was paused before, and will be again.
+    paused: bool,
+}
