@@ -49,21 +49,10 @@ const fn rgb(hex: u32) -> Color32 {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-const fn make_pal(
-    dark: bool,
-    bg: u32,
-    card: u32,
-    fill: u32,
-    fill_hover: u32,
-    menu: u32,
-    line: u32,
-    text: u32,
-    sub: u32,
-    link: u32,
-    red: u32,
-    field: u32,
-) -> Pal {
+/// The colours of a theme: page, card, button, button under the pointer, menu, line, text, quieter
+/// text, link, red, and the inside of a field.
+const fn make_pal(dark: bool, colors: [u32; 11]) -> Pal {
+    let [bg, card, fill, fill_hover, menu, line, text, sub, link, red, field] = colors;
     Pal {
         dark,
         bg: rgb(bg),
@@ -91,8 +80,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "YouTube Dark",
         dark: true,
         pal: make_pal(
-            true, 0x0f0f0f, 0x1a1a1a, 0x272727, 0x3f3f3f, 0x282828, 0x3a3a3a, 0xf1f1f1, 0xaaaaaa,
-            0x3ea6ff, 0xff0033, 0x121212,
+            true,
+            [
+                0x0f0f0f, 0x1a1a1a, 0x272727, 0x3f3f3f, 0x282828, 0x3a3a3a, 0xf1f1f1, 0xaaaaaa,
+                0x3ea6ff, 0xff0033, 0x121212,
+            ],
         ),
     },
     ThemePreset {
@@ -100,8 +92,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "YouTube Light",
         dark: false,
         pal: make_pal(
-            false, 0xffffff, 0xf9f9f9, 0xf2f2f2, 0xe0e0e0, 0xffffff, 0xe0e0e0, 0x0f0f0f, 0x606060,
-            0x065fd4, 0xff0033, 0xffffff,
+            false,
+            [
+                0xffffff, 0xf9f9f9, 0xf2f2f2, 0xe0e0e0, 0xffffff, 0xe0e0e0, 0x0f0f0f, 0x606060,
+                0x065fd4, 0xff0033, 0xffffff,
+            ],
         ),
     },
     ThemePreset {
@@ -109,8 +104,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "AMOLED Black",
         dark: true,
         pal: make_pal(
-            true, 0x000000, 0x101010, 0x1c1c1c, 0x2e2e2e, 0x161616, 0x282828, 0xf5f5f5, 0x9e9e9e,
-            0x3ea6ff, 0xff0033, 0x080808,
+            true,
+            [
+                0x000000, 0x101010, 0x1c1c1c, 0x2e2e2e, 0x161616, 0x282828, 0xf5f5f5, 0x9e9e9e,
+                0x3ea6ff, 0xff0033, 0x080808,
+            ],
         ),
     },
     ThemePreset {
@@ -118,8 +116,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Catppuccin Mocha",
         dark: true,
         pal: make_pal(
-            true, 0x1e1e2e, 0x181825, 0x313244, 0x45475a, 0x242438, 0x45475a, 0xcdd6f4, 0xa6adc8,
-            0xcba6f7, 0xf38ba8, 0x11111b,
+            true,
+            [
+                0x1e1e2e, 0x181825, 0x313244, 0x45475a, 0x242438, 0x45475a, 0xcdd6f4, 0xa6adc8,
+                0xcba6f7, 0xf38ba8, 0x11111b,
+            ],
         ),
     },
     ThemePreset {
@@ -127,8 +128,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Catppuccin Macchiato",
         dark: true,
         pal: make_pal(
-            true, 0x24273a, 0x1e2030, 0x363a4f, 0x494d64, 0x2a2e45, 0x494d64, 0xcad3f5, 0xa5adcb,
-            0xc6a0f6, 0xed8796, 0x181926,
+            true,
+            [
+                0x24273a, 0x1e2030, 0x363a4f, 0x494d64, 0x2a2e45, 0x494d64, 0xcad3f5, 0xa5adcb,
+                0xc6a0f6, 0xed8796, 0x181926,
+            ],
         ),
     },
     ThemePreset {
@@ -136,8 +140,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Catppuccin Frappé",
         dark: true,
         pal: make_pal(
-            true, 0x303446, 0x292c3c, 0x414559, 0x51576d, 0x363a4f, 0x51576d, 0xc6d0f5, 0xa5adce,
-            0xca9ee6, 0xe78284, 0x232634,
+            true,
+            [
+                0x303446, 0x292c3c, 0x414559, 0x51576d, 0x363a4f, 0x51576d, 0xc6d0f5, 0xa5adce,
+                0xca9ee6, 0xe78284, 0x232634,
+            ],
         ),
     },
     ThemePreset {
@@ -145,8 +152,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Catppuccin Latte",
         dark: false,
         pal: make_pal(
-            false, 0xeff1f5, 0xe6e9ef, 0xdce0e8, 0xccd0da, 0xf5f7fa, 0xbcc0cc, 0x4c4f69, 0x6c6f85,
-            0x8839ef, 0xd20f39, 0xffffff,
+            false,
+            [
+                0xeff1f5, 0xe6e9ef, 0xdce0e8, 0xccd0da, 0xf5f7fa, 0xbcc0cc, 0x4c4f69, 0x6c6f85,
+                0x8839ef, 0xd20f39, 0xffffff,
+            ],
         ),
     },
     ThemePreset {
@@ -154,8 +164,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Dracula",
         dark: true,
         pal: make_pal(
-            true, 0x282a36, 0x21222c, 0x383a59, 0x44475a, 0x2c2f3f, 0x44475a, 0xf8f8f2, 0xb6b8d6,
-            0xbd93f9, 0xff5555, 0x1e1f29,
+            true,
+            [
+                0x282a36, 0x21222c, 0x383a59, 0x44475a, 0x2c2f3f, 0x44475a, 0xf8f8f2, 0xb6b8d6,
+                0xbd93f9, 0xff5555, 0x1e1f29,
+            ],
         ),
     },
     ThemePreset {
@@ -163,8 +176,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Nord",
         dark: true,
         pal: make_pal(
-            true, 0x2e3440, 0x272c36, 0x3b4252, 0x4c566a, 0x323947, 0x434c5e, 0xeceff4, 0xb8c2d6,
-            0x88c0d0, 0xbf616a, 0x242933,
+            true,
+            [
+                0x2e3440, 0x272c36, 0x3b4252, 0x4c566a, 0x323947, 0x434c5e, 0xeceff4, 0xb8c2d6,
+                0x88c0d0, 0xbf616a, 0x242933,
+            ],
         ),
     },
     ThemePreset {
@@ -172,8 +188,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Tokyo Night",
         dark: true,
         pal: make_pal(
-            true, 0x1a1b26, 0x16161e, 0x24283b, 0x343b58, 0x1f2335, 0x3b4261, 0xc0caf5, 0x9aa5ce,
-            0x7aa2f7, 0xf7768e, 0x13141c,
+            true,
+            [
+                0x1a1b26, 0x16161e, 0x24283b, 0x343b58, 0x1f2335, 0x3b4261, 0xc0caf5, 0x9aa5ce,
+                0x7aa2f7, 0xf7768e, 0x13141c,
+            ],
         ),
     },
     ThemePreset {
@@ -181,8 +200,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Gruvbox Dark",
         dark: true,
         pal: make_pal(
-            true, 0x282828, 0x1d2021, 0x3c3836, 0x504945, 0x32302f, 0x504945, 0xebdbb2, 0xbdae93,
-            0xfabd2f, 0xfb4934, 0x1d2021,
+            true,
+            [
+                0x282828, 0x1d2021, 0x3c3836, 0x504945, 0x32302f, 0x504945, 0xebdbb2, 0xbdae93,
+                0xfabd2f, 0xfb4934, 0x1d2021,
+            ],
         ),
     },
     ThemePreset {
@@ -190,8 +212,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Rosé Pine",
         dark: true,
         pal: make_pal(
-            true, 0x191724, 0x1f1d2e, 0x26233a, 0x403d52, 0x211f32, 0x403d52, 0xe0def4, 0x908caa,
-            0xc4a7e7, 0xeb6f92, 0x14121d,
+            true,
+            [
+                0x191724, 0x1f1d2e, 0x26233a, 0x403d52, 0x211f32, 0x403d52, 0xe0def4, 0x908caa,
+                0xc4a7e7, 0xeb6f92, 0x14121d,
+            ],
         ),
     },
     ThemePreset {
@@ -199,8 +224,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Rosé Pine Dawn",
         dark: false,
         pal: make_pal(
-            false, 0xfaf4ed, 0xfffaf3, 0xf2e9e1, 0xdfdad9, 0xfffaf3, 0xdfdad9, 0x575279, 0x797593,
-            0x907aa9, 0xb4637a, 0xffffff,
+            false,
+            [
+                0xfaf4ed, 0xfffaf3, 0xf2e9e1, 0xdfdad9, 0xfffaf3, 0xdfdad9, 0x575279, 0x797593,
+                0x907aa9, 0xb4637a, 0xffffff,
+            ],
         ),
     },
     ThemePreset {
@@ -208,8 +236,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "One Dark",
         dark: true,
         pal: make_pal(
-            true, 0x282c34, 0x21252b, 0x323842, 0x3e4451, 0x2c313a, 0x3e4451, 0xd7dae0, 0x9da5b4,
-            0x61afef, 0xe06c75, 0x1e2127,
+            true,
+            [
+                0x282c34, 0x21252b, 0x323842, 0x3e4451, 0x2c313a, 0x3e4451, 0xd7dae0, 0x9da5b4,
+                0x61afef, 0xe06c75, 0x1e2127,
+            ],
         ),
     },
     ThemePreset {
@@ -217,8 +248,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Solarized Dark",
         dark: true,
         pal: make_pal(
-            true, 0x002b36, 0x073642, 0x0e424f, 0x175363, 0x073642, 0x1c5563, 0xeee8d5, 0x93a1a1,
-            0x268bd2, 0xdc322f, 0x00212b,
+            true,
+            [
+                0x002b36, 0x073642, 0x0e424f, 0x175363, 0x073642, 0x1c5563, 0xeee8d5, 0x93a1a1,
+                0x268bd2, 0xdc322f, 0x00212b,
+            ],
         ),
     },
     ThemePreset {
@@ -226,8 +260,11 @@ pub const THEMES: [ThemePreset; 16] = [
         name: "Everforest Dark",
         dark: true,
         pal: make_pal(
-            true, 0x2d353b, 0x272e33, 0x374145, 0x475258, 0x343f44, 0x475258, 0xd3c6aa, 0x9da9a0,
-            0xa7c080, 0xe67e80, 0x232a2e,
+            true,
+            [
+                0x2d353b, 0x272e33, 0x374145, 0x475258, 0x343f44, 0x475258, 0xd3c6aa, 0x9da9a0,
+                0xa7c080, 0xe67e80, 0x232a2e,
+            ],
         ),
     },
 ];
@@ -452,22 +489,6 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_all_presets_and_accent_overrides() {
-        for preset in THEMES {
-            let p = Pal::for_theme(preset.id, 0);
-            assert_eq!(p.dark, preset.dark);
-            assert_eq!(p.bg, preset.pal.bg);
-        }
-        let custom = Pal::for_theme("catppuccin-mocha", 4);
-        assert_eq!(custom.link, ACCENTS[4].1.unwrap());
-    }
-}
-
 /// The same theme family in the other brightness, for Light/Dark/System switching.
 pub fn counterpart(id: &str, dark: bool) -> &'static str {
     if let Some(t) = THEMES.iter().find(|t| t.id == id && t.dark == dark) {
@@ -493,8 +514,19 @@ pub fn counterpart(id: &str, dark: bool) -> &'static str {
 }
 
 #[cfg(test)]
-mod counterpart_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_all_presets_and_accent_overrides() {
+        for preset in THEMES {
+            let p = Pal::for_theme(preset.id, 0);
+            assert_eq!(p.dark, preset.dark);
+            assert_eq!(p.bg, preset.pal.bg);
+        }
+        let custom = Pal::for_theme("catppuccin-mocha", 4);
+        assert_eq!(custom.link, ACCENTS[4].1.unwrap());
+    }
 
     #[test]
     fn pairs_light_and_dark_themes() {
