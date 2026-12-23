@@ -519,7 +519,7 @@ fn decode(bytes: &[u8], max: u32) -> Option<ColorImage> {
     })
     .ok()??;
     // No picture here is that narrow, and graphics chips refuse what is too long.
-    if img.width() < 8 || img.height() / img.width() >= MOST_TIMES_AS_HIGH {
+    if img.width() < 8 || img.height() == 0 || img.height() / img.width() >= MOST_TIMES_AS_HIGH {
         return None;
     }
     let (w, h) = (img.width() as u64, img.height() as u64);
@@ -549,6 +549,17 @@ mod tests {
         assert!(decode(b"not a picture", 100).is_none());
         // Starts like a PNG and then breaks off.
         assert!(decode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 100).is_none());
+    }
+
+    #[test]
+    fn a_picture_without_height_is_no_picture() {
+        // A GIF of 10 x 0 holding a picture of 1 x 1, which not every reader minds.
+        let gif = b"GIF89a\x0a\0\0\0\x80\0\0\0\0\0\xff\xff\xff\
+            \x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b";
+        assert!(decode(gif, 100).is_none());
+        let mut real = gif.to_vec();
+        real[8] = 10;
+        assert!(decode(&real, 100).is_some());
     }
 
     #[test]
