@@ -1640,11 +1640,10 @@ impl Store {
         let Some(h) = self.data.history.iter().find(|h| h.video.id == v.id) else {
             return 0.0;
         };
-        if h.watched {
-            return 0.0;
-        }
         let len = v.length.max(h.video.length) as f64;
-        if h.pos > 10.0 && h.pos < len * 0.95 {
+        // After it was watched once, its place from 90 percent on is only where it ended.
+        let end = if h.watched { 0.9 } else { 0.95 };
+        if h.pos > 10.0 && h.pos < len * end {
             h.pos
         } else {
             0.0
@@ -2985,6 +2984,35 @@ mod tests {
         s.switch_account("default");
         assert_eq!(s.closed(), None);
         assert_eq!(s.data.lists[0].name, "Mine");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_video_keeps_its_place_the_second_time_too() {
+        let dir = tmp_dir("again");
+        let mut s = Store::open(&dir, false, None);
+        let v = Video {
+            id: "aaaaaaaaaaa".into(),
+            length: 1000,
+            ..Default::default()
+        };
+        s.saw(&v, 0.0);
+        s.set_pos(&v.id, 400.0);
+        assert_eq!(s.resume_at(&v), 400.0);
+        s.set_pos(&v.id, 1000.0);
+        assert!(s.is_watched(&v.id));
+        assert_eq!(s.resume_at(&v), 0.0, "from the beginning after the end");
+        s.set_pos(&v.id, 920.0);
+        assert_eq!(s.resume_at(&v), 0.0, "stopped during the credits");
+        // The second time.
+        s.saw(&v, 0.0);
+        s.set_pos(&v.id, 300.0);
+        assert_eq!(s.resume_at(&v), 300.0);
+        assert!(s.is_watched(&v.id), "it stays marked as watched");
+        drop(s);
+        let s = Store::open(&dir, false, None);
+        assert_eq!(s.resume_at(&v), 300.0);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
