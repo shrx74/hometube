@@ -897,9 +897,13 @@ impl App {
         let result = match done {
             Done::Created(Err(e)) => Err(e),
             Done::Created(Ok(new)) => self.store.set_password(new).map(|_| {
-                self.clear_watched_traces();
+                let clean = self.clear_watched_traces();
                 make_private(&vault::private_cache());
-                "HomeTube asks for your password from now on"
+                if clean {
+                    "HomeTube asks for your password from now on"
+                } else {
+                    crate::subtitles::NOT_CLEARED
+                }
             }),
             Done::Changed(r) => r.map(|_| "Password changed").map_err(refused),
             Done::MayRemove(Err(r)) => Err(refused(r)),
@@ -925,12 +929,13 @@ impl App {
     }
 
     /// Pictures and subtitles say what was watched too, so with a password they stay off the disk.
-    pub fn clear_watched_traces(&mut self) {
+    /// False when some couldn't be removed.
+    pub fn clear_watched_traces(&mut self) -> bool {
         self.img.keep_off_disk(true);
         crate::subtitles::clear_cache(&crate::subtitles::cache_dir(
             &self.data_dir,
             self.custom_dir,
-        ));
+        ))
     }
 
     fn lock_when_idle(&mut self, ctx: &egui::Context) {

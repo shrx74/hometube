@@ -113,7 +113,9 @@ impl App {
         if yes {
             self.store.clear_history();
             self.img.clear_cache();
-            crate::subtitles::clear_cache(&self.sub_cache_dir());
+            if !crate::subtitles::clear_cache(&self.sub_cache_dir()) {
+                self.toast(crate::subtitles::NOT_CLEARED);
+            }
         }
         Then::Close
     }

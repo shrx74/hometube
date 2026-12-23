@@ -66,28 +66,35 @@ pub fn cache_file(cache: &Path, id: &str, lang: &str) -> Option<PathBuf> {
     Some(cache.join(format!("{name}.srt")))
 }
 
+/// Said when `clear_cache` couldn't remove everything.
+pub const NOT_CLEARED: &str =
+    "Some saved subtitles couldn't be removed. They show what you watched.";
+
 /// Removes cached `.srt` files from `cache`, and the `.tmp` files and `tmp-` folders that stay
 /// behind when the app is closed while it fetches some.
-pub fn clear_cache(cache: &Path) {
-    let Ok(entries) = fs::read_dir(cache) else {
-        return;
+pub fn clear_cache(cache: &Path) -> bool {
+    let entries = match fs::read_dir(cache) {
+        Ok(all) => all,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
     };
+    let mut clean = true;
     for entry in entries.flatten() {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         let path = entry.path();
         if kind.is_dir() && entry.file_name().to_string_lossy().starts_with("tmp-") {
-            fs::remove_dir_all(path).may_fail("the next clearing tries it again");
+            clean &= fs::remove_dir_all(path).is_ok();
         } else if kind.is_file()
             && matches!(
                 path.extension().and_then(|e| e.to_str()),
                 Some("srt" | "tmp")
             )
         {
-            fs::remove_file(path).may_fail("the next clearing tries it again");
+            clean &= fs::remove_file(path).is_ok();
         }
     }
+    clean
 }
 
 /// Keeps only the `max_files` newest `.srt` files in `cache`, removing older ones.
@@ -140,13 +147,23 @@ fn is_header_line(trimmed: &str) -> bool {
         || trimmed.starts_with("Language:")
 }
 
+/// Whether this stood between `<` and `>` for the looks or the time, and isn't something said.
+fn is_tag(inside: &str) -> bool {
+    let name = inside.trim_start_matches('/');
+    let name = name.split(['.', ' ', '\t']).next().unwrap_or(name);
+    let time = |c: char| c.is_ascii_digit() || matches!(c, ':' | '.');
+    let known = ["b", "i", "u", "s", "c", "v", "lang", "ruby", "rt", "font"];
+    known.iter().any(|k| name.eq_ignore_ascii_case(k))
+        || (inside.contains(':') && inside.chars().all(time))
+}
+
 fn strip_vtt_tags(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
-        if let Some(close) = after.find('>') {
+        if let Some(close) = after.find('>').filter(|end| is_tag(&after[..*end])) {
             rest = &after[close + 1..];
         } else {
             out.push('<');
@@ -500,17 +517,8 @@ pub fn cues(srt: &str) -> Vec<(f64, String)> {
         Some(h * 3600.0 + m * 60.0 + s).filter(|t| t.is_finite() && *t >= 0.0)
     }
     fn plain(line: &str) -> String {
-        let mut out = String::new();
-        let mut in_tag = false;
-        for c in line.chars() {
-            match c {
-                '<' => in_tag = true,
-                '>' if in_tag => in_tag = false,
-                _ if !in_tag => out.push(c),
-                _ => {}
-            }
-        }
-        out.replace("&amp;", "&")
+        strip_vtt_tags(line)
+            .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&nbsp;", " ")
@@ -1015,14 +1023,16 @@ Hello world &amp; &lt;friends&gt; &quot;ok&quot; &#39;hi&#39;&nbsp;!\n\n\
         fs::create_dir(&left).unwrap();
         fs::write(left.join("dQw4w9WgXcQ.en.vtt"), b"sub").unwrap();
 
-        clear_cache(&dir);
+        assert!(clear_cache(&dir));
         assert!(!srt.exists());
         assert!(!tmp.exists());
         assert!(!left.exists());
         assert!(keep.exists());
 
         // Missing directory is ignored safely.
-        clear_cache(&dir.join("missing"));
+        assert!(clear_cache(&dir.join("missing")));
+        // What isn't a folder can't be looked through.
+        assert!(!clear_cache(&keep));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1062,5 +1072,24 @@ Hello world &amp; &lt;friends&gt; &quot;ok&quot; &#39;hi&#39;&nbsp;!\n\n\
         // Missing directory is ignored safely.
         prune_cache(&dir.join("missing"), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_is_said_between_angle_brackets_stays() {
+        let said = |line: &str| {
+            let srt = format!("1\n00:00:01,000 --> 00:00:02,000\n{line}\n");
+            cues(&srt).pop().map(|c| c.1)
+        };
+        for (line, want) in [
+            ("I <3 you", "I <3 you"),
+            ("5 < 6 and 7 > 6", "5 < 6 and 7 > 6"),
+            ("<sighs> Fine.", "<sighs> Fine."),
+            ("<i>Really</i> <font color=\"red\">red</font>", "Really red"),
+            ("<c.colorE5E5E5>word<00:00:01.500><c> by</c>", "word by"),
+            ("<v Anna>Hello", "Hello"),
+        ] {
+            assert_eq!(said(line).as_deref(), Some(want));
+            assert_eq!(clean_cue_line(line), want);
+        }
     }
 }
