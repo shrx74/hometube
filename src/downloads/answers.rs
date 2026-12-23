@@ -2,7 +2,9 @@
 
 use super::queue::check_id;
 use super::tools::{find_program, quiet};
-use crate::api::{is_http_url, select_audio_track, AudioTrack, Details, Quality, Video};
+use crate::api::{
+    is_http_url, select_audio_track, sort_tracks, AudioTrack, Details, Quality, Video,
+};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::process::Stdio;
@@ -410,12 +412,7 @@ fn audio_tracks(offers: &[Offer]) -> Vec<AudioTrack> {
             None => tracks.push(track),
         }
     }
-    tracks.sort_by(|a, b| {
-        b.is_original
-            .cmp(&a.is_original)
-            .then(a.is_drc.cmp(&b.is_drc))
-            .then(b.bitrate.cmp(&a.bitrate))
-    });
+    sort_tracks(&mut tracks);
     tracks
 }
 

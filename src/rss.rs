@@ -5,6 +5,7 @@
 use crate::api::{is_short, Api, CancelToken, ConditionalResponse, Video};
 use crate::db::FeedMeta;
 use crate::store::Sub;
+use roxmltree::Node;
 use std::collections::{HashMap, HashSet};
 
 /// Outcome of refreshing a single subscribed channel's RSS feed.
@@ -200,15 +201,7 @@ fn oldest(list: &[Video]) -> i64 {
 pub fn parse_atom(xml: &str, sub: &Sub) -> Result<Vec<Video>, String> {
     let doc =
         roxmltree::Document::parse(xml).map_err(|e| format!("Couldn't parse RSS feed: {e}"))?;
-    let feed_author = doc
-        .root_element()
-        .children()
-        .find(|n| n.has_tag_name("author"))
-        .and_then(|a| a.children().find(|n| n.has_tag_name("name")))
-        .and_then(|n| n.text())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&sub.name);
+    let feed_author = author_name(&doc.root_element()).unwrap_or(&sub.name);
 
     let mut out = Vec::new();
     for entry in doc
@@ -227,15 +220,7 @@ pub fn parse_atom(xml: &str, sub: &Sub) -> Result<Vec<Video>, String> {
             continue;
         }
         let title = child_text(&entry, "title");
-        let author = entry
-            .children()
-            .find(|n| n.has_tag_name("author"))
-            .and_then(|a| a.children().find(|n| n.has_tag_name("name")))
-            .and_then(|n| n.text())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(feed_author)
-            .to_string();
+        let author = author_name(&entry).unwrap_or(feed_author).to_string();
         let author_id = {
             let cid = child_text(&entry, "channelId");
             if cid.is_empty() {
@@ -246,18 +231,11 @@ pub fn parse_atom(xml: &str, sub: &Sub) -> Result<Vec<Video>, String> {
         };
         let pub_str = child_text(&entry, "published");
         let published = parse_rfc3339(&pub_str).unwrap_or(0);
-        let mut desc = String::new();
-        let mut views = None;
-        if let Some(group) = entry.children().find(|n| n.has_tag_name("group")) {
-            desc = child_text(&group, "description");
-            if let Some(comm) = group.children().find(|n| n.has_tag_name("community")) {
-                if let Some(stats) = comm.children().find(|n| n.has_tag_name("statistics")) {
-                    if let Some(v) = stats.attribute("views").and_then(|s| s.parse::<i64>().ok()) {
-                        views = Some(v);
-                    }
-                }
-            }
-        }
+        let group = child(&entry, "group");
+        let desc = group.map_or(String::new(), |g| child_text(&g, "description"));
+        let views = group
+            .and_then(|g| child(&child(&g, "community")?, "statistics")?.attribute("views"))
+            .and_then(|s| s.parse().ok());
         // Check if link points to `/shorts/` so Block Shorts catches shorts even when RSS omits duration.
         let is_shorts_link = entry
             .children()
@@ -285,13 +263,19 @@ pub fn parse_atom(xml: &str, sub: &Sub) -> Result<Vec<Video>, String> {
     Ok(out)
 }
 
-fn child_text(node: &roxmltree::Node<'_, '_>, local_name: &str) -> String {
-    node.children()
-        .find(|n| n.tag_name().name() == local_name)
-        .and_then(|n| n.text())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string()
+fn child<'a, 'i>(node: &Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    node.children().find(|n| n.has_tag_name(name))
+}
+
+fn author_name<'a>(node: &Node<'a, '_>) -> Option<&'a str> {
+    let name = child(&child(node, "author")?, "name")?.text()?.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+fn child_text(node: &Node<'_, '_>, name: &str) -> String {
+    let found = child(node, name);
+    let text = found.as_ref().and_then(|n| n.text());
+    text.unwrap_or("").trim().to_string()
 }
 
 /// Merges freshly fetched videos with previously cached videos, deduplicating by video ID

@@ -181,6 +181,11 @@ pub fn select_audio_track(tracks: &[AudioTrack], preferred_lang: &str) -> Option
         .map(|(i, _)| i)
 }
 
+/// The original first, evened-out sound last, and the better one before the worse.
+pub fn sort_tracks(tracks: &mut [AudioTrack]) {
+    tracks.sort_by_key(|t| (!t.is_original, t.is_drc, std::cmp::Reverse(t.bitrate)));
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Details {
     pub video: Video,
@@ -463,6 +468,8 @@ impl Feed {
 
 // ---------------------------------------------------------------- the server
 
+const NOT_THERE: &str = "Your video server isn't answering.";
+
 /// Why a server gave nothing, which decides whether the next one is asked.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
@@ -540,12 +547,7 @@ impl Api {
     }
 
     pub fn base(&self) -> String {
-        let list = self.servers.read();
-        let idx = self.active_idx.load(Ordering::Relaxed);
-        list.get(idx)
-            .or_else(|| list.first())
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_SERVER.into())
+        self.active_server().0
     }
 
     /// Returns `(active_url, using_fallback)`.
@@ -591,6 +593,12 @@ impl Api {
         items
     }
 
+    /// One page of a list whose pages have numbers. After an empty one nothing follows.
+    fn numbered(&self, items: Vec<Item>, page: u32) -> FeedPage {
+        let next = (!items.is_empty()).then_some(Cursor::Page(page + 1));
+        (self.sift(items), next)
+    }
+
     /// Text from an address outside the person's own server (SponsorBlock, DeArrow, etc.).
     pub fn outside(&self, url: &str) -> Result<String, String> {
         let mut resp = self.client().get(url, &[], Some(Duration::from_secs(12)))?;
@@ -627,18 +635,11 @@ impl Api {
         if status >= 400 {
             return Err(format!("The server answered {status}."));
         }
-        let new_etag = resp
-            .headers()
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let new_lm = resp
-            .headers()
-            .get("last-modified")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
+        let header = |name: &str| {
+            let value = resp.headers().get(name).and_then(|v| v.to_str().ok());
+            value.unwrap_or("").to_string()
+        };
+        let (new_etag, new_lm) = (header("etag"), header("last-modified"));
         let text = resp
             .body_mut()
             .with_config()
@@ -711,7 +712,7 @@ impl Api {
         if order.is_empty() {
             order.push(0);
         }
-        let mut last_err = "Your video server isn't answering.".to_string();
+        let mut last_err = NOT_THERE.to_string();
         // One video that a server can't give is no reason to hand everything that follows,
         // searches and subscriptions too, to the next one. Only a server that is gone is.
         let mut all_down = true;
@@ -742,12 +743,7 @@ impl Api {
         let mut resp = self
             .client()
             .get(&url, &[], Some(Duration::from_secs(seconds)))
-            .map_err(|_| {
-                (
-                    "Your video server isn't answering.".to_string(),
-                    Fault::Down,
-                )
-            })?;
+            .map_err(|_| (NOT_THERE.to_string(), Fault::Down))?;
         let status = resp.status().as_u16();
         let broken = if status >= 500 {
             Fault::Down
@@ -792,7 +788,7 @@ impl Api {
     /// Always checks the primary server first so we recover automatically once it comes back up.
     pub fn check(&self) -> Result<String, String> {
         let servers = self.servers.read().clone();
-        let mut last_err = "Your video server isn't answering.".to_string();
+        let mut last_err = NOT_THERE.to_string();
         for (idx, base) in servers.iter().enumerate() {
             match self.call_server(base, "stats", 8) {
                 Ok(v) => {
@@ -822,15 +818,13 @@ impl Api {
         let (v, base) =
             self.get_with_base(&format!("search?q={}&page={page}{extra}", encode(q)), 45)?;
         let items = items(&v, &base);
-        let next = (!items.is_empty()).then_some(Cursor::Page(page + 1));
-        Ok((self.sift(items), next))
+        Ok(self.numbered(items, page))
     }
 
     pub fn hashtag(&self, tag: &str, page: u32) -> Result<FeedPage, String> {
         let (v, base) = self.get_with_base(&format!("hashtag/{}?page={page}", encode(tag)), 45)?;
         let items = items(&v["results"], &base);
-        let next = (!items.is_empty()).then_some(Cursor::Page(page + 1));
-        Ok((self.sift(items), next))
+        Ok(self.numbered(items, page))
     }
 
     pub fn details(&self, id: &str, through_server: bool) -> Result<Details, String> {
@@ -962,8 +956,7 @@ impl Api {
             45,
         )?;
         let items = items(&v, &base);
-        let next = (!items.is_empty()).then_some(Cursor::Page(page + 1));
-        Ok((self.sift(items), next))
+        Ok(self.numbered(items, page))
     }
 
     pub fn playlist(&self, id: &str) -> Result<Playlist, String> {
@@ -1376,6 +1369,12 @@ fn parse_audio_track(f: &Value, kind: &str, url: String) -> AudioTrack {
     }
 }
 
+/// "1080p60" → 1080.
+fn label_height(label: &str) -> Option<i64> {
+    let digits = label.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok()
+}
+
 fn details(v: &Value, base: &str) -> Details {
     let live = flag(v, "liveNow");
     let mut qualities: Vec<Quality> = Vec::new();
@@ -1403,14 +1402,10 @@ fn details(v: &Value, base: &str) -> Details {
                 None => audio_tracks.push(track),
             }
         } else if kind.starts_with("video/") {
-            let height: i64 = st(f, "qualityLabel")
-                .split(|c: char| !c.is_ascii_digit())
-                .next()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(0);
-            if height == 0 {
+            let label = st(f, "qualityLabel");
+            let Some(height) = label_height(&label).filter(|h| *h != 0) else {
                 continue;
-            }
+            };
             // Most computers decode VP9 and H.264 in hardware; AV1 less often.
             let rank = if kind.contains("vp9") || kind.contains("vp09") {
                 3
@@ -1420,7 +1415,6 @@ fn details(v: &Value, base: &str) -> Details {
                 1
             };
             let fps = num(f, "fps");
-            let label = st(f, "qualityLabel");
             match qualities.iter_mut().find(|q| q.label == label) {
                 Some(q) if q.rank >= rank => {}
                 Some(q) => {
@@ -1438,12 +1432,7 @@ fn details(v: &Value, base: &str) -> Details {
             }
         }
     }
-    audio_tracks.sort_by(|a, b| {
-        b.is_original
-            .cmp(&a.is_original)
-            .then(a.is_drc.cmp(&b.is_drc))
-            .then(b.bitrate.cmp(&a.bitrate))
-    });
+    sort_tracks(&mut audio_tracks);
     let default_audio = select_audio_track(&audio_tracks, "").map(|i| audio_tracks[i].url.clone());
     if default_audio.is_none() {
         qualities.clear();
@@ -1452,11 +1441,7 @@ fn details(v: &Value, base: &str) -> Details {
     for f in list(&v["formatStreams"]) {
         let url = fix_url(base, &st(f, "url"));
         let label = st(f, "qualityLabel");
-        let height: i64 = label
-            .split(|c: char| !c.is_ascii_digit())
-            .next()
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(360);
+        let height = label_height(&label).unwrap_or(360);
         if !url.is_empty() && !qualities.iter().any(|q| q.label == label) {
             qualities.push(Quality {
                 label,
@@ -1675,6 +1660,46 @@ mod tests {
         let es_i = select_audio_track(&d.audio_tracks, "es").unwrap();
         assert_eq!(d.audio_tracks[es_i].lang, "es");
         assert!(d.audio_tracks[es_i].url.ends_with("?dub_es"));
+    }
+
+    #[test]
+    fn the_original_sound_comes_first_and_the_evened_out_one_last() {
+        let track = |label: &str, is_original, is_drc, bitrate| AudioTrack {
+            url: String::new(),
+            label: label.into(),
+            lang: String::new(),
+            codec: String::new(),
+            bitrate,
+            is_original,
+            is_drc,
+        };
+        let mut all = [
+            track("dubbed, evened out", false, true, 900),
+            track("dubbed", false, false, 100),
+            track("original, evened out", true, true, 900),
+            track("original, small", true, false, 50),
+            track("original", true, false, 100),
+        ];
+        sort_tracks(&mut all);
+        let order = all.map(|t| t.label);
+        assert_eq!(
+            order,
+            [
+                "original",
+                "original, small",
+                "original, evened out",
+                "dubbed",
+                "dubbed, evened out"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_label_begins_with_its_height() {
+        assert_eq!(label_height("1080p60 HDR"), Some(1080));
+        for odd in ["", "HD 720p", "99999999999999999999p"] {
+            assert_eq!(label_height(odd), None, "{odd}");
+        }
     }
 
     #[test]
