@@ -805,6 +805,38 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_outside_the_window_opens_with_the_keyboard() {
+        let mut r = Robot::with(Mood::Fine, |app| {
+            for n in 0..60 {
+                app.store.toggle_sub(crate::store::Sub {
+                    id: format!("UC{n:022}"),
+                    name: format!("Channel {n}"),
+                    avatar: String::new(),
+                });
+            }
+        });
+        r.go(Route::Subscriptions);
+        // The last one, far to the right. The side menu has it too, but doesn't show it.
+        let far = r
+            .things
+            .iter()
+            .filter(|t| t.name == "Channel 59" && t.press);
+        let far = far.map(|t| (t.id, t.rect)).next_back().unwrap();
+        assert!(far.1.left() > r.size.x, "{far:?}");
+        for _ in 0..200 {
+            if r.focused().is_some_and(|t| t.name == "Channel 59") {
+                break;
+            }
+            r.key(Key::Tab, Modifiers::NONE);
+        }
+        r.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(
+            r.app.tabs.now.route,
+            Some(Route::Channel(format!("UC{:022}", 59)))
+        );
+    }
+
+    #[test]
     fn undo_is_only_offered_for_its_own_message() {
         let mut r = Robot::with(Mood::Fine, library);
         r.app.store.toggle_later(&crate::api::Video {

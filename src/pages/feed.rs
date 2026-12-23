@@ -229,7 +229,12 @@ impl App {
                         // Those next in line are drawn as well, so that their pictures are there
                         // when they come.
                         if !ui.clip_rect().expand(FACES_AHEAD).intersects(r) {
-                            // Tab still finds it, and Enter opens it.
+                            // Tab still finds it, and Enter opens it. There can be hundreds, so
+                            // only the one that is chosen gets all that a link has.
+                            if !resp.has_focus() && !resp.clicked() {
+                                resp.link_to(&s.name);
+                                continue;
+                            }
                             link(&resp, &pal, &mut self.acts, &s.name, || {
                                 Act::Go(Route::Channel(s.id.clone()))
                             });
