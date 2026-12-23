@@ -570,7 +570,14 @@ fn mark_words(
     }
 }
 
-pub(super) fn preferred_caption(all: &[Caption], pref_lang: &str) -> usize {
+/// Which of these subtitles to show: the chosen ones, else those that suit best.
+pub(super) fn caption_to_show(chosen: Option<usize>, all: &[Caption], pref_lang: &str) -> usize {
+    chosen
+        .filter(|i| *i < all.len())
+        .unwrap_or_else(|| preferred_caption(all, pref_lang))
+}
+
+fn preferred_caption(all: &[Caption], pref_lang: &str) -> usize {
     let pref = pref_lang.trim().to_lowercase();
     let pref = if pref.is_empty() { "en" } else { pref.as_str() };
     let auto = |c: &Caption| c.label.to_lowercase().contains("auto");
@@ -584,4 +591,26 @@ pub(super) fn preferred_caption(all: &[Caption], pref_lang: &str) -> usize {
         .or_else(|| all.iter().position(matches_lang))
         .or_else(|| all.iter().position(|c| !auto(c)))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caption(label: &str, lang: &str) -> Caption {
+        Caption {
+            label: label.into(),
+            lang: lang.into(),
+            url: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_choice_the_new_answer_does_not_have_gives_way_to_the_usual_one() {
+        let two = [caption("German", "de"), caption("English", "en")];
+        assert_eq!(caption_to_show(Some(0), &two, "en"), 0);
+        assert_eq!(caption_to_show(None, &two, "en"), 1);
+        // The server listed five before, and now the video comes from somewhere else.
+        assert_eq!(caption_to_show(Some(4), &two, "en"), 1);
+    }
 }

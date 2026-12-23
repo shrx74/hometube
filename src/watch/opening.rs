@@ -1,6 +1,6 @@
 //! Opening a video: where it comes from, starting the stream, and renewing addresses that run out.
 
-use super::captions::preferred_caption;
+use super::captions::caption_to_show;
 use super::{PendingCaption, Screen, Watch, NOT_FROM_YOUTUBE};
 use crate::api::*;
 use crate::app::App;
@@ -467,9 +467,7 @@ impl App {
 
             if w.is_local {
                 if captions_on && !d.captions.is_empty() {
-                    let i = w
-                        .caption
-                        .unwrap_or_else(|| preferred_caption(&d.captions, &cap_lang));
+                    let i = caption_to_show(w.caption, &d.captions, &cap_lang);
                     w.caption = Some(i);
                     w.sub_wanted = true;
                 }
@@ -488,9 +486,7 @@ impl App {
                         sub_request = Some((norm, auto_subs && allow_ytdlp));
                     }
                 } else if !d.captions.is_empty() {
-                    let i = w
-                        .caption
-                        .unwrap_or_else(|| preferred_caption(&d.captions, &cap_lang));
+                    let i = caption_to_show(w.caption, &d.captions, &cap_lang);
                     w.caption = Some(i);
                     let lang = crate::subtitles::clean_lang(&d.captions[i].lang);
                     sub_request = Some((lang, false));
