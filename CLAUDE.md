@@ -58,7 +58,7 @@ the program from before (`--app`).
 | The internet | `api.rs` (Invidious), `rss.rs`, `images.rs`, `sponsor.rs`, `dearrow.rs`, `updates.rs`, `discord.rs` |
 | Rough treatment | tests only: `fuzz.rs` (random broken input; `FUZZ=5000 cargo test fuzz` tries harder), `killed.rs` (killed while saving; the command is in it) |
 | Other programs | `downloads.rs` (yt-dlp, ffmpeg), `server.rs` (Docker) |
-| Kept on disk | `store.rs` (what the app sees), `db.rs` (SQLite), `vault.rs` (encryption), `backups.rs` (copies it keeps by itself), `careful.rs` (reads what is damaged), `import.rs`, `stats.rs`, `profile.rs`, `window.rs` |
+| Kept on disk | `store.rs` (what the app sees), `db.rs` (SQLite), `vault.rs` (encryption), `backups.rs` (copies it keeps by itself), `careful.rs` (reads what is damaged), `old/` (the layout of every released version, for tests), `import.rs`, `stats.rs`, `profile.rs`, `window.rs` |
 
 - Drawing happens on one thread. Anything slow goes through `Fetch` or `Load` in `api.rs`.
 - Pages don't change things themselves; they push an `Act`, which `carry_out` in `app.rs` does.
