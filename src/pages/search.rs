@@ -55,6 +55,16 @@ const FEATURES: [(&str, &str); 7] = [
 ];
 
 impl Filters {
+    /// Whether anything is chosen in the panel; the kind has its own chips above the results.
+    fn chosen(&self) -> bool {
+        let kind = self.kind;
+        *self
+            != Self {
+                kind,
+                ..Default::default()
+            }
+    }
+
     pub(super) fn extra(&self) -> String {
         let mut s = [
             KINDS[self.kind].1,
@@ -115,15 +125,10 @@ impl App {
                     pos2(r.right() - w, r.top() + 10.0),
                     Some(ICON_TUNE),
                     "Filters",
-                    if filters
-                        == (Filters {
-                            kind: filters.kind,
-                            ..Default::default()
-                        })
-                    {
-                        Tone::Plain
-                    } else {
+                    if filters.chosen() {
                         Tone::Soft
+                    } else {
+                        Tone::Plain
                     },
                     &pal,
                 );
@@ -156,28 +161,7 @@ impl App {
                     f.items = items;
                     if f.loading() {
                         for _ in 0..if f.items.is_empty() { 5 } else { 1 } {
-                            let (r, _) = ui.allocate_exact_size(
-                                vec2(width, pic_w * 9.0 / 16.0 + 16.0),
-                                Sense::hover(),
-                            );
-                            let p = ui.painter();
-                            let tint = waiting_tint(ui, &pal, r.min);
-                            let h = pic_w * 9.0 / 16.0;
-                            p.rect_filled(
-                                Rect::from_min_size(r.min, vec2(pic_w, h)),
-                                round(12.0),
-                                tint,
-                            );
-                            for (y, f) in [(0.0, 0.8), (32.0, 0.4), (64.0, 0.5)] {
-                                p.rect_filled(
-                                    Rect::from_min_size(
-                                        r.min + vec2(pic_w + 16.0, y),
-                                        vec2((width - pic_w - 16.0) * f, 20.0),
-                                    ),
-                                    round(4.0),
-                                    tint,
-                                );
-                            }
+                            waiting_row(ui, width, pic_w, &pal);
                         }
                     }
                     feed_end(ui, &mut cx!(app), f, "No results found");
@@ -275,6 +259,33 @@ fn filter_panel(ui: &mut Ui, f: &mut Filters, pal: &Pal) {
     }
 }
 
+/// Stands in for a result that is still loading.
+fn waiting_row(ui: &mut Ui, width: f32, pic_w: f32, pal: &Pal) {
+    let h = pic_w * 9.0 / 16.0;
+    let (r, _) = ui.allocate_exact_size(vec2(width, h + 16.0), Sense::hover());
+    let tint = waiting_tint(ui, pal, r.min);
+    let p = ui.painter();
+    let pic = Rect::from_min_size(r.min, vec2(pic_w, h));
+    p.rect_filled(pic, round(12.0), tint);
+    let words = width - pic_w - 16.0;
+    for (y, share) in [(0.0, 0.8), (32.0, 0.4), (64.0, 0.5)] {
+        let at = r.min + vec2(pic_w + 16.0, y);
+        let line = Rect::from_min_size(at, vec2(words * share, 20.0));
+        p.rect_filled(line, round(4.0), tint);
+    }
+}
+
+fn channel_facts(c: &Channel) -> String {
+    let mut facts = vec![c.handle.clone()];
+    if c.subs > 0 {
+        facts.push(format!("{} subscribers", short(c.subs)));
+    }
+    if c.videos > 0 {
+        facts.push(format!("{} videos", short(c.videos)));
+    }
+    join_dots(&facts)
+}
+
 fn channel_row(ui: &mut Ui, cx: &mut Cx, c: &Channel, pic_w: f32) {
     let pal = cx.pal;
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 168.0), Sense::hover());
@@ -299,17 +310,10 @@ fn channel_row(ui: &mut Ui, cx: &mut Cx, c: &Channel, pic_w: f32) {
     if c.verified {
         verified(ui, pos2(x + nw + 12.0, r.top() + 44.0), pal.sub);
     }
-    let mut facts = vec![c.handle.clone()];
-    if c.subs > 0 {
-        facts.push(format!("{} subscribers", short(c.subs)));
-    }
-    if c.videos > 0 {
-        facts.push(format!("{} videos", short(c.videos)));
-    }
     text(
         ui.painter(),
         pos2(x, r.top() + 60.0),
-        &join_dots(&facts),
+        &channel_facts(c),
         spec(regular(12.0), pal.sub, w, 1, 18.0),
     );
     text(
@@ -383,4 +387,42 @@ fn playlist_row(ui: &mut Ui, cx: &mut Cx, p: &Playlist, pic_w: f32) {
     link(&resp, &pal, cx.acts, &p.title, || {
         Act::Go(Route::Playlist(p.id.clone()))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_become_part_of_the_question() {
+        let mut f = Filters::default();
+        assert_eq!(f.extra(), "");
+        f.kind = 1;
+        (f.length, f.date, f.sort) = (3, 3, 1);
+        assert_eq!(f.extra(), "&type=video&duration=long&date=week&sort=views");
+        f = Filters {
+            features: 1 << 1 | 1 << 6,
+            ..Default::default()
+        };
+        assert_eq!(f.extra(), "&features=4k,hdr");
+    }
+
+    #[test]
+    fn the_button_lights_up_for_what_is_hidden_behind_it() {
+        let mut f = Filters {
+            kind: 2,
+            ..Default::default()
+        };
+        assert!(!f.chosen(), "the kind is in plain sight");
+        f.features = 1;
+        assert!(f.chosen());
+    }
+
+    #[test]
+    fn a_channel_says_only_what_is_known() {
+        let mut c = Channel::default();
+        assert_eq!(channel_facts(&c), "");
+        (c.handle, c.videos) = ("@films".into(), 12);
+        assert_eq!(channel_facts(&c), "@films • 12 videos");
+    }
 }
