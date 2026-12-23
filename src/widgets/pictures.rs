@@ -57,7 +57,36 @@ pub(super) fn thumb_save_button(
     Some(save_btn)
 }
 
-pub(super) fn letter_color(name: &str) -> Color32 {
+/// How sharp a picture has to be: on a screen with small pixels it takes more of them.
+fn sharpness(ui: &Ui, usual: u32, fine: u32) -> u32 {
+    if ui.ctx().pixels_per_point() > 1.25 {
+        fine
+    } else {
+        usual
+    }
+}
+
+/// The place of a video's picture of this width.
+pub(super) fn screen_at(min: Pos2, width: f32) -> Rect {
+    Rect::from_min_size(min, vec2(width, width * 9.0 / 16.0))
+}
+
+/// The "Rounded corners" setting: everything is square when it is off.
+pub(super) fn corner(cx: &Cx, radius: f32) -> CornerRadius {
+    round(if cx.store.data.settings.round_corners {
+        radius
+    } else {
+        0.0
+    })
+}
+
+/// The letter that stands for a channel without a picture.
+fn first_letter(name: &str) -> String {
+    let first = name.trim_start_matches('@').chars().next();
+    first.unwrap_or('?').to_uppercase().to_string()
+}
+
+fn letter_color(name: &str) -> Color32 {
     const SET: [[u8; 3]; 10] = [
         [0xEF, 0x6C, 0x00],
         [0x00, 0x79, 0x6B],
@@ -95,28 +124,16 @@ pub fn face_of(cx: &Cx, v: &Video) -> String {
 }
 
 pub fn face(ui: &Ui, cx: &mut Cx, rect: Rect, url: &str, name: &str) {
-    let max_w = if ui.ctx().pixels_per_point() > 1.25 {
-        256
-    } else {
-        200
-    };
-    if let Some(t) = cx.img.get(url, max_w) {
+    if let Some(t) = cx.img.get(url, sharpness(ui, 200, 256)) {
         picture(ui, rect, &t, round(rect.width() / 2.0));
         return;
     }
     ui.painter()
         .circle_filled(rect.center(), rect.width() / 2.0, letter_color(name));
-    let first = name
-        .trim_start_matches('@')
-        .chars()
-        .next()
-        .unwrap_or('?')
-        .to_uppercase()
-        .to_string();
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
-        first,
+        first_letter(name),
         regular(rect.width() * 0.5),
         Color32::WHITE,
     );
@@ -132,8 +149,22 @@ pub fn picture_id(ui: &Ui, rect: Rect, tex_id: egui::TextureId, size: Vec2, corn
     picture_tinted(ui, rect, tex_id, size, corners, 1.0);
 }
 
+/// The middle part of a picture that has the shape of the place it goes to, from 0 to 1.
+fn crop(picture: Vec2, place: Vec2) -> Rect {
+    let have = picture.x / picture.y.max(1.0);
+    let want = place.x / place.y.max(1.0);
+    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if have > want {
+        whole.shrink2(vec2((1.0 - want / have) / 2.0, 0.0))
+    } else if want > have {
+        whole.shrink2(vec2(0.0, (1.0 - have / want) / 2.0))
+    } else {
+        whole
+    }
+}
+
 /// Like `picture_id`, `shown` of the way faded in.
-pub(super) fn picture_tinted(
+fn picture_tinted(
     ui: &Ui,
     rect: Rect,
     tex_id: egui::TextureId,
@@ -141,21 +172,9 @@ pub(super) fn picture_tinted(
     corners: CornerRadius,
     shown: f32,
 ) {
-    let (have, want) = (
-        size.x / size.y.max(1.0),
-        rect.width() / rect.height().max(1.0),
-    );
-    let mut uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    if have > want {
-        let cut = (1.0 - want / have) / 2.0;
-        uv = Rect::from_min_max(pos2(cut, 0.0), pos2(1.0 - cut, 1.0));
-    } else if want > have {
-        let cut = (1.0 - have / want) / 2.0;
-        uv = Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut));
-    }
     ui.painter().add(Shape::Rect(
         egui::epaint::RectShape::filled(rect, corners, Color32::WHITE.gamma_multiply(shown))
-            .with_texture(tex_id, uv),
+            .with_texture(tex_id, crop(size, rect.size())),
     ));
 }
 
@@ -187,21 +206,41 @@ pub fn thumb_preview(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32) {
     thumb_ex(ui, cx, rect, v, radius, true);
 }
 
-pub(super) fn thumb_ex(
-    ui: &Ui,
-    cx: &mut Cx,
-    rect: Rect,
-    v: &Video,
-    radius: f32,
-    allow_preview: bool,
-) {
-    // The "Rounded corners" setting: square pictures when it is off.
-    let radius = if cx.store.data.settings.round_corners {
-        radius
+/// What is written on a video's picture, and whether it is live.
+fn label_of(v: &Video) -> Option<(String, bool)> {
+    if v.live {
+        Some(("LIVE".into(), true))
+    } else if v.upcoming {
+        Some(("UPCOMING".into(), false))
+    } else if v.length > 0 {
+        Some((clock(v.length as f64), false))
     } else {
-        0.0
-    };
-    let corners = round(radius);
+        None
+    }
+}
+
+/// A bar along the bottom of a picture, `done` of it red. It is drawn as the picture's own shape,
+/// so it follows round corners.
+fn bar(
+    ui: &Ui,
+    pic: Rect,
+    corners: CornerRadius,
+    high: f32,
+    rest: Color32,
+    done: f32,
+    red: Color32,
+) {
+    let strip = Rect::from_min_max(pos2(pic.left(), pic.bottom() - high), pic.max);
+    let clip = ui.painter().with_clip_rect(strip.intersect(ui.clip_rect()));
+    clip.rect_filled(pic, corners, rest);
+    let mut part = pic;
+    part.set_width(pic.width() * done);
+    clip.with_clip_rect(part.intersect(clip.clip_rect()))
+        .rect_filled(pic, corners, red);
+}
+
+fn thumb_ex(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32, allow_preview: bool) {
+    let corners = corner(cx, radius);
     ui.painter().rect_filled(rect, corners, cx.pal.skeleton);
     if allow_preview {
         let visible = rect.intersect(ui.clip_rect());
@@ -214,16 +253,9 @@ pub(super) fn thumb_ex(
         if let Some((tex, pos, dur)) = cx.preview.active_frame(&v.id) {
             picture(ui, rect, tex, corners);
             if dur > 0.0 {
-                let frac = (pos / dur).clamp(0.0, 1.0) as f32;
-                let clip = ui.painter().with_clip_rect(
-                    Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max)
-                        .intersect(ui.clip_rect()),
-                );
-                clip.rect_filled(rect, corners, Color32::from_black_alpha(140));
-                let mut part = rect;
-                part.set_width(rect.width() * frac);
-                clip.with_clip_rect(part.intersect(clip.clip_rect()))
-                    .rect_filled(rect, corners, cx.pal.red);
+                let done = (pos / dur).clamp(0.0, 1.0) as f32;
+                let rest = Color32::from_black_alpha(140);
+                bar(ui, rect, corners, 3.0, rest, done, cx.pal.red);
             }
             let badge_rect = Rect::from_min_size(
                 pos2(rect.right() - 30.0, rect.top() + 8.0),
@@ -241,13 +273,8 @@ pub(super) fn thumb_ex(
             return;
         }
     }
-    let max_w = if ui.ctx().pixels_per_point() > 1.25 {
-        1280
-    } else {
-        720
-    };
     let url = cx.display_thumb(ui, v);
-    let tex = cx.img.get(&url, max_w);
+    let tex = cx.img.get(&url, sharpness(ui, 720, 1280));
     // Pictures that were still loading fade in; ones already here are simply there.
     let shown = motion::hover(ui, Id::unique(("thumb-in", &url)), tex.is_some());
     if let Some(t) = tex {
@@ -269,24 +296,12 @@ pub(super) fn thumb_ex(
         let size = (rect.height() * 0.35).min(56.0);
         icon(ui.painter(), rect.center(), ic, size, cx.pal.sub);
     }
-    if v.live {
-        badge(ui, rect, "LIVE", true);
-    } else if v.upcoming {
-        badge(ui, rect, "UPCOMING", false);
-    } else if v.length > 0 {
-        badge(ui, rect, &clock(v.length as f64), false);
+    if let Some((label, live)) = label_of(v) {
+        badge(ui, rect, &label, live);
     }
     if let Some(done) = cx.store.progress(v).filter(|d| *d > 0.01) {
-        let clip = ui.painter().with_clip_rect(
-            Rect::from_min_max(pos2(rect.left(), rect.bottom() - 4.0), rect.max)
-                .intersect(ui.clip_rect()),
-        );
-        // Drawn as the thumbnail's own shape so the bar follows its round corners.
-        clip.rect_filled(rect, corners, Color32::from_white_alpha(90));
-        let mut part = rect;
-        part.set_width(rect.width() * done);
-        clip.with_clip_rect(part.intersect(clip.clip_rect()))
-            .rect_filled(rect, corners, cx.pal.red);
+        let rest = Color32::from_white_alpha(90);
+        bar(ui, rect, corners, 4.0, rest, done, cx.pal.red);
     }
 }
 
@@ -294,34 +309,94 @@ pub fn verified(ui: &Ui, pos: Pos2, color: Color32) {
     icon(ui.painter(), pos, ICON_CHECK_CIRCLE, 14.0, color);
 }
 
+fn count_label(videos: i64) -> String {
+    format!("{videos} video{}", if videos == 1 { "" } else { "s" })
+}
+
 /// A playlist's picture: two sheets peeking out behind it and how many videos it has.
 pub fn playlist_thumb(ui: &Ui, cx: &mut Cx, rect: Rect, pic: &str, count: i64) {
-    let p = ui.painter();
-    let tint = |t| mix(cx.pal.bg, cx.pal.sub, t);
-    p.rect_filled(
-        rect.shrink2(vec2(16.0, 0.0)).translate(vec2(0.0, -8.0)),
-        round(12.0),
-        tint(0.35),
-    );
-    p.rect_filled(
-        rect.shrink2(vec2(8.0, 0.0)).translate(vec2(0.0, -4.0)),
-        round(12.0),
-        tint(0.6),
-    );
-    p.rect_filled(
-        rect.expand(1.0).translate(vec2(0.0, 0.0)),
-        round(12.0),
-        cx.pal.bg,
-    );
-    p.rect_filled(rect, round(12.0), cx.pal.skeleton);
-    let max_w = if ui.ctx().pixels_per_point() > 1.25 {
-        1280
-    } else {
-        720
+    let sheet = |at: Rect, color| {
+        ui.painter().rect_filled(at, round(12.0), color);
     };
-    if let Some(t) = cx.img.get(pic, max_w) {
+    let behind = |by: f32| rect.shrink2(vec2(2.0 * by, 0.0)).translate(vec2(0.0, -by));
+    sheet(behind(8.0), mix(cx.pal.bg, cx.pal.sub, 0.35));
+    sheet(behind(4.0), mix(cx.pal.bg, cx.pal.sub, 0.6));
+    sheet(rect.expand(1.0), cx.pal.bg);
+    sheet(rect, cx.pal.skeleton);
+    if let Some(t) = cx.img.get(pic, sharpness(ui, 720, 1280)) {
         picture(ui, rect, &t, round(12.0));
     }
-    let label = format!("{count} video{}", if count == 1 { "" } else { "s" });
-    badge(ui, rect, &label, false);
+    badge(ui, rect, &count_label(count), false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_loses_the_same_on_both_sides() {
+        let same = |a: Rect, b: [f32; 4]| {
+            let a = [a.min.x, a.min.y, a.max.x, a.max.y];
+            a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6)
+        };
+        let place = vec2(160.0, 90.0);
+        assert!(same(crop(vec2(1280.0, 720.0), place), [0.0, 0.0, 1.0, 1.0]));
+        // 4:3 loses bands above and below, a very wide one its ends.
+        assert!(same(
+            crop(vec2(480.0, 360.0), place),
+            [0.0, 0.125, 1.0, 0.875]
+        ));
+        assert!(same(crop(vec2(320.0, 90.0), place), [0.25, 0.0, 0.75, 1.0]));
+        // Neither an empty picture nor an empty place makes it something that isn't a number.
+        for (have, want) in [
+            (Vec2::ZERO, place),
+            (place, Vec2::ZERO),
+            (Vec2::ZERO, Vec2::ZERO),
+        ] {
+            let r = crop(have, want);
+            assert!(r.min.x.is_finite() && r.max.y.is_finite(), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_live_video_says_so_instead_of_its_length() {
+        let label = |live, upcoming, length| {
+            label_of(&Video {
+                live,
+                upcoming,
+                length,
+                ..Default::default()
+            })
+        };
+        assert_eq!(label(true, false, 60), Some(("LIVE".into(), true)));
+        assert_eq!(label(false, true, 60), Some(("UPCOMING".into(), false)));
+        assert_eq!(label(false, false, 61), Some(("1:01".into(), false)));
+        assert_eq!(label(false, false, 0), None);
+    }
+
+    #[test]
+    fn a_single_video_is_not_videos() {
+        assert_eq!(count_label(0), "0 videos");
+        assert_eq!(count_label(1), "1 video");
+        assert_eq!(count_label(2), "2 videos");
+    }
+
+    #[test]
+    fn a_channel_without_a_picture_has_a_letter() {
+        assert_eq!(first_letter("@hometube"), "H");
+        assert_eq!(first_letter("élan"), "É");
+        assert_eq!(first_letter("ß"), "SS");
+        assert_eq!(first_letter("字幕"), "字");
+        assert_eq!(first_letter("@"), "?");
+        assert_eq!(first_letter(""), "?");
+        assert_eq!(letter_color("A"), letter_color("A"));
+    }
+
+    #[test]
+    fn a_channel_picture_falls_back_on_the_channel() {
+        assert_eq!(face_key("", ""), "");
+        assert_eq!(face_key("https://a/x.jpg", ""), "https://a/x.jpg");
+        assert_eq!(face_key("", "UCa"), "@UCa");
+        assert_eq!(face_key("https://a/x.jpg", "UCa"), "https://a/x.jpg|@UCa");
+    }
 }

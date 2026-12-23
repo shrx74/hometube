@@ -9,6 +9,23 @@ fn edges_that_pass_each_other_are_survived() {
     assert_eq!(between(5.0, 8.0, 6.0), 7.0);
     assert_eq!(between(f32::NAN, 0.0, 10.0), 0.0);
 }
+
+#[test]
+fn what_doesnt_fit_beside_the_others_goes_below() {
+    let at = |start, widths: &[f32]| flow(start, 100.0, 10.0, widths);
+    assert!(at(Pos2::ZERO, &[]).is_empty());
+    let start = pos2(5.0, 7.0);
+    assert_eq!(
+        at(start, &[50.0, 40.0, 1.0]),
+        [start, pos2(65.0, 7.0), pos2(5.0, 47.0)]
+    );
+    // One that is wider than everything has a row for itself, but no empty one before it.
+    assert_eq!(
+        at(start, &[300.0, 300.0, 20.0]),
+        [start, pos2(5.0, 47.0), pos2(5.0, 87.0)]
+    );
+}
+
 /// Draws a page moved up by `by` with `draw` and says which ids its things got.
 fn page(ctx: &egui::Context, by: f32, draw: &dyn Fn(&mut Ui) -> Vec<Id>) -> Vec<Id> {
     let mut ids = Vec::new();

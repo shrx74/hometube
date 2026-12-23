@@ -189,6 +189,26 @@ pub fn round(r: f32) -> CornerRadius {
     CornerRadius::same(r.min(120.0) as u8)
 }
 
+/// How wide something of one line is.
+pub(crate) fn text_width(ui: &Ui, words: &str, font: egui::FontId) -> f32 {
+    let one_line = spec(font, Color32::WHITE, f32::INFINITY, 1, 20.0);
+    galley(ui.painter(), words, &one_line).size().x
+}
+
+/// Where things of these widths go that stand side by side and wrap, each row 40 further down.
+pub(crate) fn flow(start: Pos2, width: f32, gap: f32, widths: &[f32]) -> Vec<Pos2> {
+    let mut at = start;
+    let place = |w: &f32| {
+        if at.x + w > start.x + width && at.x > start.x {
+            at = pos2(start.x, at.y + 40.0);
+        }
+        let here = at;
+        at.x += w + gap;
+        here
+    };
+    widths.iter().map(place).collect()
+}
+
 /// Keeps `x` between two edges. A small window or a large interface can push the edges past each
 /// other, and `clamp` would end the app then: the middle is the best place left.
 pub fn between(x: f32, from: f32, to: f32) -> f32 {

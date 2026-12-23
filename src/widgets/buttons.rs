@@ -45,13 +45,7 @@ pub fn pill_width(ui: &Ui, has_icon: bool, label: &str) -> f32 {
     let text = if label.is_empty() {
         0.0
     } else {
-        galley(
-            ui.painter(),
-            label,
-            &spec(medium(14.0), Color32::WHITE, f32::INFINITY, 1, 20.0),
-        )
-        .size()
-        .x
+        text_width(ui, label, medium(14.0))
     };
     match (has_icon, label.is_empty()) {
         (true, true) => 36.0,
@@ -107,13 +101,7 @@ pub fn pill_shaped(
 }
 
 pub fn chip_width(ui: &Ui, label: &str) -> f32 {
-    galley(
-        ui.painter(),
-        label,
-        &spec(medium(14.0), Color32::WHITE, f32::INFINITY, 1, 20.0),
-    )
-    .size()
-    .x + 24.0
+    text_width(ui, label, medium(14.0)) + 24.0
 }
 
 pub fn chip(ui: &Ui, pos: Pos2, label: &str, on: bool, pal: &Pal) -> Response {
@@ -144,20 +132,16 @@ pub fn chips(
     on: usize,
     pal: &Pal,
 ) -> (Option<usize>, f32) {
-    let (mut x, mut y) = (pos.x, pos.y);
+    let widths: Vec<f32> = labels.iter().map(|l| chip_width(ui, l)).collect();
+    let places = flow(pos, width, 12.0, &widths);
     let mut pressed = None;
-    for (i, l) in labels.iter().enumerate() {
-        let w = chip_width(ui, l);
-        if x + w > pos.x + width && x > pos.x {
-            x = pos.x;
-            y += 40.0;
-        }
-        if chip(ui, pos2(x, y), l, i == on, pal).clicked() {
+    for (i, (l, at)) in labels.iter().zip(&places).enumerate() {
+        if chip(ui, *at, l, i == on, pal).clicked() {
             pressed = Some(i);
         }
-        x += w + 12.0;
     }
-    (pressed, y - pos.y + 32.0)
+    let last = places.last().map_or(pos.y, |p| p.y);
+    (pressed, last - pos.y + 32.0)
 }
 
 /// "Subscribe", and once that is done a menu for notifications and for leaving.

@@ -449,7 +449,10 @@ mod tests {
         assert!(later.iter().all(|l| l.1.contains("t=90")));
         assert_eq!(
             share_choices("file:/films/Holiday.mp4", 90),
-            [("Copy file path".to_string(), "/films/Holiday.mp4".to_string())]
+            [(
+                "Copy file path".to_string(),
+                "/films/Holiday.mp4".to_string()
+            )]
         );
         assert!(share_choices("", 0).is_empty());
     }
