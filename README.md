@@ -72,9 +72,18 @@ The Windows version is new and has had little testing on real computers. Please
 - On Linux, the script compares the ready-made app with a checksum from the same release page. A match
   shows that the file arrived whole. It does **not** show who made it: whoever can replace the app
   there can replace the checksum too.
-- The Windows installer comes without a checksum, and it isn't signed.
+- The Windows installer comes without a checksum, and Windows doesn't know who made it.
 - GitHub builds both from the code in this repository, and you can follow that under
-  [Actions](https://github.com/shrx74/hometube/actions). There is no signed proof of it yet.
+  [Actions](https://github.com/shrx74/hometube/actions). Releases after 0.2.0 come with a signed proof of
+  it, which can't be made by just replacing a file. To check it, get the file from the release page and
+  use [GitHub's own tool](https://cli.github.com):
+
+  ```bash
+  gh attestation verify hometube-linux-x86_64.tar.gz --repo shrx74/hometube
+  gh attestation verify HomeTube-Setup.exe --repo shrx74/hometube
+  ```
+
+  It shows which code a file was built from, not that the code is good. The script doesn't check it.
 - With `--build`, the script compiles the code on your own computer. You can read that code first,
   but it comes from the same GitHub account.
 
