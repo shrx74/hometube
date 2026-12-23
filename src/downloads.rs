@@ -424,8 +424,8 @@ pub fn has_ffmpeg() -> bool {
 
 /// A command that doesn't open a console window of its own on Windows.
 pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[allow(unused_mut)]
     let mut c = Command::new(program);
+    crate::net::with_exceptions(&mut c);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -612,6 +612,7 @@ impl Tools {
 impl Ready {
     fn command(&self) -> Command {
         let mut c = quiet(&self.program);
+        crate::net::without_exceptions(&mut c);
         c.args(["--ignore-config", "--encoding", "utf-8", "--no-js-runtimes"]);
         for r in &self.runtimes {
             c.args(["--js-runtimes", r]);

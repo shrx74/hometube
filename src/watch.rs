@@ -876,7 +876,12 @@ impl App {
             }
 
             if !loaded_stream {
-                w.problem = Some(match &d.problem {
+                // Why the last address was refused says more than the guesses below.
+                let refusal = engine.status();
+                let refusal = refusal
+                    .error
+                    .filter(|_| refusal.refused && !w.tried.is_empty());
+                w.problem = Some(match d.problem.as_ref().or(refusal.as_ref()) {
                     Some(p) => p.clone(),
                     None if w.is_local => {
                         "This file couldn't be played. It may be damaged or still being copied."
