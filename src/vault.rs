@@ -4,6 +4,7 @@
 //! (Argon2id, slow and memory-hungry on purpose, so guessing is expensive). The password is never
 //! stored, and there is no way around it: without it the files can't be read.
 
+use crate::util::MayFail;
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,10 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 pub fn seal(key: &[u8; 32], what: &[u8], plain: &[u8]) -> Vec<u8> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let nonce: XNonce = Generate::generate();
+    #[expect(
+        clippy::expect_used,
+        reason = "only more than 256 GB at once are refused, which no memory holds"
+    )]
     let body = cipher
         .encrypt(
             &nonce,
@@ -137,27 +142,30 @@ fn write_beside(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         f.sync_all()
     };
     // Half a file only takes up room, and may be readable.
-    write().inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    write().inspect_err(|_| std::fs::remove_file(&tmp).may_fail(HALF))
 }
 
+const HALF: &str = "it may not even be there; the next try writes over it";
+
+/// Makes sure that the new name of a file is on the disk too, not only what is in it.
+#[cfg(unix)]
 fn sync_folder_of(path: &Path) {
-    #[cfg(unix)]
     if let Some(dir) = path.parent() {
-        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .may_fail("some disks can't do it for a folder, and the file is there all the same");
     }
-    #[cfg(not(unix))]
-    let _ = path;
 }
+
+/// Windows has nothing like it.
+#[cfg(not(unix))]
+fn sync_folder_of(_path: &Path) {}
 
 /// Writes a file so that after a crash either the old or the new one is there, never half of it.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_beside(path, bytes)?;
     let tmp = unfinished(path);
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
+    std::fs::rename(&tmp, path).inspect_err(|_| std::fs::remove_file(&tmp).may_fail(HALF))?;
     sync_folder_of(path);
     Ok(())
 }
@@ -182,7 +190,8 @@ pub fn write_sealed(path: &Path, key: &Key, what: &[u8], plain: &[u8]) -> Result
     write_whole(path, &seal(key, what, plain)).map_err(|e| in_words(&e))?;
     let back = std::fs::read(path).map_err(|e| e.to_string())?;
     if !holds_it(&back) {
-        let _ = std::fs::remove_file(path);
+        std::fs::remove_file(path)
+            .may_fail("nobody takes it for a good one: it is read back before it counts");
         return Err("The encrypted copy didn't read back the same.".into());
     }
     Ok(())
@@ -208,15 +217,16 @@ fn write(dir: &Path, l: &Lock) -> Result<(), String> {
             moved(&spare)?;
             // The first file is the one that is asked, so the spare follows it back.
             moved(&main).inspect_err(|_| {
-                let _ = match before {
+                let back = match before {
                     Some(old) => write_whole(&spare, &old),
                     None => std::fs::remove_file(&spare),
                 };
+                back.may_fail("the answer is already that it didn't work");
             })
         });
     if done.is_err() {
         for f in [&main, &spare] {
-            let _ = std::fs::remove_file(unfinished(f));
+            std::fs::remove_file(unfinished(f)).may_fail(HALF);
         }
     }
     sync_folder_of(&main);
@@ -243,7 +253,7 @@ pub fn set_look(dir: &Path, look: &Look) {
             l.theme = look.theme.clone();
             l.accent = look.accent;
             l.zoom = look.zoom;
-            let _ = write(dir, &l);
+            write(dir, &l).may_fail("it is only how the password page looks");
         }
     }
 }
@@ -325,7 +335,7 @@ pub struct Alone {
 
 impl Alone {
     fn file(dir: &Path) -> Option<std::fs::File> {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).may_fail("without the folder the file can't be opened either");
         std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
