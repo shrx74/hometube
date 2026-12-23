@@ -9,17 +9,17 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const PIECE: u64 = 1 << 20;
 /// Pieces asked for at once, counting the one being read.
 const AHEAD: u64 = 3;
-/// How long a piece is tried for while a video plays, so that a short loss of the network
-/// only makes it wait. A file that doesn't even begin gets less, as there may be another one.
-const PATIENCE: Duration = Duration::from_secs(40);
 /// When nothing has come for this long, the same is asked again beside it: now and then one
 /// request takes seconds while the next is answered at once.
 const SLOW: Duration = Duration::from_millis(450);
+/// A file that doesn't even begin is given up after this, as there may be another one. One that
+/// plays is tried until the network is back: if the picture alone were given up, the sound would
+/// go on without it.
 const FIRST_TRIES: u32 = 2;
 /// Read this much in one go and it is playing, not looking for a place to start.
 const STEADY: u64 = 256 << 10;
@@ -189,6 +189,8 @@ impl Source {
         let mut now = self.client.lock().unwrap();
         if now.1.rule() != rule {
             *now = (now.0 + 1, client(rule));
+            // A no on the old way says nothing about the new one.
+            self.refused.store(false, Ordering::SeqCst);
         }
     }
 
@@ -202,6 +204,12 @@ impl Source {
     /// Asks for the pieces from byte `pos` on that aren't here yet and lets go of the others.
     fn want(self: &Arc<Self>, st: &mut State, pos: u64, ahead: u64) {
         let (at, off) = (pos / PIECE, pos % PIECE);
+        // Asking ahead at an address that is no good would only be more of the same.
+        let ahead = if self.refused.load(Ordering::SeqCst) {
+            1
+        } else {
+            ahead
+        };
         st.at = at;
         let last = st.size.map_or(at + ahead, |s| s.div_ceil(PIECE));
         st.pieces
@@ -233,18 +241,13 @@ impl Source {
     }
 
     fn fetch(&self, n: u64, mark: u64, second: bool) {
-        let began = Instant::now();
         let mut turn = 0;
         loop {
-            match self.fetch_once(n, mark, second) {
+            let no = match self.fetch_once(n, mark, second) {
                 Ok(()) => return,
-                Err(Trouble::Refused) if second => return,
-                Err(Trouble::Refused) => {
-                    self.refused.store(true, Ordering::SeqCst);
-                    break;
-                }
-                Err(Trouble::Again) => {}
-            }
+                Err(Trouble::Refused) => true,
+                Err(Trouble::Again) => false,
+            };
             // The second one only counts once it was the first to be answered.
             let st = self.state.lock().unwrap();
             if second
@@ -256,13 +259,13 @@ impl Source {
                 return;
             }
             drop(st);
+            if no {
+                self.refused.store(true, Ordering::SeqCst);
+                break;
+            }
             turn += 1;
             let begun = self.state.lock().unwrap().size.is_some();
-            if if begun {
-                began.elapsed() > PATIENCE
-            } else {
-                turn >= FIRST_TRIES
-            } {
+            if !begun && turn >= FIRST_TRIES {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100 << turn.min(5)));
@@ -626,6 +629,7 @@ mod tests {
     use std::ffi::CString;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::time::Instant;
 
     /// Serves `data`; the first `bad` requests break off half way, and "/gone" is refused.
     fn serve(data: Vec<u8>, bad: usize, ranges: bool) -> String {
@@ -849,6 +853,146 @@ mod tests {
         assert!(!last(&url("playing")).unwrap().state.lock().unwrap().closed);
         unsafe { f.close.unwrap()(f.cookie) };
         assert!(last(&url("playing")).unwrap().state.lock().unwrap().closed);
+    }
+
+    /// Reads a file while the network is away for a time after its first piece.
+    fn through_an_outage(gone: Duration) {
+        let data = sample();
+        let from = serve(data.clone(), 0, true).replace("http://", "");
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/outage", l.local_addr().unwrap());
+        let away = Arc::new(AtomicBool::new(false));
+        let is_away = away.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                // Drops the connection without a word while the network is away.
+                if is_away.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let mut to = std::net::TcpStream::connect(&from).unwrap();
+                let (mut c2, mut to2) = (c.try_clone().unwrap(), to.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut c2, &mut to2));
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut to, &mut c);
+                    let _ = c.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        let r = reader(&url);
+        assert!(r.ready());
+        let mut buf = vec![0; 1000];
+        let got = r.read(&mut buf).unwrap();
+        assert!(buf[..got] == data[..got]);
+        away.store(true, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            std::thread::sleep(gone);
+            away.store(false, Ordering::SeqCst);
+        });
+        assert!(all(&r) == data[got..], "it ended early");
+        assert!(!lost(&url));
+    }
+
+    #[test]
+    fn a_file_goes_on_when_the_network_is_back() {
+        through_an_outage(Duration::from_secs(3));
+    }
+
+    #[test]
+    #[ignore = "Takes a minute"]
+    fn a_file_goes_on_after_a_long_time_without_network() {
+        through_an_outage(Duration::from_secs(50));
+    }
+
+    /// A server of which each request goes to `answer`, with its number and where it begins.
+    fn odd(
+        answer: impl Fn(usize, u64, &mut std::net::TcpStream) + Send + Sync + 'static,
+    ) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for (i, c) in l.incoming().enumerate() {
+                let (mut c, answer) = (c.unwrap(), answer.clone());
+                std::thread::spawn(move || {
+                    let lines = BufReader::new(c.try_clone().unwrap()).lines();
+                    let mut from = 0;
+                    for l in lines.map_while(Result::ok).take_while(|l| !l.is_empty()) {
+                        if let Some(r) = l.to_lowercase().strip_prefix("range: bytes=") {
+                            from = r.split_once('-').unwrap().0.parse().unwrap();
+                        }
+                    }
+                    answer(i, from, &mut c);
+                });
+            }
+        });
+        at
+    }
+
+    const NO: &[u8] = b"HTTP/1.1 403 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[test]
+    fn a_refused_address_is_not_asked_again_and_again() {
+        let refused = Arc::new(AtomicU64::new(0));
+        let count = refused.clone();
+        let url = odd(move |_, from, c| {
+            if from >= PIECE * 2 {
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = c.write_all(NO);
+                return;
+            }
+            let _ = write!(
+                c,
+                "HTTP/1.1 206 P\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {PIECE}\r\nConnection: close\r\n\r\n",
+                from + PIECE - 1,
+                PIECE * 8
+            );
+            let _ = c.write_all(&vec![7; PIECE as usize]);
+        });
+        let r = reader(&format!("{url}/half"));
+        let mut buf = vec![0; 32 << 10];
+        let mut got = 0;
+        while let Some(n @ 1..) = r.read(&mut buf) {
+            got += n as u64;
+            // About as fast as a video is read.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got, PIECE * 2);
+        assert!(lost(&format!("{url}/half")));
+        let asked = refused.load(Ordering::SeqCst);
+        assert!(asked <= 4, "asked {asked} times");
+    }
+
+    #[test]
+    fn a_no_counts_only_for_the_way_it_was_asked() {
+        let url = format!("{}/gone?way", serve(sample(), 0, true));
+        let r = reader(&url);
+        assert!(!r.ready() && refused(&url));
+        r.from.follow(&Rule {
+            youtube: true,
+            ..Rule::default()
+        });
+        assert!(!refused(&url));
+    }
+
+    #[test]
+    fn a_wait_ends_when_the_second_request_is_refused_later() {
+        // The first is slow, the second breaks off half way, and then the address is no good.
+        let url = odd(|i, _, c| match i {
+            0 => std::thread::sleep(Duration::from_secs(30)),
+            1 => {
+                let _ = c.write_all(b"HTTP/1.1 206 P\r\nContent-Range: bytes 0-1048575/9000000\r\nContent-Length: 1048576\r\n\r\nabc");
+            }
+            _ => {
+                let _ = c.write_all(NO);
+            }
+        });
+        let r = reader(&format!("{url}/second"));
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(all(&r)));
+        let got = heard.recv_timeout(Duration::from_secs(8));
+        assert_eq!(got.expect("it still waits"), b"abc");
+        assert!(refused(&format!("{url}/second")));
     }
 
     #[test]
