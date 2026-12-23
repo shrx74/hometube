@@ -23,7 +23,7 @@ impl App {
             toggle_row(
                 ui,
                 "Use DeArrow",
-                "Cleaner titles and thumbnails",
+                "Cleaner titles and thumbnails, from the same people as SponsorBlock",
                 &mut s.dearrow,
                 &pal,
             );
@@ -38,7 +38,7 @@ impl App {
                     ("Title Case", "", &mut s.dearrow_title_case),
                     (
                         "Clean thumbnails",
-                        "Sends video IDs to the thumbnail service",
+                        "Sends the full video ID to the thumbnail service",
                         &mut s.dearrow_thumbs,
                     ),
                 ],
@@ -81,7 +81,13 @@ impl App {
     fn sponsor_card(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
         panel_card(ui, &pal, "SponsorBlock", "tab-sb", |ui| {
-            toggle_row(ui, "Skip marked segments", "", &mut s.sponsor_block, &pal);
+            toggle_row(
+                ui,
+                "Skip marked segments",
+                "Asks the SponsorBlock server about each video, but not by its full ID",
+                &mut s.sponsor_block,
+                &pal,
+            );
             if s.sponsor_block {
                 toggle_row(
                     ui,

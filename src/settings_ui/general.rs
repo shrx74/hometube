@@ -56,7 +56,11 @@ impl App {
                     ("Block Shorts", "", &mut s.no_shorts),
                     ("Suggest from watch history", "", &mut s.home_history),
                     ("Notifications for new videos", "", &mut s.notify_new),
-                    ("Tell me about new versions", "", &mut s.update_check),
+                    (
+                        "Tell me about new versions",
+                        "Asks GitHub each time HomeTube starts",
+                        &mut s.update_check,
+                    ),
                 ],
             );
         });

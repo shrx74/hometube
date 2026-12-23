@@ -2,7 +2,7 @@
 
 use super::button_row;
 use crate::api::Fetch;
-use crate::app::{App, Dialog};
+use crate::app::{note, App, Dialog};
 use crate::rows::*;
 use crate::store::Settings;
 use crate::util::count;
@@ -31,29 +31,34 @@ impl App {
             toggle_row(
                 ui,
                 "Stream through your server",
-                "Videos come from your server. If it can't give one, you are asked before YouTube is",
+                "YouTube is asked by your server and not by this app. If the server can't give a video, you are asked first.",
                 &mut s.through_server,
                 &pal,
             );
             toggle_row(
                 ui,
                 "Never contact YouTube directly",
-                "Only what your server can give, without asking. Downloads still come from YouTube",
+                "What your server can't give doesn't play, and you aren't asked. Downloads and other players still go to YouTube.",
                 &mut s.strict_server_only,
                 &pal,
             );
             toggle_row(
                 ui,
                 "Save watch and search history",
-                "",
+                "Kept on this computer only. Turned off, nothing new is added, and what is there stays until you clear it.",
                 &mut s.keep_history,
                 &pal,
             );
             toggle_row(
                 ui,
                 "Search suggestions",
-                "Show suggestions while typing",
+                "Sends the letters you type to your server while you type",
                 &mut s.search_suggestions,
+                &pal,
+            );
+            note(
+                ui,
+                "These are about your server and YouTube. SponsorBlock and DeArrow, Discord and the check for new versions ask others, and have switches of their own. A server on this computer uses your own internet address.",
                 &pal,
             );
         });

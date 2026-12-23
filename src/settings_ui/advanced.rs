@@ -57,7 +57,7 @@ impl App {
             toggle_row(
                 ui,
                 "Faster subscriptions",
-                "Reads each channel's feed instead of asking the server for everything",
+                "Asks your server for each channel's feed, which is shorter than its page",
                 &mut s.rss_feeds,
                 &pal,
             );
@@ -121,7 +121,7 @@ impl App {
             }
             note(
                 ui,
-                "The proxy covers this app. A server on this computer doesn't use it: that asks YouTube from your own address.",
+                "The proxy covers this app and the programs it starts. A server on this computer doesn't use it and asks YouTube from your own address. Discord and links that open in your browser don't use it either.",
                 &pal,
             );
         });
