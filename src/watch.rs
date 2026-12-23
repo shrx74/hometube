@@ -3911,7 +3911,7 @@ impl App {
                         cx.acts.push(Act::Reveal(path.clone()));
                     }
                     if menu_item(ui, Some(ICON_DELETE.outlined()), "Delete file", &pal) {
-                        cx.acts.push(Act::DeleteFile(path.clone(), v.title.clone()));
+                        cx.acts.push(Act::DeleteFile(path.clone()));
                     }
                 });
             } else if r.clicked() {

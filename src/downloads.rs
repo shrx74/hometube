@@ -2950,8 +2950,6 @@ fn came_along(root: &Path, video: &Path) -> Vec<PathBuf> {
 }
 
 /// What to say before `delete`: every file that goes.
-// LEAD: remove the next line once the question in app.rs uses this.
-#[allow(dead_code)]
 pub fn delete_question(root: &Path, path: &Path) -> String {
     let name = |p: &Path| {
         let n = p.file_name().unwrap_or_default();

@@ -1333,8 +1333,9 @@ impl App {
                         }
                     }
                 }
-                Act::DeleteFile(path, title) => {
-                    self.dialog = Some(Dialog::DeleteFile(path, title));
+                Act::DeleteFile(path) => {
+                    let ask = downloads::delete_question(&self.download_root(), &path);
+                    self.dialog = Some(Dialog::DeleteFile(path, ask));
                 }
             }
         }
@@ -3328,20 +3329,10 @@ impl App {
                             _ => {}
                         }
                     }
-                    Dialog::DeleteFile(path, name) => {
-                        let actual_name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(name.as_str());
-                        let short = downloads::short_path(path);
+                    Dialog::DeleteFile(path, ask) => {
                         title(ui, "Delete this file?");
-                        note(
-                            ui,
-                            &format!(
-                                "\"{actual_name}\"\n{short}\n\nThis file is removed from your computer for good."
-                            ),
-                            &pal,
-                        );
+                        // It names every file that goes, so it is never cut off early.
+                        note_of(ui, ask, 24, &pal);
                         if let Some(yes) = two(ui, "Delete file", true) {
                             if yes {
                                 let root = self.download_root();
@@ -3666,8 +3657,16 @@ fn sub_row(ui: &mut Ui, cx: &mut Cx, s: &Sub, on: bool) -> egui::Response {
 }
 
 pub fn note(ui: &mut Ui, s: &str, pal: &Pal) {
+    note_of(ui, s, 6, pal);
+}
+
+fn note_of(ui: &mut Ui, s: &str, rows: usize, pal: &Pal) {
     let w = ui.available_width();
-    let g = galley(ui.painter(), s, &spec(regular(14.0), pal.sub, w, 6, 20.0));
+    let g = galley(
+        ui.painter(),
+        s,
+        &spec(regular(14.0), pal.sub, w, rows, 20.0),
+    );
     let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
     ui.painter().galley(r.min, g, pal.sub);
 }

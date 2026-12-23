@@ -94,7 +94,7 @@ pub enum Act {
     /// Ask how to save these; the name is the playlist's.
     Download(Vec<Video>, String),
     Reveal(std::path::PathBuf),
-    DeleteFile(std::path::PathBuf, String),
+    DeleteFile(std::path::PathBuf),
 }
 
 pub fn play(video: &Video) -> Act {
@@ -1058,7 +1058,7 @@ pub fn video_menu(ui: &Ui, cx: &mut Cx, center: Pos2, v: &Video, from: Option<&s
                 cx.acts.push(Act::Reveal(path.into()));
             }
             if menu_item(ui, Some(ICON_DELETE.outlined()), "Delete file", &pal) {
-                cx.acts.push(Act::DeleteFile(path.into(), v.title.clone()));
+                cx.acts.push(Act::DeleteFile(path.into()));
             }
         }
         let (shown, v) = (v, own);
