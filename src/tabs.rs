@@ -158,6 +158,13 @@ impl Layout {
         }
     }
 
+    /// How far to scroll so that tab `i` is seen whole, as little as possible from `at`. If there
+    /// is no room for all of it, its beginning counts.
+    fn bring_into_view(&self, i: usize, at: f32, room: f32) -> f32 {
+        let left = self.left(i);
+        at.clamp((left + self.width(i) - room).max(0.0).min(left), left)
+    }
+
     /// The place for tab `i` while its middle is dragged to `x`. Pinned tabs stay among themselves.
     fn place(&self, i: usize, x: f32) -> usize {
         if i < self.pins {
@@ -609,20 +616,21 @@ impl App {
         self.tab_label(i).1
     }
 
-    fn tab_label(&self, i: usize) -> (MaterialIcon, String) {
+    /// The page and the video of tab `i`, wherever they are kept now.
+    fn tab_page(&self, i: usize) -> (&Entry, Option<&Video>) {
         let t = &self.tabs.all[i];
         let (now, w) = if i == self.tabs.here {
             (&self.tabs.now, &self.playing.watch)
         } else {
             (&t.now, &t.watch)
         };
-        let v = w.as_ref().map(|w| &w.video);
-        label(
-            &self.store,
-            now,
-            v.or(t.waiting.as_ref().map(|w| &w.video)),
-            &t.hint,
-        )
+        let open = w.as_ref().map(|w| &w.video);
+        (now, open.or(t.waiting.as_ref().map(|w| &w.video)))
+    }
+
+    fn tab_label(&self, i: usize) -> (MaterialIcon, String) {
+        let (now, video) = self.tab_page(i);
+        label(&self.store, now, video, &self.tabs.all[i].hint)
     }
 
     fn pins(&self) -> usize {
@@ -814,183 +822,28 @@ impl App {
             pos2(bar.right() - 44.0, bar.bottom()),
         );
         let lay = Layout::new(row.width(), self.pins(), n);
-        let most = (lay.left(n) - row.width()).max(0.0);
-        // Many tabs: the wheel moves the row, and the tab on screen is always brought into view.
-        if ui.rect_contains_pointer(bar) {
-            let d = ui.input(|i| i.smooth_scroll_delta);
-            self.tabs.strip_at -= d.x + d.y;
-        }
-        let seen = (self.tabs.here, n);
-        if self.tabs.strip_seen != seen {
-            self.tabs.strip_seen = seen;
-            let (left, w) = (lay.left(self.tabs.here), lay.width(self.tabs.here));
-            self.tabs.strip_at = self
-                .tabs
-                .strip_at
-                .clamp((left + w - row.width()).max(0.0).min(left), left);
-        }
-        self.tabs.strip_at = self.tabs.strip_at.clamp(0.0, most);
-
-        let playing = {
-            let i = self.stage_at();
-            let e = if i == self.tabs.here {
-                &self.playing.engine
-            } else {
-                &self.tabs.all[i].engine
-            };
-            let s = e.as_ref().map(|e| e.status()).unwrap_or_default();
-            (s.loaded && !s.paused && !s.ended).then_some(i)
+        self.scroll_strip(ui, bar, row.width(), &lay);
+        let strip = Strip {
+            row,
+            lay,
+            back,
+            playing: self.playing_tab(),
+            held: self.tabs.drag.map(|d| d.0),
         };
-        let muted = self.store.data.settings.muted;
 
         let mut c = ui.new_child(UiBuilder::new().max_rect(row).id_salt("tabs"));
         c.set_clip_rect(row.intersect(ui.clip_rect()));
-        let pointer = ctx.pointer_interact_pos();
         let mut acts = Vec::new();
         let mut moved = None;
         // The one being dragged is drawn last, above the others.
-        let held = self.tabs.drag.map(|d| d.0);
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by_key(|i| Some(self.tabs.all[*i].id) == held);
+        order.sort_by_key(|i| Some(self.tabs.all[*i].id) == strip.held);
         for i in order {
-            let id = self.tabs.all[i].id;
-            let (w, pinned) = (lay.width(i), i < lay.pins);
-            let begin = row.left() - self.tabs.strip_at;
-            let key = Id::unique(("tab", id));
-            let left = match self.tabs.drag.zip(pointer).filter(|(d, _)| d.0 == id) {
-                Some(((_, grab), p)) => {
-                    let x = between(p.x - grab, row.left(), row.right() - w);
-                    let to = lay.place(i, x + w / 2.0 - begin);
-                    if to != i {
-                        moved = Some((i, to));
-                    }
-                    // Once let go, it glides from here to its place.
-                    motion::hold(&ctx, key, x - begin);
-                    x
-                }
-                None => begin + motion::glide(&ctx, key, lay.left(i)),
-            };
-            let r = Rect::from_min_size(pos2(left, row.top()), vec2(w, row.height()));
-            let resp = c.interact(r, key, Sense::click_and_drag());
-            let on = i == self.tabs.here;
-            let over = c.rect_contains_pointer(r) && self.tabs.drag.is_none();
-            let lit = motion::hover(&c, key, over && !on);
-            let shape = r.shrink2(vec2(1.0, 0.0));
-            let top = CornerRadius {
-                nw: 10,
-                ne: 10,
-                sw: 0,
-                se: 0,
-            };
-            if on {
-                c.painter().rect_filled(shape, top, pal.bg);
-            } else {
-                let ink = if held == Some(id) {
-                    pal.fill
-                } else {
-                    pal.fill_hover.gamma_multiply(lit * 0.7)
-                };
-                c.painter()
-                    .rect_filled(shape.with_max_y(r.bottom() - 4.0), 10, ink);
-                // A thin line between two quiet tabs.
-                if i + 1 < n && i + 1 != self.tabs.here && lit == 0.0 {
-                    c.painter().vline(
-                        r.right(),
-                        (r.top() + 9.0)..=(r.bottom() - 11.0),
-                        Stroke::new(1.0, pal.line),
-                    );
-                }
+            let (left, to) = self.tab_left(&ctx, &strip, i);
+            if to != i {
+                moved = Some((i, to));
             }
-
-            let (ic, name) = self.tab_label(i);
-            let menu = tab_menu(&resp, pinned, &pal);
-            let ink = if on { pal.text } else { pal.sub };
-            let mid = r.center().y - 1.0;
-            let sounds = playing == Some(i);
-            let (ic, tint) = match (sounds, muted) {
-                (true, true) => (ICON_VOLUME_OFF, pal.text),
-                (true, false) => (ICON_VOLUME_UP, pal.text),
-                _ => (ic, ink),
-            };
-            if pinned {
-                let at = pos2(r.center().x, mid);
-                let whose = {
-                    let t = &self.tabs.all[i];
-                    let (now, w) = if on {
-                        (&self.tabs.now, &self.playing.watch)
-                    } else {
-                        (&t.now, &t.watch)
-                    };
-                    let v = w.as_ref().map(|w| &w.video);
-                    tab_face(&self.store, now, v.or(t.waiting.as_ref().map(|w| &w.video)))
-                };
-                match whose.and_then(|k| self.img.get(&k, 200)) {
-                    Some(face) => {
-                        picture(
-                            &c,
-                            Rect::from_center_size(at, vec2(22.0, 22.0)),
-                            &face,
-                            round(11.0),
-                        );
-                        if sounds {
-                            let at = at + vec2(9.0, 8.0);
-                            c.painter()
-                                .circle_filled(at, 7.5, if on { pal.bg } else { back });
-                            icon(c.painter(), at, ic, 12.0, tint);
-                        }
-                    }
-                    None => icon(c.painter(), at, ic, 19.0, tint),
-                }
-            } else {
-                icon(c.painter(), pos2(r.left() + 20.0, mid), ic, 18.0, tint);
-            }
-            // Narrow tabs keep their cross for the one on screen, so a press can't close by accident.
-            let cross = !pinned && (on || (over && w > 110.0));
-            let room = w - 34.0 - if cross { 32.0 } else { 10.0 };
-            if room > 14.0 {
-                let font = if on { medium(13.0) } else { regular(13.0) };
-                text(
-                    c.painter(),
-                    pos2(r.left() + 34.0, mid - 9.0),
-                    &name,
-                    spec(font, ink, room, 1, 18.0),
-                );
-            }
-            let at = pos2(r.right() - 18.0, mid);
-            let cross_at = Rect::from_center_size(at, vec2(24.0, 24.0));
-            // A press on the cross also reaches the tab below it, which can be dragged.
-            let from = ctx.input(|i| i.pointer.press_origin());
-            let on_cross = cross && from.is_some_and(|p| cross_at.contains(p));
-            let closed = cross && {
-                let b = hit(&c, cross_at, ("tab-x", id));
-                let t = motion::hover(&c, b.id, b.hovered());
-                c.painter()
-                    .circle_filled(at, 11.0, pal.fill_hover.gamma_multiply(t));
-                icon(c.painter(), at, ICON_CLOSE, 16.0, mix(pal.sub, pal.text, t));
-                b.clicked()
-            };
-            if let Some(act) = menu {
-                acts.push(act(id));
-            }
-            if closed || (resp.middle_clicked() && !pinned) {
-                acts.push(Act::CloseTab(id));
-            } else if resp.is_pointer_button_down_on()
-                && ctx.input(|i| i.pointer.primary_pressed())
-                && !on
-                && !on_cross
-            {
-                // On the press, not the release: that is how browsers feel quick.
-                acts.push(Act::ShowTab(id));
-            }
-            if resp.drag_started_by(egui::PointerButton::Primary) && !on_cross {
-                self.tabs.drag = Some((id, from.unwrap_or(r.min).x - r.left()));
-            }
-            if resp.drag_stopped() {
-                self.tabs.drag = None;
-            }
-            if self.tabs.drag.is_none() {
-                resp.on_hover_text(name);
-            }
+            self.one_tab(&c, &strip, i, left, &mut acts);
         }
         if let Some((from, to)) = moved {
             self.move_tab(from, to);
@@ -1015,6 +868,207 @@ impl App {
         }
         self.acts.append(&mut acts);
     }
+
+    /// Many tabs: the wheel moves the row, and the tab on screen is always brought into view.
+    fn scroll_strip(&mut self, ui: &Ui, bar: Rect, room: f32, lay: &Layout) {
+        let tabs = &mut self.tabs;
+        if ui.rect_contains_pointer(bar) {
+            let d = ui.input(|i| i.smooth_scroll_delta);
+            tabs.strip_at -= d.x + d.y;
+        }
+        let seen = (tabs.here, lay.count);
+        if tabs.strip_seen != seen {
+            tabs.strip_seen = seen;
+            tabs.strip_at = lay.bring_into_view(tabs.here, tabs.strip_at, room);
+        }
+        let most = (lay.left(lay.count) - room).max(0.0);
+        tabs.strip_at = tabs.strip_at.clamp(0.0, most);
+    }
+
+    /// The place of the tab that can be heard.
+    fn playing_tab(&self) -> Option<usize> {
+        let i = self.stage_at();
+        let e = if i == self.tabs.here {
+            &self.playing.engine
+        } else {
+            &self.tabs.all[i].engine
+        };
+        let s = e.as_ref().map(|e| e.status()).unwrap_or_default();
+        (s.loaded && !s.paused && !s.ended).then_some(i)
+    }
+
+    /// Where tab `i` begins on screen, and the place in the row it wants while it is dragged.
+    fn tab_left(&self, ctx: &egui::Context, strip: &Strip, i: usize) -> (f32, usize) {
+        let (row, lay, id) = (strip.row, &strip.lay, self.tabs.all[i].id);
+        let w = lay.width(i);
+        let begin = row.left() - self.tabs.strip_at;
+        let key = tab_key(id);
+        let pointer = ctx.pointer_interact_pos();
+        match self.tabs.drag.zip(pointer).filter(|(d, _)| d.0 == id) {
+            Some(((_, grab), p)) => {
+                let x = between(p.x - grab, row.left(), row.right() - w);
+                // Once let go, it glides from here to its place.
+                motion::hold(ctx, key, x - begin);
+                (x, lay.place(i, x + w / 2.0 - begin))
+            }
+            None => (begin + motion::glide(ctx, key, lay.left(i)), i),
+        }
+    }
+
+    fn one_tab(&mut self, c: &Ui, strip: &Strip, i: usize, left: f32, acts: &mut Vec<Act>) {
+        let pal = self.pal;
+        let ctx = c.ctx();
+        let id = self.tabs.all[i].id;
+        let (w, pinned) = (strip.lay.width(i), i < strip.lay.pins);
+        let r = Rect::from_min_size(pos2(left, strip.row.top()), vec2(w, strip.row.height()));
+        let resp = c.interact(r, tab_key(id), Sense::click_and_drag());
+        let on = i == self.tabs.here;
+        let over = c.rect_contains_pointer(r) && self.tabs.drag.is_none();
+        self.tab_back(c, strip, i, r, over);
+
+        let (ic, name) = self.tab_label(i);
+        if let Some(act) = tab_menu(&resp, pinned, &pal) {
+            acts.push(act(id));
+        }
+        let ink = if on { pal.text } else { pal.sub };
+        let sounds = strip.playing == Some(i);
+        let (ic, tint) = match (sounds, self.store.data.settings.muted) {
+            (true, true) => (ICON_VOLUME_OFF, pal.text),
+            (true, false) => (ICON_VOLUME_UP, pal.text),
+            _ => (ic, ink),
+        };
+        let mid = r.center().y - 1.0;
+        if pinned {
+            let at = pos2(r.center().x, mid);
+            let back = if on { pal.bg } else { strip.back };
+            self.pinned_sign(c, i, at, ic, tint, sounds.then_some(back));
+        } else {
+            icon(c.painter(), pos2(r.left() + 20.0, mid), ic, 18.0, tint);
+        }
+        let cross = has_cross(pinned, on, over, w);
+        let room = w - 34.0 - if cross { 32.0 } else { 10.0 };
+        if room > 14.0 {
+            let font = if on { medium(13.0) } else { regular(13.0) };
+            text(
+                c.painter(),
+                pos2(r.left() + 34.0, mid - 9.0),
+                &name,
+                spec(font, ink, room, 1, 18.0),
+            );
+        }
+        let at = pos2(r.right() - 18.0, mid);
+        let cross_at = Rect::from_center_size(at, vec2(24.0, 24.0));
+        // A press on the cross also reaches the tab below it, which can be dragged.
+        let from = ctx.input(|i| i.pointer.press_origin());
+        let on_cross = cross && from.is_some_and(|p| cross_at.contains(p));
+        let closed = cross && {
+            let b = hit(c, cross_at, ("tab-x", id));
+            let t = motion::hover(c, b.id, b.hovered());
+            c.painter()
+                .circle_filled(at, 11.0, pal.fill_hover.gamma_multiply(t));
+            icon(c.painter(), at, ICON_CLOSE, 16.0, mix(pal.sub, pal.text, t));
+            b.clicked()
+        };
+        if closed || (resp.middle_clicked() && !pinned) {
+            acts.push(Act::CloseTab(id));
+        } else if resp.is_pointer_button_down_on()
+            && ctx.input(|i| i.pointer.primary_pressed())
+            && !on
+            && !on_cross
+        {
+            // On the press, not the release: that is how browsers feel quick.
+            acts.push(Act::ShowTab(id));
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary) && !on_cross {
+            self.tabs.drag = Some((id, from.unwrap_or(r.min).x - r.left()));
+        }
+        if resp.drag_stopped() {
+            self.tabs.drag = None;
+        }
+        if self.tabs.drag.is_none() {
+            resp.on_hover_text(name);
+        }
+    }
+
+    /// What is behind the name of tab `i`. The one on screen is joined to its page.
+    fn tab_back(&self, c: &Ui, strip: &Strip, i: usize, r: Rect, over: bool) {
+        let (pal, id) = (self.pal, self.tabs.all[i].id);
+        let on = i == self.tabs.here;
+        let lit = motion::hover(c, tab_key(id), over && !on);
+        let shape = r.shrink2(vec2(1.0, 0.0));
+        if on {
+            let top = CornerRadius {
+                nw: 10,
+                ne: 10,
+                sw: 0,
+                se: 0,
+            };
+            c.painter().rect_filled(shape, top, pal.bg);
+            return;
+        }
+        let ink = if strip.held == Some(id) {
+            pal.fill
+        } else {
+            pal.fill_hover.gamma_multiply(lit * 0.7)
+        };
+        c.painter()
+            .rect_filled(shape.with_max_y(r.bottom() - 4.0), 10, ink);
+        // A thin line between two quiet tabs.
+        if i + 1 < strip.lay.count && i + 1 != self.tabs.here && lit == 0.0 {
+            c.painter().vline(
+                r.right(),
+                (r.top() + 9.0)..=(r.bottom() - 11.0),
+                Stroke::new(1.0, pal.line),
+            );
+        }
+    }
+
+    /// A pinned tab shows the picture of its channel, if it has one. With `sounds` the icon sits
+    /// in the corner of that, on this colour.
+    fn pinned_sign(
+        &mut self,
+        c: &Ui,
+        i: usize,
+        at: egui::Pos2,
+        ic: MaterialIcon,
+        tint: egui::Color32,
+        sounds: Option<egui::Color32>,
+    ) {
+        let (now, video) = self.tab_page(i);
+        let whose = tab_face(&self.store, now, video);
+        let Some(face) = whose.and_then(|k| self.img.get(&k, 200)) else {
+            icon(c.painter(), at, ic, 19.0, tint);
+            return;
+        };
+        let r = Rect::from_center_size(at, vec2(22.0, 22.0));
+        picture(c, r, &face, round(11.0));
+        if let Some(back) = sounds {
+            let at = at + vec2(9.0, 8.0);
+            c.painter().circle_filled(at, 7.5, back);
+            icon(c.painter(), at, ic, 12.0, tint);
+        }
+    }
+}
+
+/// What all tabs need to know to be drawn.
+struct Strip {
+    row: Rect,
+    lay: Layout,
+    /// The colour behind the row.
+    back: egui::Color32,
+    /// The place of the tab that can be heard.
+    playing: Option<usize>,
+    /// The tab being dragged.
+    held: Option<u64>,
+}
+
+fn tab_key(id: u64) -> Id {
+    Id::unique(("tab", id))
+}
+
+/// Narrow tabs keep their cross for the one on screen, so a press can't close by accident.
+fn has_cross(pinned: bool, on_screen: bool, pointed_at: bool, width: f32) -> bool {
+    !pinned && (on_screen || (pointed_at && width > 110.0))
 }
 
 #[cfg(test)]
@@ -1073,5 +1127,29 @@ mod tests {
         assert_eq!(lay.place(2, 5000.0), 4);
         // All pinned.
         assert_eq!(Layout::new(1000.0, 3, 3).left(3), 3.0 * PIN);
+    }
+
+    #[test]
+    fn the_tab_on_screen_is_scrolled_into_view() {
+        // Twenty of the narrowest share room for five.
+        let room = 5.0 * NARROWEST;
+        let lay = Layout::new(room, 0, 20);
+        let see = |i, at| lay.bring_into_view(i, at, room);
+        assert_eq!(see(2, 0.0), 0.0, "seen already");
+        assert_eq!(see(7, 0.0), 3.0 * NARROWEST);
+        assert_eq!(see(1, 500.0), NARROWEST);
+        assert_eq!(see(19, 0.0), 15.0 * NARROWEST);
+        // A window too small for even one.
+        assert_eq!(lay.bring_into_view(3, 0.0, 10.0), 3.0 * NARROWEST);
+        assert_eq!(lay.bring_into_view(0, 40.0, -5.0), 0.0);
+    }
+
+    #[test]
+    fn a_narrow_tab_is_not_closed_by_accident() {
+        assert!(has_cross(false, true, false, NARROWEST));
+        assert!(has_cross(false, false, true, WIDEST));
+        assert!(!has_cross(false, false, true, NARROWEST));
+        assert!(!has_cross(false, false, false, WIDEST));
+        assert!(!has_cross(true, true, true, WIDEST), "pinned");
     }
 }
