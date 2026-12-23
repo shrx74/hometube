@@ -1,16 +1,17 @@
 //! The queue, and the work on one download.
 
 use super::answers::{
-    ffmpeg_tries_again, friendly, last_error, left_out, parse_ytdlp_details, read_probe,
-    stage_name, Probe, PIECE_MISSING,
+    ffmpeg_tries_again, first_text, friendly, last_error, left_out, parse_ytdlp_details,
+    read_probe, stage_name, Probe, PIECE_MISSING,
 };
 use super::files::{as_asked, clean_name, clear_work, finish, hide, in_pieces, work_dir};
-use super::library::Library;
+use super::library::{is_kind, Library};
 use super::options::{arguments, way_out, DlOptions, Rules};
 use super::tools::{has_ffmpeg, stop, Tools};
 use super::HIDDEN;
 use crate::api::{Details, Video};
 use crate::locks::Mutex;
+use crate::util::MayFail;
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,7 +19,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,6 +64,34 @@ pub struct Job {
 }
 
 impl Job {
+    /// One that waits its turn.
+    pub(super) fn new(
+        id: u64,
+        video: Video,
+        opts: DlOptions,
+        root: PathBuf,
+        folder: String,
+    ) -> Self {
+        Self {
+            id,
+            video,
+            once: [opts.from.clone(), opts.to.clone(), opts.exact.clone()],
+            opts,
+            root,
+            folder,
+            state: State::Waiting,
+            batch_id: None,
+            index: None,
+            index_width: 0,
+            got: 0,
+            total: 0,
+            speed: 0.0,
+            eta: 0,
+            stage: String::new(),
+            error: String::new(),
+        }
+    }
+
     pub fn part(&self) -> Option<f32> {
         (self.total > 0).then(|| (self.got as f64 / self.total as f64).clamp(0.0, 1.0) as f32)
     }
@@ -137,6 +166,30 @@ pub(super) struct Queue {
     news: VecDeque<News>,
 }
 
+impl Queue {
+    fn next_id(&mut self) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+
+    /// A finished one leaves the list. A playlist is news only once all of it is here.
+    fn finished(&mut self, at: usize, name: String) {
+        let batch = self.jobs.remove(at).batch_id;
+        let Some(b) = self.batches.iter().position(|b| Some(b.id) == batch) else {
+            self.news.push_back(News::Done(name));
+            return;
+        };
+        self.batches[b].done += 1;
+        if !self.jobs.iter().any(|j| j.batch_id == batch) {
+            let b = self.batches.remove(b);
+            let videos = crate::util::count(b.done, "video");
+            let news = format!("{} ({videos})", b.title);
+            self.news.push_back(News::Done(news));
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Downloads {
     pub(super) q: Arc<Mutex<Queue>>,
@@ -150,6 +203,59 @@ pub struct Downloads {
     /// Off in a check that wasn't given a folder of its own.
     pub allowed: bool,
     pub(super) closing: Arc<AtomicBool>,
+}
+
+/// How much of a download is here. Picture and sound come one after the other.
+#[derive(Default)]
+struct Meter {
+    /// What the parts before this one weighed.
+    before: u64,
+    /// What all of it should weigh; 0 when nobody knows.
+    expected: u64,
+}
+
+#[derive(Debug, PartialEq)]
+struct Reading {
+    got: u64,
+    total: u64,
+    speed: f64,
+    eta: i64,
+}
+
+impl Meter {
+    /// Reads "downloading 5000 10000 NA 512.5 9": how it goes, the bytes that are here, all
+    /// bytes, all bytes as a guess, bytes in a second and seconds left.
+    fn read(&mut self, said: &str) -> Reading {
+        let words: Vec<&str> = said.split(' ').collect();
+        let n = |i: usize| {
+            words
+                .get(i)
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        let here = n(1) as u64;
+        let whole = if n(2) > 0.0 { n(2) } else { n(3) } as u64;
+        let total = if whole > 0 || self.expected > 0 {
+            self.expected.max(self.before + whole)
+        } else {
+            0
+        };
+        let (got, speed) = (self.before + here, n(4));
+        let eta = if speed > 0.0 && total > got {
+            ((total - got) as f64 / speed) as i64
+        } else {
+            n(5) as i64
+        };
+        if words.first() == Some(&"finished") {
+            self.before += whole.max(here);
+        }
+        Reading {
+            got,
+            total,
+            speed,
+            eta,
+        }
+    }
 }
 
 const MARK: char = '\u{1}';
@@ -178,7 +284,9 @@ impl Downloads {
             if !whole {
                 // The next save replaces the list, so what couldn't be read is kept beside it.
                 let copy = m.with_extension("json.damaged");
-                let _ = fs::copy(m, &copy).or_else(|_| fs::rename(m, &copy).map(|_| 0));
+                fs::copy(m, &copy)
+                    .or_else(|_| fs::rename(m, &copy).map(|_| 0))
+                    .may_fail("where neither works, the list can't be replaced either");
             }
             q.jobs = saved.jobs;
             q.batches = saved.batches;
@@ -241,163 +349,96 @@ impl Downloads {
         self.tools.update(&proxy)
     }
 
-    /// Asks what a video offers. Runs on a background thread.
-    pub fn probe(&self, id: &str) -> Result<Probe, String> {
-        if !crate::util::is_id(id) {
-            return Err("That doesn't look like a valid video ID.".into());
-        }
+    /// Has yt-dlp answer one question about a video. Runs on a background thread.
+    fn ask(&self, id: &str, how: impl FnOnce(&mut Command, &Rules)) -> Result<Output, String> {
+        check_id(id)?;
         let rules = self.q.lock().rules.clone();
         let way = way_out(&rules.proxy)?;
         let tool = self.tools.ready(&rules.proxy, rules.auto_update_tools)?;
         let mut c = tool.command();
-        c.args(way);
-        c.args(["-J", "--no-playlist", "--no-warnings"]);
-        if !rules.browser.is_empty() {
-            c.args(["--cookies-from-browser", &rules.browser]);
-        }
-        let out = c
-            .args(["--", &watch_url(id)])
-            .output()
-            .map_err(|e| format!("The downloader didn't start: {e}"))?;
+        c.args(way).args(["--no-playlist", "--no-warnings"]);
+        how(&mut c, &rules);
+        c.args(["--", &watch_url(id)]).output().map_err(not_started)
+    }
+
+    /// Asks what a video offers.
+    pub fn probe(&self, id: &str) -> Result<Probe, String> {
+        let out = self.ask(id, |c, rules| {
+            c.arg("-J");
+            if !rules.browser.is_empty() {
+                c.args(["--cookies-from-browser", &rules.browser]);
+            }
+        })?;
         match serde_json::from_slice::<Value>(&out.stdout) {
             Ok(v) if v["formats"].is_array() => Ok(read_probe(&v)),
-            _ => Err(friendly(last_error(&String::from_utf8_lossy(&out.stderr)))),
+            _ => Err(reason(&out)),
         }
     }
 
-    /// Fetches full video or livestream details via yt-dlp as a fallback or live-stream resolver.
+    /// Everything about a video or livestream, for when the server can't give it.
     pub fn fetch_ytdlp_details(&self, id: &str) -> Result<Details, String> {
-        if !crate::util::is_id(id) {
-            return Err("That doesn't look like a valid video ID.".into());
-        }
-        let rules = self.q.lock().rules.clone();
-        let way = way_out(&rules.proxy)?;
-        let tool = self.tools.ready(&rules.proxy, rules.auto_update_tools)?;
-        let mut c = tool.command();
-        c.args(way);
-        c.args([
-            "-J",
-            "--no-playlist",
-            "--no-warnings",
-            "--retries",
-            "1",
-            "--extractor-retries",
-            "1",
-        ]);
-        let out = c
-            .args(["--", &watch_url(id)])
-            .output()
-            .map_err(|e| format!("The downloader didn't start: {e}"))?;
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let json: Value =
-            serde_json::from_slice(&out.stdout).map_err(|_| friendly(last_error(&stderr)))?;
+        let out = self.ask(id, |c, _| {
+            c.args(["-J", "--retries", "1", "--extractor-retries", "1"]);
+        })?;
+        let json: Value = serde_json::from_slice(&out.stdout).map_err(|_| reason(&out))?;
         if !out.status.success() && !json["formats"].is_array() && json["manifest_url"].is_null() {
-            return Err(friendly(last_error(&stderr)));
+            return Err(reason(&out));
         }
         parse_ytdlp_details(&json, id)
     }
 
-    /// Fetches a single subtitle language with yt-dlp into a temporary subdirectory of `cache_dir`.
-    /// Never retries in a loop and refuses wildcards, lists, or flags in `lang`.
+    /// Fetches the subtitles in one language into a new folder inside `cache_dir`. Asks only
+    /// once, and `lang` can't be a list, a pattern or an option.
     pub fn fetch_subtitle_ytdlp(
         &self,
         id: &str,
         lang: &str,
         cache_dir: &Path,
     ) -> Result<PathBuf, String> {
-        if !crate::util::is_id(id) {
-            return Err("That doesn't look like a valid video ID.".into());
-        }
+        check_id(id)?;
         let lang = lang.trim();
-        if lang.is_empty()
-            || lang.len() > 16
-            || !lang
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+        if lang.is_empty() || lang.len() > 16 || !lang.bytes().all(plain) {
             return Err("That subtitle language isn't valid.".into());
         }
-        let rules = self.q.lock().rules.clone();
-        let way = way_out(&rules.proxy)?;
-        let temp_dir = cache_dir.join(format!(
+        let dir = cache_dir.join(format!(
             "tmp-{id}-{}-{}",
             std::process::id(),
             crate::util::now_ms()
         ));
-        fs::create_dir_all(&temp_dir)
+        fs::create_dir_all(&dir)
             .map_err(|e| format!("Couldn't prepare a subtitle cache folder: {e}"))?;
-        let tool = match self.tools.ready(&rules.proxy, rules.auto_update_tools) {
-            Ok(t) => t,
-            Err(e) => {
-                let _ = fs::remove_dir_all(&temp_dir);
-                return Err(e);
-            }
-        };
-        let mut c = tool.command();
-        c.args(way)
-            .args([
-                "--no-playlist",
-                "--no-warnings",
-                "--skip-download",
-                "--retries",
-                "0",
-                "--extractor-retries",
-                "0",
-                "--fragment-retries",
-                "0",
-                "--write-subs",
-                "--write-auto-subs",
-                "--sub-langs",
-                lang,
-                "--sub-format",
-                "srt/vtt/best",
-                "-o",
-                "%(id)s.%(ext)s",
-            ])
-            // Not as a part of "-o", as yt-dlp would change some folder names.
-            .current_dir(&temp_dir);
-        let out = match c.args(["--", &watch_url(id)]).output() {
-            Ok(o) => o,
-            Err(e) => {
-                let _ = fs::remove_dir_all(&temp_dir);
-                return Err(format!("The downloader didn't start: {e}"));
-            }
-        };
-        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
-        if stderr.contains("429") || stderr.contains("too many requests") {
-            let _ = fs::remove_dir_all(&temp_dir);
+        let found = self.subtitle_into(&dir, id, lang);
+        if found.is_err() {
+            fs::remove_dir_all(&dir).may_fail("an empty folder in the cache is in nobody's way");
+        }
+        found
+    }
+
+    fn subtitle_into(&self, dir: &Path, id: &str, lang: &str) -> Result<PathBuf, String> {
+        let out = self.ask(id, |c, _| {
+            c.args(["--skip-download", "--write-subs", "--write-auto-subs"])
+                .args(["--retries", "0", "--extractor-retries", "0"])
+                .args(["--fragment-retries", "0", "--sub-langs", lang])
+                .args(["--sub-format", "srt/vtt/best", "-o", "%(id)s.%(ext)s"])
+                // Not as a part of "-o", as yt-dlp would change some folder names.
+                .current_dir(dir);
+        })?;
+        let said = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        if said.contains("429") || said.contains("too many requests") {
             return Err(
                 "YouTube rate-limited subtitle downloads (too many requests). Try again later."
                     .into(),
             );
         }
-        let mut srt = None;
-        let mut vtt = None;
-        if let Ok(rd) = fs::read_dir(&temp_dir) {
-            let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            paths.sort();
-            for p in paths {
-                if !p.is_file() {
-                    continue;
-                }
-                match p
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|s| s.to_lowercase())
-                    .as_deref()
-                {
-                    Some("srt") if srt.is_none() => srt = Some(p),
-                    Some("vtt") if vtt.is_none() => vtt = Some(p),
-                    _ => {}
-                }
-            }
-        }
-        if let Some(found) = srt.or(vtt) {
-            Ok(found)
-        } else {
-            let _ = fs::remove_dir_all(&temp_dir);
-            Err("No subtitles were found for that language.".into())
-        }
+        let files = fs::read_dir(dir).into_iter().flatten().flatten();
+        let mut files: Vec<PathBuf> = files.map(|e| e.path()).filter(|p| p.is_file()).collect();
+        files.sort();
+        ["srt", "vtt"]
+            .iter()
+            .find_map(|kind| files.iter().find(|p| is_kind(p, &[kind])))
+            .cloned()
+            .ok_or("No subtitles were found for that language.".into())
     }
 
     pub fn add(
@@ -407,34 +448,15 @@ impl Downloads {
         root: PathBuf,
         folder: &str,
     ) -> Result<(), String> {
-        if !crate::util::is_id(&video.id) {
-            return Err("That doesn't look like a valid video ID.".into());
-        }
+        check_id(&video.id)?;
         if !self.allowed {
             return Ok(());
         }
         {
             let mut q = self.q.lock();
-            let id = q.next;
-            q.next += 1;
-            q.jobs.push(Job {
-                id,
-                video,
-                once: [opts.from.clone(), opts.to.clone(), opts.exact.clone()],
-                opts,
-                root,
-                folder: clean_name(folder),
-                state: State::Waiting,
-                batch_id: None,
-                index: None,
-                index_width: 0,
-                got: 0,
-                total: 0,
-                speed: 0.0,
-                eta: 0,
-                stage: String::new(),
-                error: String::new(),
-            });
+            let id = q.next_id();
+            q.jobs
+                .push(Job::new(id, video, opts, root, clean_name(folder)));
         }
         self.remember();
         self.pump();
@@ -490,8 +512,7 @@ impl Downloads {
             if to_add.is_empty() {
                 return Ok(BatchSummary { queued: 0, skipped });
             }
-            let batch_id = q.next;
-            q.next += 1;
+            let batch_id = q.next_id();
             let queued = to_add.len();
             let batch_title = {
                 let t = title.trim();
@@ -511,25 +532,12 @@ impl Downloads {
                 skipped,
             });
             for (track_num, video) in to_add {
-                let id = q.next;
-                q.next += 1;
+                let id = q.next_id();
                 q.jobs.push(Job {
-                    id,
-                    video,
-                    once: [opts.from.clone(), opts.to.clone(), opts.exact.clone()],
-                    opts: opts.clone(),
-                    root: root.clone(),
-                    folder: folder.clone(),
-                    state: State::Waiting,
                     batch_id: Some(batch_id),
                     index: Some(track_num),
                     index_width,
-                    got: 0,
-                    total: 0,
-                    speed: 0.0,
-                    eta: 0,
-                    stage: String::new(),
-                    error: String::new(),
+                    ..Job::new(id, video, opts.clone(), root.clone(), folder.clone())
                 });
             }
             queued
@@ -539,24 +547,27 @@ impl Downloads {
         Ok(BatchSummary { queued, skipped })
     }
 
+    pub fn pause(&self, id: u64) {
+        self.pause_where(|j| j.id == id);
+    }
+
     pub fn pause_batch(&self, batch_id: u64) {
-        let pids: Vec<u32> = {
+        self.pause_where(|j| {
+            j.batch_id == Some(batch_id) && matches!(j.state, State::Waiting | State::Running)
+        });
+    }
+
+    fn pause_where(&self, which: impl Fn(&Job) -> bool) {
+        let mut pids = Vec::new();
+        {
             let mut q = self.q.lock();
             let q = &mut *q;
-            let mut pids = Vec::new();
-            for j in &mut q.jobs {
-                if j.batch_id == Some(batch_id)
-                    && matches!(j.state, State::Waiting | State::Running)
-                {
-                    j.state = State::Paused;
-                    j.speed = 0.0;
-                    if let Some(p) = q.pids.get(&j.id).copied() {
-                        pids.push(p);
-                    }
-                }
+            for j in q.jobs.iter_mut().filter(|j| which(j)) {
+                j.state = State::Paused;
+                j.speed = 0.0;
+                pids.extend(q.pids.get(&j.id).copied());
             }
-            pids
-        };
+        }
         for p in pids {
             stop(p, false);
         }
@@ -564,45 +575,53 @@ impl Downloads {
         self.pump();
     }
 
+    pub fn resume(&self, id: u64) {
+        self.resume_where(|j| j.id == id && j.state != State::Running);
+    }
+
     pub fn resume_batch(&self, batch_id: u64) {
+        self.resume_where(|j| j.batch_id == Some(batch_id) && j.state == State::Paused);
+    }
+
+    fn resume_where(&self, which: impl Fn(&Job) -> bool) {
         if !self.allowed {
             return;
         }
-        {
-            let mut q = self.q.lock();
-            for j in &mut q.jobs {
-                if j.batch_id == Some(batch_id) && j.state == State::Paused {
-                    j.state = State::Waiting;
-                    j.error.clear();
-                }
-            }
+        for j in self.q.lock().jobs.iter_mut().filter(|j| which(j)) {
+            j.state = State::Waiting;
+            j.error.clear();
         }
         self.remember();
         self.pump();
     }
 
+    pub fn cancel(&self, id: u64) {
+        self.cancel_where(|j| j.id == id);
+    }
+
     pub fn cancel_batch(&self, batch_id: u64) {
+        self.cancel_where(|j| j.batch_id == Some(batch_id));
+    }
+
+    /// Stops downloads and clears away what there was of them.
+    fn cancel_where(&self, which: impl Fn(&Job) -> bool) {
         let removed: Vec<(Option<u32>, Job, bool)> = {
             let mut q = self.q.lock();
-            let mut removed = Vec::new();
-            let mut i = 0;
-            while i < q.jobs.len() {
-                if q.jobs[i].batch_id == Some(batch_id) {
-                    let j = q.jobs.remove(i);
-                    let pid = q.pids.get(&j.id).copied();
-                    let live = q.live.contains(&j.id);
-                    removed.push((pid, j, live));
-                } else {
-                    i += 1;
-                }
-            }
-            q.batches.retain(|b| b.id != batch_id);
-            removed
+            let q = &mut *q;
+            let gone: Vec<Job> = q.jobs.extract_if(.., |j| which(j)).collect();
+            let left = |b: &Batch| q.jobs.iter().any(|j| j.batch_id == Some(b.id));
+            q.batches
+                .retain(|b| left(b) || !gone.iter().any(|j| j.batch_id == Some(b.id)));
+            gone.into_iter()
+                .map(|j| (q.pids.get(&j.id).copied(), q.live.contains(&j.id), j))
+                .map(|(pid, live, j)| (pid, j, live))
+                .collect()
         };
         for (pid, job, live) in removed {
             if let Some(p) = pid {
                 stop(p, false);
             }
+            // A worker that is still winding down clears its own folder.
             if !live {
                 clear_work(&job);
             }
@@ -611,65 +630,11 @@ impl Downloads {
         self.pump();
     }
 
-    pub fn pause(&self, id: u64) {
-        let pid = {
-            let mut q = self.q.lock();
-            if let Some(j) = q.jobs.iter_mut().find(|j| j.id == id) {
-                j.state = State::Paused;
-                j.speed = 0.0;
-            }
-            q.pids.get(&id).copied()
-        };
-        if let Some(p) = pid {
-            stop(p, false);
-        }
-        self.remember();
-        self.pump();
-    }
-
-    pub fn resume(&self, id: u64) {
-        if !self.allowed {
-            return;
-        }
-        if let Some(j) = self.q.lock().jobs.iter_mut().find(|j| j.id == id) {
-            if j.state != State::Running {
-                j.state = State::Waiting;
-                j.error.clear();
-            }
-        }
-        self.remember();
-        self.pump();
-    }
-
-    /// Stops a download and clears away what there was of it.
-    pub fn cancel(&self, id: u64) {
-        let (pid, job, live) = {
-            let mut q = self.q.lock();
-            let at = q.jobs.iter().position(|j| j.id == id);
-            let job = at.map(|i| q.jobs.remove(i));
-            if let Some(bid) = job.as_ref().and_then(|j| j.batch_id) {
-                if !q.jobs.iter().any(|j| j.batch_id == Some(bid)) {
-                    q.batches.retain(|b| b.id != bid);
-                }
-            }
-            (q.pids.get(&id).copied(), job, q.live.contains(&id))
-        };
-        if let Some(p) = pid {
-            stop(p, false);
-        }
-        // A worker that is still winding down clears its own folder.
-        if let Some(j) = job.filter(|_| !live) {
-            clear_work(&j);
-        }
-        self.remember();
-        self.pump();
-    }
-
-    /// When the app closes: programs stop, and the queue is kept for next time.
     pub fn busy(&self) -> bool {
         !self.q.lock().pids.is_empty()
     }
 
+    /// When the app closes: programs stop, and the queue is kept for next time.
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.remember();
@@ -701,9 +666,10 @@ impl Downloads {
         };
         if let Ok(b) = serde_json::to_vec(&saved) {
             if let Some(d) = m.parent() {
-                let _ = fs::create_dir_all(d);
+                fs::create_dir_all(d).may_fail("writing the list there then fails as well");
             }
-            let _ = crate::vault::write_whole(m, &b);
+            crate::vault::write_whole(m, &b)
+                .may_fail("the list from before stays, and the next change writes it again");
         }
     }
 
@@ -753,25 +719,7 @@ impl Downloads {
                 None => clear_work(&job),
                 Some(i) => match result {
                     Ok(name) => {
-                        let finished = q.jobs.remove(i);
-                        if let Some(bid) = finished.batch_id {
-                            if let Some(b_idx) = q.batches.iter().position(|b| b.id == bid) {
-                                q.batches[b_idx].done += 1;
-                                let remaining = q.jobs.iter().any(|j| j.batch_id == Some(bid));
-                                if !remaining {
-                                    let b = q.batches.remove(b_idx);
-                                    q.news.push_back(News::Done(format!(
-                                        "{} ({})",
-                                        b.title,
-                                        crate::util::count(b.done, "video")
-                                    )));
-                                }
-                            } else {
-                                q.news.push_back(News::Done(name));
-                            }
-                        } else {
-                            q.news.push_back(News::Done(name));
-                        }
+                        q.finished(i, name);
                         clear_work(&job);
                     }
                     Err(e) if q.jobs[i].state == State::Running => {
@@ -797,9 +745,7 @@ impl Downloads {
     }
 
     fn run(&self, job: &Job) -> Result<String, String> {
-        if !crate::util::is_id(&job.video.id) {
-            return Err("That doesn't look like a valid video ID.".into());
-        }
+        check_id(&job.video.id)?;
         let id = job.id;
         let rules = self.q.lock().rules.clone();
         // Before anything is fetched or started: this also refuses a proxy that can't be used.
@@ -856,9 +802,7 @@ impl Downloads {
             {
                 return Err(String::new());
             }
-            let child = c
-                .spawn()
-                .map_err(|e| format!("The downloader didn't start: {e}"))?;
+            let child = c.spawn().map_err(not_started)?;
             q.pids.insert(id, child.id());
             child
         };
@@ -896,13 +840,13 @@ impl Downloads {
         let heard = std::thread::spawn(move || {
             let mut s = Vec::new();
             if let Some(e) = &mut errors {
-                let _ = e.read_to_end(&mut s);
+                e.read_to_end(&mut s)
+                    .may_fail("what came until then says enough");
             }
             String::from_utf8_lossy(&s).into_owned()
         });
         let mut info = None;
-        // Picture and sound come one after the other; `before` is what earlier parts weighed.
-        let (mut before, mut expected) = (0u64, 0u64);
+        let mut meter = Meter::default();
         if let Some(out) = child.stdout.take() {
             for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
                 let line = String::from_utf8_lossy(&line);
@@ -914,13 +858,12 @@ impl Downloads {
                 match kind {
                     "I" => {
                         let v: Value = serde_json::from_str(rest).unwrap_or_default();
-                        expected = v["filesize_approx"].as_f64().unwrap_or(0.0) as u64;
+                        meter.expected = v["filesize_approx"].as_f64().unwrap_or(0.0) as u64;
                         // A pasted link comes without a name.
                         self.change(id, |j| {
                             if j.video.title.is_empty() {
-                                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-                                j.video.title = text("title");
-                                j.video.author = text("channel");
+                                j.video.title = first_text(&v, &["title"]);
+                                j.video.author = first_text(&v, &["channel"]);
                                 j.video.length = v["duration"].as_f64().unwrap_or(0.0) as i64;
                             }
                         });
@@ -934,32 +877,13 @@ impl Downloads {
                         });
                     }
                     "P" => {
-                        let p: Vec<&str> = rest.split(' ').collect();
-                        let n =
-                            |i: usize| p.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
-                        let got = n(1) as u64;
-                        let whole = if n(2) > 0.0 { n(2) } else { n(3) } as u64;
-                        let done = p.first() == Some(&"finished");
-                        let total = if whole > 0 || expected > 0 {
-                            expected.max(before + whole)
-                        } else {
-                            0
-                        };
+                        let now = meter.read(rest);
                         // Subtitles and covers report too, but are over at once.
                         self.change(id, |j| {
                             j.stage = "Downloading".into();
-                            j.got = before + got;
-                            j.total = total;
-                            j.speed = n(4);
-                            j.eta = if j.speed > 0.0 && total > j.got {
-                                ((total - j.got) as f64 / j.speed) as i64
-                            } else {
-                                n(5) as i64
-                            };
+                            (j.got, j.total) = (now.got, now.total);
+                            (j.speed, j.eta) = (now.speed, now.eta);
                         });
-                        if done {
-                            before += whole.max(got);
-                        }
                     }
                     _ => {}
                 }
@@ -967,6 +891,22 @@ impl Downloads {
         }
         (info, heard.join().unwrap_or_default())
     }
+}
+
+pub(super) fn check_id(id: &str) -> Result<(), String> {
+    match crate::util::is_id(id) {
+        true => Ok(()),
+        false => Err("That doesn't look like a valid video ID.".into()),
+    }
+}
+
+fn not_started(e: std::io::Error) -> String {
+    format!("The downloader didn't start: {e}")
+}
+
+/// Why it gave no answer.
+fn reason(out: &Output) -> String {
+    friendly(last_error(&String::from_utf8_lossy(&out.stderr)))
 }
 
 fn watch_url(id: &str) -> String {

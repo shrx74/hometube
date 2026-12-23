@@ -2,6 +2,7 @@
 
 use super::FRESH;
 use crate::locks::Mutex;
+use crate::util::MayFail;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -132,7 +133,7 @@ impl Tools {
         let target = self.path(name);
         if target.is_file() && fs::read_to_string(&vfile).is_ok_and(|v| v.trim() == tag) {
             // Already the newest; remember that we looked.
-            let _ = fs::write(&vfile, &tag);
+            fs::write(&vfile, &tag).may_fail("then it looks again next time");
             return Ok(tag);
         }
         let file = info["assets"]
@@ -158,10 +159,11 @@ impl Tools {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&part, fs::Permissions::from_mode(0o755));
+            fs::set_permissions(&part, fs::Permissions::from_mode(0o755))
+                .may_fail("on disks without such rights, every file can be started");
         }
         fs::rename(&part, &target).map_err(|e| format!("The downloader is in use: {e}"))?;
-        let _ = fs::write(&vfile, &tag);
+        fs::write(&vfile, &tag).may_fail("then it is fetched again next time");
         Ok(tag)
     }
 
@@ -210,7 +212,8 @@ impl Tools {
             let qjs = self.path("qjs");
             if auto_update && !qjs.is_file() {
                 if let Some(asset) = qjs_asset() {
-                    let _ = self.install("quickjs-ng/quickjs", asset, "qjs", proxy);
+                    self.install("quickjs-ng/quickjs", asset, "qjs", proxy)
+                        .may_fail("many videos work without it, and yt-dlp says when one doesn't");
                 }
             }
             if qjs.is_file() {
@@ -234,18 +237,19 @@ impl Ready {
     }
 }
 
+/// Ends yt-dlp and all it has started: ffmpeg, and often a copy of itself.
+#[cfg(unix)]
 pub(super) fn stop(pid: u32, hard: bool) {
-    #[cfg(unix)]
-    {
-        // The whole group, since yt-dlp runs ffmpeg and a copy of itself.
-        let signal = if hard { libc::SIGKILL } else { libc::SIGINT };
-        unsafe { libc::kill(-(pid as libc::pid_t), signal) };
-    }
-    #[cfg(windows)]
-    {
-        let _ = hard;
-        let _ = quiet("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .status();
-    }
+    let signal = if hard { libc::SIGKILL } else { libc::SIGINT };
+    // SAFETY: `kill` only takes two numbers and touches none of our memory. The number is that of
+    // a child that was started as a group of its own, so the app isn't part of what is stopped.
+    unsafe { libc::kill(-(pid as libc::pid_t), signal) };
+}
+
+#[cfg(windows)]
+pub(super) fn stop(pid: u32, _hard: bool) {
+    quiet("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .status()
+        .may_fail("it may have ended by itself in the meantime");
 }

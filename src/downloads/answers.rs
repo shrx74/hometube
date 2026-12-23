@@ -1,5 +1,6 @@
 //! Reading what yt-dlp says.
 
+use super::queue::check_id;
 use super::tools::{find_program, quiet};
 use crate::api::{is_http_url, select_audio_track, AudioTrack, Details, Quality, Video};
 use serde_json::Value;
@@ -492,9 +493,7 @@ pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, Stri
     if id.is_empty() {
         id = fallback_id.to_string();
     }
-    if !crate::util::is_id(&id) {
-        return Err("That doesn't look like a valid video ID.".into());
-    }
+    check_id(&id)?;
     let num = |k: &str| whole(v, k);
     let length = num("duration").unwrap_or(0);
     let status = v["live_status"].as_str().unwrap_or("");

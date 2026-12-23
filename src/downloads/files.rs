@@ -32,7 +32,7 @@ pub(super) fn work_dir(j: &Job) -> PathBuf {
 }
 
 pub(super) fn clear_work(j: &Job) {
-    let _ = fs::remove_dir_all(work_dir(j));
+    fs::remove_dir_all(work_dir(j)).may_fail("often there is nothing; what stays is hidden");
 }
 
 /// Whether what is left of a download is a video that comes in pieces. When yt-dlp gives one up
@@ -57,7 +57,8 @@ pub(super) fn in_pieces(j: &Job) -> bool {
 
 #[cfg(windows)]
 pub(super) fn hide(dir: &Path) {
-    let _ = quiet("attrib").arg("+h").arg(dir).status();
+    let hidden = quiet("attrib").arg("+h").arg(dir).status();
+    hidden.may_fail("then the folder shows, and works all the same");
 }
 
 /// Elsewhere the dot at the start of the name is enough.
@@ -406,11 +407,13 @@ pub fn delete(root: &Path, path: &Path) -> Result<(), String> {
     let ours = Record::of(&root, &video);
     fs::remove_file(&video).map_err(failed)?;
     for f in along {
-        let _ = fs::remove_file(f);
+        fs::remove_file(f)
+            .may_fail("the video is gone already; one that is in use stays beside it");
     }
     if let Some(r) = ours {
         let info = root.join(HIDDEN).join("info");
-        let _ = fs::remove_file(info.join(record_name(&r.file)));
+        fs::remove_file(info.join(record_name(&r.file)))
+            .may_fail("a note about a file that is gone is never shown");
         // The video's own folder and the playlist's. One that isn't empty can't be removed.
         for dir in video.ancestors().skip(1).take(2) {
             if dir == root || !dir.starts_with(&root) || fs::remove_dir(dir).is_err() {
@@ -469,7 +472,7 @@ pub fn choose_folder(now: &Path) -> Result<PathBuf, String> {
     let probe = p.join(".hometube-check");
     fs::write(&probe, b"")
         .map_err(|_| "Files can't be saved in that folder. Choose another one.")?;
-    let _ = fs::remove_file(probe);
+    fs::remove_file(probe).may_fail("an empty hidden file is in nobody's way");
     Ok(p)
 }
 

@@ -23,27 +23,8 @@ use std::time::{Duration, Instant};
 fn finished_files_are_moved_found_and_deleted() {
     let root = std::env::temp_dir().join(format!("hometube-dl-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    let job = Job {
-        id: 1,
-        video: Video {
-            id: "jNQXAC9IVRw".into(),
-            ..Default::default()
-        },
-        opts: DlOptions::default(),
-        once: Default::default(),
-        root: root.clone(),
-        folder: "List".into(),
-        state: State::Running,
-        batch_id: None,
-        index: None,
-        index_width: 0,
-        got: 0,
-        total: 0,
-        speed: 0.0,
-        eta: 0,
-        stage: String::new(),
-        error: String::new(),
-    };
+    let mut job = job(&root, 1, "");
+    job.folder = "List".into();
     let work = work_dir(&job);
     for round in 1..=2 {
         fs::create_dir_all(work.join("cover")).unwrap();
@@ -257,23 +238,10 @@ fn playlist_batch_numbers_and_skips_existing() {
     assert!(d.batches().is_empty());
 
     // Legacy Vec<Job> downloads.json still loads cleanly.
-    let legacy_job = vec![Job {
-        id: 42,
+    let legacy_job = [Job {
         video: mk("aqz-KE-bpKQ", "Legacy"),
-        opts: DlOptions::default(),
-        once: Default::default(),
-        root: root.clone(),
-        folder: String::new(),
         state: State::Waiting,
-        batch_id: None,
-        index: None,
-        index_width: 0,
-        got: 0,
-        total: 0,
-        speed: 0.0,
-        eta: 0,
-        stage: String::new(),
-        error: String::new(),
+        ..job(&root, 42, "Legacy")
     }];
     fs::write(
         data.join("downloads.json"),
@@ -297,26 +265,11 @@ fn vtt_sidecars_convert_to_srt_in_finish() {
     ));
     let _ = fs::remove_dir_all(&root);
     let job = Job {
-        id: 1,
-        video: Video {
-            id: "jNQXAC9IVRw".into(),
-            title: "Talk".into(),
-            ..Default::default()
-        },
-        opts: DlOptions::default(),
-        once: Default::default(),
-        root: root.clone(),
         folder: "Series".into(),
-        state: State::Running,
         batch_id: Some(1),
         index: Some(1),
         index_width: 2,
-        got: 0,
-        total: 0,
-        speed: 0.0,
-        eta: 0,
-        stage: String::new(),
-        error: String::new(),
+        ..job(&root, 1, "Talk")
     };
     let work = work_dir(&job);
     fs::create_dir_all(work.join("cover")).unwrap();
@@ -357,27 +310,14 @@ pub(super) fn empty(name: &str) -> PathBuf {
 }
 
 pub(super) fn job(root: &Path, id: u64, title: &str) -> Job {
+    let video = Video {
+        id: "jNQXAC9IVRw".into(),
+        title: title.into(),
+        ..Default::default()
+    };
     Job {
-        id,
-        video: Video {
-            id: "jNQXAC9IVRw".into(),
-            title: title.into(),
-            ..Default::default()
-        },
-        opts: DlOptions::default(),
-        once: Default::default(),
-        root: root.into(),
-        folder: String::new(),
         state: State::Running,
-        batch_id: None,
-        index: None,
-        index_width: 0,
-        got: 0,
-        total: 0,
-        speed: 0.0,
-        eta: 0,
-        stage: String::new(),
-        error: String::new(),
+        ..Job::new(id, video, DlOptions::default(), root.into(), String::new())
     }
 }
 

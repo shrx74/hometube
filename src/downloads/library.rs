@@ -6,6 +6,7 @@ use super::tools::{find_program, quiet};
 use super::{AUDIO_KINDS, FILE, HIDDEN, VIDEO_KINDS};
 use crate::api::{Caption, Details, Quality, Video};
 use crate::locks::Mutex;
+use crate::util::MayFail;
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,9 +47,10 @@ pub(super) fn record_name(file: &str) -> String {
 impl Record {
     pub(super) fn save(&self, root: &Path) {
         let dir = root.join(HIDDEN).join("info");
-        let _ = fs::create_dir_all(&dir);
+        fs::create_dir_all(&dir).may_fail("writing the note there then fails as well");
         if let Ok(b) = serde_json::to_vec(self) {
-            let _ = fs::write(dir.join(record_name(&self.file)), b);
+            fs::write(dir.join(record_name(&self.file)), b)
+                .may_fail("the video is there without it, only with less known about it");
         }
     }
 
