@@ -117,9 +117,16 @@ pub fn sum_day(rows: &[Row], kinds: &[&str], day: i64) -> f64 {
         .sum()
 }
 
+/// The rows of these days. They are in order of day, so years of others needn't be looked at.
+fn between(rows: &[Row], from: i64, to: i64) -> &[Row] {
+    let rows = &rows[rows.partition_point(|r| r.day < from)..];
+    &rows[..rows.partition_point(|r| r.day <= to)]
+}
+
 pub fn sum(rows: &[Row], kinds: &[&str], from: i64, to: i64) -> f64 {
-    rows.iter()
-        .filter(|r| (from..=to).contains(&r.day) && kinds.contains(&r.kind.as_str()))
+    between(rows, from, to)
+        .iter()
+        .filter(|r| kinds.contains(&r.kind.as_str()))
         .map(|r| r.amount)
         .sum()
 }
@@ -148,7 +155,7 @@ pub fn bars(rows: &[Row], from: i64, to: i64, each: i64) -> Vec<Bar> {
         end = start - 1;
     }
     out.reverse();
-    for r in rows.iter().filter(|r| (from..=to).contains(&r.day)) {
+    for r in between(rows, from, to) {
         if !WATCHING.contains(&r.kind.as_str()) {
             continue;
         }
@@ -166,9 +173,10 @@ pub fn bars(rows: &[Row], from: i64, to: i64, each: i64) -> Vec<Bar> {
 /// Channels by time watched: id, name, seconds, of which Shorts.
 pub fn channels(rows: &[Row], from: i64, to: i64) -> Vec<(String, String, f64, f64)> {
     let mut by: HashMap<&str, (String, f64, f64)> = HashMap::new();
-    for r in rows.iter().filter(|r| {
-        (from..=to).contains(&r.day) && !r.key.is_empty() && WATCHING.contains(&r.kind.as_str())
-    }) {
+    for r in between(rows, from, to)
+        .iter()
+        .filter(|r| !r.key.is_empty() && WATCHING.contains(&r.kind.as_str()))
+    {
         let e = by.entry(&r.key).or_default();
         if !r.name.is_empty() {
             e.0 = r.name.clone();
@@ -188,10 +196,7 @@ pub fn channels(rows: &[Row], from: i64, to: i64) -> Vec<(String, String, f64, f
 
 pub fn hours(rows: &[Row], from: i64, to: i64) -> [f64; 24] {
     let mut out = [0.0; 24];
-    for r in rows
-        .iter()
-        .filter(|r| r.kind == HOUR && (from..=to).contains(&r.day))
-    {
+    for r in between(rows, from, to).iter().filter(|r| r.kind == HOUR) {
         if let Some(h) = r.key.parse::<usize>().ok().and_then(|h| out.get_mut(h)) {
             *h += r.amount;
         }
@@ -309,6 +314,21 @@ mod tests {
         assert_eq!(streak(&rows, 5), 2);
         assert_eq!(streak(&rows, 6), 0);
         assert_eq!(streak(&[], 6), 0);
+    }
+
+    #[test]
+    fn only_the_days_asked_for_are_looked_at() {
+        let rows = [1, 3, 3, 4, 9].map(|day| row(day, VIDEO, "a", 1.0));
+        let days = |from, to| -> Vec<i64> {
+            let there = between(&rows, from, to).iter();
+            there.map(|r| r.day).collect()
+        };
+        assert_eq!(days(3, 4), [3, 3, 4]);
+        assert_eq!(days(0, 1), [1]);
+        assert_eq!(days(2, 100), [3, 3, 4, 9]);
+        for (from, to) in [(5, 8), (10, 12), (-3, 0), (4, 3)] {
+            assert!(days(from, to).is_empty());
+        }
     }
 
     #[test]
