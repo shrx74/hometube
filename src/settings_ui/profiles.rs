@@ -239,16 +239,14 @@ impl App {
         let pal = self.pal;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
         let dot = pos2(r.left() + 12.0, r.center().y);
-        // A library from elsewhere can have any number here.
-        let tint = p.color_idx % TINTS.len();
         let around = Rect::from_center_size(dot, Vec2::splat(24.0));
         if hit(ui, around, ("pcol", &p.id))
             .on_hover_text("Change color")
             .clicked()
         {
-            self.store.recolor_profile(&p.id, (tint + 1) % TINTS.len());
+            self.store.recolor_profile(&p.id, next_tint(p.color_idx));
         }
-        let [red, green, blue] = TINTS[tint];
+        let [red, green, blue] = TINTS[p.color_idx % TINTS.len()];
         let color = Color32::from_rgb(red, green, blue);
         ui.painter().circle_filled(dot, 8.0, color);
         text(
@@ -267,6 +265,11 @@ impl App {
             self.ask.dialog = Some(Dialog::DeleteGroup(p.id.clone()));
         }
     }
+}
+
+/// The colour after this one. A library from elsewhere can have any number here.
+fn next_tint(color_idx: usize) -> usize {
+    (color_idx % TINTS.len() + 1) % TINTS.len()
 }
 
 #[cfg(test)]
@@ -291,5 +294,16 @@ mod tests {
         // Close to the others it moves up to them, up to the edge.
         assert_eq!(delete_at(504.0, 90.0, 600.0), Some(504.0));
         assert_eq!(delete_at(507.0, 90.0, 600.0), None);
+    }
+
+    #[test]
+    fn a_group_with_any_number_gets_a_next_colour() {
+        let last = TINTS.len() - 1;
+        assert_eq!((next_tint(0), next_tint(last)), (1, 0));
+        assert_eq!(next_tint(last + 1), 1);
+        assert_eq!(
+            next_tint(usize::MAX),
+            (usize::MAX % TINTS.len() + 1) % TINTS.len()
+        );
     }
 }
