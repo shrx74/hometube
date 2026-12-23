@@ -157,13 +157,18 @@ pub struct Forget {
     pub searches: HashSet<String>,
 }
 
-/// Takes it out of every copy.
-pub fn forget(dir: &Path, key: Option<&Key>, what: &Forget) {
+/// Takes it out of every copy. An error if one stays that still knows it.
+pub fn forget(dir: &Path, key: Option<&Key>, what: &Forget) -> Result<(), String> {
+    let mut done = Ok(());
+    let mut delete = |path: &Path| match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => done = Err(e.to_string()),
+        _ => {}
+    };
     for path in all(dir) {
         if name_of(&path).starts_with(UNREAD) {
             // Nobody can look into these and take out one thing.
             if what.history {
-                let _ = std::fs::remove_file(&path);
+                delete(&path);
             }
             continue;
         }
@@ -193,10 +198,11 @@ pub fn forget(dir: &Path, key: Option<&Key>, what: &Forget) {
             let new = Zeroizing::new(serde_json::to_string_pretty(&v).unwrap_or_default());
             if new.is_empty() || write(&path, key, &new).is_err() {
                 // Better no copy than one that still knows.
-                let _ = std::fs::remove_file(&path);
+                delete(&path);
             }
         }
     }
+    done
 }
 
 /// The folder with the copies, made if it isn't there.

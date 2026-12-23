@@ -87,7 +87,7 @@ impl Copies {
         );
     }
 
-    pub(super) fn follow(&mut self, op: &DbOp) {
+    pub(super) fn follow(&mut self, op: &DbOp, saving: &Saving) {
         let f = &mut self.forget;
         match op {
             DbOp::ClearHistory => f.history = true,
@@ -102,7 +102,7 @@ impl Copies {
         }
         self.since = Some(Instant::now());
         if self.forget.history || self.forget.stats {
-            self.tidy();
+            self.tidy(saving);
         }
     }
 
@@ -111,10 +111,12 @@ impl Copies {
         self.since.map(|t| t + Duration::from_secs(1))
     }
 
-    pub(super) fn tidy(&mut self) {
+    pub(super) fn tidy(&mut self, saving: &Saving) {
         if self.since.take().is_some() {
             let forget = std::mem::take(&mut self.forget);
-            crate::backups::forget(&self.dir, self.key.as_ref(), &forget);
+            if let Err(e) = crate::backups::forget(&self.dir, self.key.as_ref(), &forget) {
+                *saving.lost.lock() = Some(format!("a backup still has what you deleted ({e})"));
+            }
         }
     }
 }
@@ -214,7 +216,7 @@ pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mu
         };
         match next(&rx, until) {
             Err(Pause::Over) => {
-                copies.tidy();
+                copies.tidy(saving);
                 if !waiting.0.is_empty() {
                     go(&mut conn, &mut waiting, all_done);
                     again = Instant::now() + AGAIN;
@@ -222,7 +224,7 @@ pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mu
             }
             Err(Pause::End) => {
                 go(&mut conn, &mut waiting, all_done);
-                copies.tidy();
+                copies.tidy(saving);
                 return;
             }
             Ok(DbOp::Flush(done)) => {
@@ -231,7 +233,7 @@ pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mu
             }
             Ok(DbOp::Read(ask)) => ask(&conn),
             Ok(op) => {
-                copies.follow(&op);
+                copies.follow(&op, saving);
                 all_done += 1;
                 let first = waiting.0.is_empty();
                 if first {
@@ -294,7 +296,7 @@ pub(super) fn work_sealed(
         let until = due.into_iter().chain(copies.tidy_at()).min();
         match next(&rx, until) {
             Err(Pause::Over) => {
-                copies.tidy();
+                copies.tidy(saving);
                 if due.is_some_and(|at| at <= Instant::now()) {
                     let written = library.write(asked, saving);
                     due = (!written).then(|| Instant::now() + AGAIN);
@@ -309,7 +311,7 @@ pub(super) fn work_sealed(
             }
             Ok(DbOp::Read(ask)) => ask(&library.conn),
             Ok(op) => {
-                copies.follow(&op);
+                copies.follow(&op, saving);
                 asked += 1;
                 if let Err(e) = apply_op(&mut library.conn, &op) {
                     if is_damage(&e) {
@@ -328,7 +330,7 @@ pub(super) fn work_sealed(
     if due.is_some() {
         library.write(asked, saving);
     }
-    copies.tidy();
+    copies.tidy(saving);
 }
 
 /// How long a change may wait for the file. Where a video is comes every few seconds; the file

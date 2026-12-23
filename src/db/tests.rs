@@ -636,3 +636,39 @@ fn a_change_cut_off_half_way_is_taken_back() {
     drop(db);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_still_knows_the_history_is_not_passed_over_in_silence() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp_dir("copy-stays");
+    let (db, _) = Db::open(&dir, false, None);
+    let seen = Seen {
+        video: Video {
+            id: "v".into(),
+            ..Default::default()
+        },
+        pos: 1.0,
+        watched: false,
+        at: 1,
+    };
+    let data = Data {
+        history: vec![seen],
+        ..Default::default()
+    };
+    let copy = crate::backups::keep(&dir, None, Why::Update, &data).unwrap();
+    let before = std::fs::read(&copy).unwrap();
+    let folder = crate::backups::folder(&dir);
+    let set = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set(0o500);
+    db.send(DbOp::ClearHistory);
+    db.flush();
+    let said = db.lost();
+    set(0o700);
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+    assert!(said.is_some(), "it is still in there, so it has to be said");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
