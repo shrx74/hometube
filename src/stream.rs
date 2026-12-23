@@ -189,6 +189,8 @@ impl Source {
         let mut now = self.client.lock().unwrap();
         if now.1.rule() != rule {
             *now = (now.0 + 1, client(rule));
+            // A no on the old way says nothing about the new one.
+            self.refused.store(false, Ordering::SeqCst);
         }
     }
 
@@ -959,6 +961,18 @@ mod tests {
         assert!(lost(&format!("{url}/half")));
         let asked = refused.load(Ordering::SeqCst);
         assert!(asked <= 4, "asked {asked} times");
+    }
+
+    #[test]
+    fn a_no_counts_only_for_the_way_it_was_asked() {
+        let url = format!("{}/gone?way", serve(sample(), 0, true));
+        let r = reader(&url);
+        assert!(!r.ready() && refused(&url));
+        r.from.follow(&Rule {
+            youtube: true,
+            ..Rule::default()
+        });
+        assert!(!refused(&url));
     }
 
     #[test]
