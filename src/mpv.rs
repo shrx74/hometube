@@ -11,7 +11,7 @@ use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -107,6 +107,15 @@ struct Fns {
 fn load_fns() -> Result<Fns, String> {
     static FNS: OnceLock<Result<Fns, String>> = OnceLock::new();
     FNS.get_or_init(load_fns_uncached).clone()
+}
+
+/// Loads the engine on a thread of its own, for when a player will be needed in a moment. That
+/// takes about 50 ms the first time, in which the window would stand still.
+pub fn get_ready() {
+    static ASKED: Once = Once::new();
+    ASKED.call_once(|| {
+        std::thread::spawn(|| load_fns().may_fail("the player that needs it says so"));
+    });
 }
 
 fn load_fns_uncached() -> Result<Fns, String> {

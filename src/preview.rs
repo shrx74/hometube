@@ -128,6 +128,7 @@ impl HoverPreview {
             self.stop();
             self.hover_id = Some(v.id.clone());
             self.hover_since = Some(Instant::now());
+            crate::mpv::get_ready();
         }
 
         let elapsed = self
