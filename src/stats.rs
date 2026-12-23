@@ -228,7 +228,8 @@ pub fn span(seconds: f64) -> String {
 
 /// How far that is on a real page.
 pub fn distance(points: f64) -> String {
-    let m = points / POINTS_PER_METRE;
+    // A sum of nothing is "minus zero".
+    let m = points.abs() / POINTS_PER_METRE;
     if m >= 1000.0 {
         format!("{:.1} km", m / 1000.0)
     } else if m >= 10.0 {

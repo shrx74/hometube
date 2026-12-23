@@ -57,7 +57,7 @@ impl App {
 
     pub(super) fn playlists(&mut self, ui: &mut Ui) {
         self.scroll(ui, |app, ui| {
-            app.page_title(ui, None, "Playlists");
+            app.page_title(ui, ICON_PLAYLIST_PLAY, "Playlists");
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
             if pill(
                 ui,

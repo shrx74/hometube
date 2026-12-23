@@ -15,6 +15,7 @@ use crate::app::{cx, text_field, App, Conn, Entry};
 use crate::store::{Data, Sub};
 use crate::theme::*;
 use crate::widgets::*;
+use channel::Column;
 pub use channel::SHORTS_TAB;
 use eframe::egui::{self, pos2, vec2, Pos2, Rect, Response, Sense, Ui, UiBuilder};
 use egui_material_icons::icons::ICON_ERROR;
@@ -182,9 +183,7 @@ impl App {
                 Instead::Server => return self.server_page(ui),
                 // The answer usually comes at once; don't flash a loading page before it.
                 Instead::Wait if self.just_opened() => return ui.ctx().request_repaint(),
-                Instead::Wait => {
-                    return spinner(ui, ui.max_rect().center(), 24.0, self.pal.sub);
-                }
+                Instead::Wait => return self.waiting_page(ui, &route),
             }
         }
         match route {
@@ -210,10 +209,19 @@ impl App {
             Route::Topic(i) => {
                 let t = &TOPICS[i];
                 self.scroll(ui, |app, ui| {
-                    app.page_title(ui, Some(t.icon), t.name);
+                    app.page_title(ui, t.icon, t.name);
                     let mut feed = app.entry_mut().feed.take();
                     if let Some(f) = &mut feed {
-                        feed_grid(ui, &mut cx!(app), f, true, "Nothing here right now");
+                        feed_grid(
+                            ui,
+                            &mut cx!(app),
+                            f,
+                            true,
+                            (
+                                "Nothing here right now",
+                                "Look again later, or search for something.",
+                            ),
+                        );
                     }
                     app.entry_mut().feed = feed;
                 });
@@ -222,6 +230,31 @@ impl App {
             Route::Server => self.server_page(ui),
             Route::Downloads => self.downloads_page(ui),
             Route::Stats => self.stats_page(ui),
+        }
+    }
+
+    /// The page in grey, while it isn't known yet whether the server is there. It looks as it
+    /// will while it loads, so that nothing moves when that begins.
+    fn waiting_page(&mut self, ui: &mut Ui, route: &Route) {
+        match route {
+            Route::Channel(_) => self.scroll(ui, |app, ui| {
+                let col = Column::new(ui);
+                app.waiting_channel(ui, &col);
+            }),
+            Route::Playlist(_) => self.waiting_list(ui),
+            Route::Search(_) => self.waiting_results(ui),
+            Route::Topic(i) => {
+                let t = &TOPICS[*i];
+                self.scroll(ui, |app, ui| {
+                    app.page_title(ui, t.icon, t.name);
+                    grid(ui, &mut cx!(app), &[], 12, true);
+                });
+            }
+            Route::Subscriptions => self.scroll(ui, |app, ui| {
+                ui.add_space(16.0);
+                grid(ui, &mut cx!(app), &[], 12, true);
+            }),
+            _ => spinner(ui, ui.max_rect().center(), 26.0, self.pal.sub),
         }
     }
 
@@ -247,15 +280,12 @@ impl App {
         });
     }
 
-    pub fn page_title(&mut self, ui: &mut Ui, ic: Option<MaterialIcon>, title: &str) {
+    pub fn page_title(&mut self, ui: &mut Ui, ic: MaterialIcon, title: &str) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 100.0), Sense::hover());
-        let mut x = r.left();
-        if let Some(ic) = ic {
-            let c = pos2(x + 28.0, r.center().y);
-            ui.painter().circle_filled(c, 28.0, self.pal.fill);
-            icon(ui.painter(), c, ic, 30.0, self.pal.text);
-            x += 72.0;
-        }
+        let c = pos2(r.left() + 28.0, r.center().y);
+        ui.painter().circle_filled(c, 28.0, self.pal.fill);
+        icon(ui.painter(), c, ic, 30.0, self.pal.text);
+        let x = r.left() + 72.0;
         text(
             ui.painter(),
             pos2(x, r.center().y - 24.0),

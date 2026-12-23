@@ -59,7 +59,7 @@ impl App {
         self.scroll(ui, |app, ui| {
             let pal = app.pal;
             let width = ui.available_width();
-            app.page_title(ui, Some(ICON_DOWNLOAD), "Downloads");
+            app.page_title(ui, ICON_DOWNLOAD, "Downloads");
 
             // Where they are, and buttons for it.
             let (r, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
@@ -247,7 +247,7 @@ impl App {
                 &cx!(self),
                 ICON_SEARCH,
                 "Nothing here matches",
-                "",
+                "Try other words.",
                 None,
             );
             return;

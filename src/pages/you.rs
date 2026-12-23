@@ -53,10 +53,28 @@ impl App {
                 .collect();
             let later = app.store.data.later.clone();
             let liked = app.store.data.liked.clone();
-            app.strip(ui, "History", Route::History, &history);
+            let kept = app.store.data.settings.keep_history;
+            let hint = if kept {
+                "Videos you watch show up here."
+            } else {
+                "Your history is paused, so nothing is added."
+            };
+            app.strip(ui, "History", Route::History, &history, hint);
             app.list_strip(ui);
-            app.strip(ui, "Watch later", Route::Later, &later);
-            app.strip(ui, "Liked videos", Route::Liked, &liked);
+            app.strip(
+                ui,
+                "Watch later",
+                Route::Later,
+                &later,
+                "Save videos for later with the three dots on them.",
+            );
+            app.strip(
+                ui,
+                "Liked videos",
+                Route::Liked,
+                &liked,
+                "Press Like below a video to find it here.",
+            );
             let files: Vec<Video> = app
                 .downloads
                 .library
@@ -65,15 +83,23 @@ impl App {
                 .take(12)
                 .map(|i| i.card())
                 .collect();
-            app.strip(ui, "Downloads", Route::Downloads, &files);
+            app.strip(
+                ui,
+                "Downloads",
+                Route::Downloads,
+                &files,
+                "Press Download below a video to watch it without the internet.",
+            );
             if app.store.data.settings.stats {
-                app.strip_head(ui, "Stats", Route::Stats);
+                let watched = |r: &crate::stats::Row| crate::stats::WATCHING.contains(&&*r.kind);
+                let any = app.store.data.stats.iter().any(watched);
+                app.strip_head(ui, "Stats", Route::Stats, any);
                 app.stats_glance(ui);
             }
         });
     }
 
-    fn strip_head(&mut self, ui: &mut Ui, title: &str, to: Route) {
+    fn strip_head(&mut self, ui: &mut Ui, title: &str, to: Route, any: bool) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
         let w = text(
             ui.painter(),
@@ -92,6 +118,9 @@ impl App {
         {
             self.acts.push(Act::Go(to.clone()));
         }
+        if !any {
+            return;
+        }
         let w = pill_width(ui, false, "View all");
         let c = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("all", title)));
         if pill(
@@ -108,10 +137,10 @@ impl App {
         }
     }
 
-    fn strip(&mut self, ui: &mut Ui, title: &str, to: Route, videos: &[Video]) {
-        self.strip_head(ui, title, to);
+    fn strip(&mut self, ui: &mut Ui, title: &str, to: Route, videos: &[Video], hint: &str) {
+        self.strip_head(ui, title, to, !videos.is_empty());
         if videos.is_empty() {
-            note(ui, "Nothing here yet.", &self.pal);
+            note(ui, hint, &self.pal);
             ui.add_space(32.0);
             return;
         }
@@ -134,8 +163,9 @@ impl App {
     }
 
     fn list_strip(&mut self, ui: &mut Ui) {
-        self.strip_head(ui, "Playlists", Route::Playlists);
-        if self.store.data.lists.is_empty() {
+        let any = !self.store.data.lists.is_empty();
+        self.strip_head(ui, "Playlists", Route::Playlists, any);
+        if !any {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
             if pill(
                 ui,

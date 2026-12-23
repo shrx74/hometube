@@ -35,12 +35,43 @@ impl App {
         if !labels.is_empty() {
             sponsor_labels(ui, &cx.pal, width, &labels);
         }
+        if !w.known() {
+            waiting_about(ui, &cx.pal, width, w.problem.is_none());
+            return;
+        }
         title(ui, cx, width, w);
         ui.add_space(12.0);
         channel_and_buttons(ui, cx, width, w, pos);
         ui.add_space(12.0);
         description(ui, cx, width, w, &chapters);
     }
+}
+
+impl Watch {
+    /// Whether there is anything to say about the video. Opened by its address, it is only a
+    /// number until the server has answered.
+    fn known(&self) -> bool {
+        let v = &self.video;
+        !v.title.is_empty() || !v.author.is_empty() || self.details.ready().is_some()
+    }
+}
+
+/// The same room in grey until something is known of the video; empty when it can't be had.
+fn waiting_about(ui: &mut Ui, pal: &Pal, width: f32, waiting: bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(width, 192.0), Sense::hover());
+    if !waiting {
+        return;
+    }
+    let tint = waiting_tint(ui, pal, r.min);
+    let shape = |x: f32, y: f32, w: f32, h: f32, by: f32| {
+        let at = Rect::from_min_size(r.min + vec2(x, y), vec2(w, h));
+        ui.painter().rect_filled(at, round(by), tint);
+    };
+    shape(0.0, 2.0, width * 0.6, 22.0, 4.0);
+    shape(0.0, 40.0, 40.0, 40.0, 20.0);
+    shape(52.0, 44.0, width * 0.2, 14.0, 4.0);
+    shape(52.0, 64.0, width * 0.12, 12.0, 4.0);
+    shape(0.0, 92.0, width, 100.0, 12.0);
 }
 
 /// What SponsorBlock says about the video as a whole.

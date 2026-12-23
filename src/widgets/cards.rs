@@ -163,7 +163,7 @@ pub fn waiting_tint(ui: &Ui, pal: &Pal, at: Pos2) -> Color32 {
 }
 
 /// Grey shapes that stand in for cards while they load.
-pub fn skeleton_card(ui: &Ui, pal: &Pal, rect: Rect) {
+pub fn skeleton_card(ui: &Ui, pal: &Pal, rect: Rect, with_face: bool) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -172,10 +172,13 @@ pub fn skeleton_card(ui: &Ui, pal: &Pal, rect: Rect) {
     let pic = screen_at(rect.min, rect.width());
     p.rect_filled(pic, round(12.0), c);
     let top = pic.bottom() + 12.0;
-    p.circle_filled(pos2(rect.left() + 18.0, top + 18.0), 18.0, c);
+    let indent = if with_face { 48.0 } else { 0.0 };
+    if with_face {
+        p.circle_filled(pos2(rect.left() + 18.0, top + 18.0), 18.0, c);
+    }
     let line = |y: f32, part: f32| {
-        let size = vec2((rect.width() - 48.0) * part, 20.0);
-        let at = Rect::from_min_size(pos2(rect.left() + 48.0, y), size);
+        let size = vec2((rect.width() - indent) * part, 20.0);
+        let at = Rect::from_min_size(pos2(rect.left() + indent, y), size);
         p.rect_filled(at, round(4.0), c);
     };
     line(top, 0.9);
@@ -248,7 +251,7 @@ pub fn grid(ui: &mut Ui, cx: &mut Cx, items: &[Item], waiting: usize, with_face:
         cx,
         items.len() + waiting,
         |ui, cx, rect, i| match items.get(i) {
-            None => skeleton_card(ui, &cx.pal, rect),
+            None => skeleton_card(ui, &cx.pal, rect, with_face),
             Some(Item::Video(v)) => video_card(ui, cx, rect, v, with_face),
             Some(Item::Playlist(p)) => playlist_item(ui, cx, rect, p),
             Some(Item::Channel(c)) => channel_tile(ui, cx, rect, c),
@@ -317,8 +320,11 @@ fn stand_ins(loading: bool, there: usize, cols: usize) -> usize {
     }
 }
 
+/// What a list says when there is nothing in it, and what to do then.
+pub type Empty = (&'static str, &'static str);
+
 /// Draws a growing list as a grid, asking for more near its end.
-pub fn feed_grid(ui: &mut Ui, cx: &mut Cx, feed: &mut Feed, with_face: bool, empty: &str) {
+pub fn feed_grid(ui: &mut Ui, cx: &mut Cx, feed: &mut Feed, with_face: bool, empty: Empty) {
     let cols = columns_for(ui.available_width(), cx.store.data.settings.grid_density);
     let waiting = stand_ins(feed.loading(), feed.items.len(), cols);
     grid(ui, cx, &feed.items, waiting, with_face);
@@ -326,7 +332,7 @@ pub fn feed_grid(ui: &mut Ui, cx: &mut Cx, feed: &mut Feed, with_face: bool, emp
 }
 
 /// The bottom of a growing list: loads more, or says why there is nothing.
-pub fn feed_end(ui: &mut Ui, cx: &mut Cx, feed: &mut Feed, empty: &str) {
+pub fn feed_end(ui: &mut Ui, cx: &mut Cx, feed: &mut Feed, empty: Empty) {
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     if let Some(e) = feed.error.clone() {
         if notice(
@@ -341,7 +347,8 @@ pub fn feed_end(ui: &mut Ui, cx: &mut Cx, feed: &mut Feed, empty: &str) {
             feed.retry(&ctx);
         }
     } else if feed.finished() && feed.items.is_empty() {
-        notice(ui, cx, ICON_VIDEO_LIBRARY.outlined(), empty, "", None);
+        let (title, hint) = empty;
+        notice(ui, cx, ICON_VIDEO_LIBRARY.outlined(), title, hint, None);
     } else if ui.clip_rect().expand(900.0).intersects(area) {
         feed.more(ui.ctx());
     }
@@ -359,13 +366,8 @@ pub fn notice(
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 260.0), Sense::hover());
     let c = area.center_top();
     icon(ui.painter(), c + vec2(0.0, 60.0), ic, 64.0, cx.pal.sub);
-    let center = |y: f32, s: &str, sp: TextSpec| {
-        let g = galley(ui.painter(), s, &sp);
-        let size = g.size();
-        ui.painter()
-            .galley(pos2(c.x - size.x / 2.0, area.top() + y), g, sp.color);
-        size.y
-    };
+    let center =
+        |y: f32, s: &str, sp: TextSpec| text_in_middle(ui.painter(), c.x, area.top() + y, s, &sp);
     let w = area.width().min(620.0);
     let mut y = 110.0;
     y += center(y, title, spec(medium(20.0), cx.pal.text, w, 2, 28.0)) + 6.0;

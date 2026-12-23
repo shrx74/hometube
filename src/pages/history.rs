@@ -1,7 +1,7 @@
 //! History.
 
 use super::{field_in, holds};
-use crate::app::{cx, App, Dialog};
+use crate::app::{cx, note, App, Dialog};
 use crate::store::Seen;
 use crate::theme::*;
 use crate::util::*;
@@ -59,12 +59,27 @@ fn lines(history: &[Seen], find: &str, local: impl Fn(i64) -> i64) -> Vec<Line> 
     out
 }
 
+/// What an empty page says. `any`: there are videos, but none with what is searched for.
+fn when_empty(any: bool, keeping: bool) -> (&'static str, &'static str) {
+    match (any, keeping) {
+        (true, _) => ("Nothing in your history matches", "Try other words."),
+        (_, true) => (
+            "Nothing watched yet",
+            "Videos you watch show up here. The list stays on this computer.",
+        ),
+        (_, false) => (
+            "Your history is paused",
+            "What you watch isn't kept. Turn it on to find videos again later.",
+        ),
+    }
+}
+
 impl App {
     pub(super) fn history(&mut self, ui: &mut Ui) {
         self.scroll(ui, |app, ui| {
             let pal = app.pal;
             let width = ui.available_width().min(1200.0);
-            app.page_title(ui, None, "Watch history");
+            app.page_title(ui, ICON_HISTORY, "Watch history");
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
             let typed = &mut app.entry_mut().text;
             field_in(
@@ -76,23 +91,29 @@ impl App {
                 typed,
                 &pal,
             );
-            if pill(
-                ui,
-                r.min + vec2(316.0, 4.0),
-                Some(ICON_DELETE.outlined()),
-                "Clear",
-                Tone::Plain,
-                &pal,
-            )
-            .clicked()
+            let mut at = r.min + vec2(316.0, 4.0);
+            let any = !app.store.data.history.is_empty();
+            if any
+                && pill(
+                    ui,
+                    at,
+                    Some(ICON_DELETE.outlined()),
+                    "Clear",
+                    Tone::Plain,
+                    &pal,
+                )
+                .clicked()
             {
                 app.ask.dialog = Some(Dialog::ClearHistory);
+            }
+            if any {
+                at.x += pill_width(ui, true, "Clear") + 8.0;
             }
             let keeping = app.store.data.settings.keep_history;
             let label = if keeping { "Pause" } else { "Turn on" };
             if pill(
                 ui,
-                r.min + vec2(316.0 + pill_width(ui, true, "Clear") + 8.0, 4.0),
+                at,
                 Some(if keeping { ICON_PAUSE } else { ICON_PLAY_ARROW }),
                 label,
                 Tone::Plain,
@@ -103,21 +124,19 @@ impl App {
                 app.store.data.settings.keep_history = !keeping;
                 app.store.touch();
             }
+            if !keeping && any {
+                note(
+                    ui,
+                    "Your history is paused. What you watch now isn't added to it.",
+                    &pal,
+                );
+                ui.add_space(8.0);
+            }
             let find = app.entry_mut().text.to_lowercase();
             let list = lines(&app.store.data.history, &find, local);
             if list.is_empty() {
-                notice(
-                    ui,
-                    &cx!(app),
-                    ICON_HISTORY,
-                    if find.is_empty() {
-                        "This list has no videos"
-                    } else {
-                        "Nothing in your history matches"
-                    },
-                    "",
-                    None,
-                );
+                let (title, hint) = when_empty(any, keeping);
+                notice(ui, &cx!(app), ICON_HISTORY, title, hint, None);
             }
             let today = local(now());
             let heights: Vec<f32> = list.iter().map(|l| l.height()).collect();

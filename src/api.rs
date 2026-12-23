@@ -535,6 +535,26 @@ pub fn encode(s: &str) -> String {
     out
 }
 
+/// What a server means when it only answers with a number.
+fn answered(status: u16) -> String {
+    let why = match status {
+        401 | 403 => "The server refused this",
+        404 | 410 => "The server doesn't have this",
+        429 => "The server was asked too often. Wait a few minutes",
+        500.. => "Something broke on the server",
+        _ => "The server can't answer this",
+    };
+    format!("{why} ({status}).")
+}
+
+/// The server's own words, with a full stop like all others.
+fn sentence(mut words: String) -> String {
+    if words.ends_with(|c: char| c.is_alphanumeric()) {
+        words.push('.');
+    }
+    words
+}
+
 impl Api {
     pub fn with_servers(servers: Vec<String>, proxy: &str) -> Self {
         let cleaned = normalize_servers(servers);
@@ -607,7 +627,7 @@ impl Api {
             return Ok(String::new());
         }
         if status >= 400 {
-            return Err(format!("Server answered {status}."));
+            return Err(answered(status));
         }
         resp.body_mut().read_to_string().map_err(|e| e.to_string())
     }
@@ -633,7 +653,7 @@ impl Api {
             return Ok(ConditionalResponse::NotModified);
         }
         if status >= 400 {
-            return Err(format!("The server answered {status}."));
+            return Err(answered(status));
         }
         let header = |name: &str| {
             let value = resp.headers().get(name).and_then(|v| v.to_str().ok());
@@ -682,7 +702,7 @@ impl Api {
             .map_err(|_| "The server didn't answer.".to_string())?;
         let status = resp.status().as_u16();
         if status == 204 || status >= 400 {
-            return Err(format!("The server answered {status}."));
+            return Err(answered(status));
         }
         let data = resp
             .body_mut()
@@ -691,7 +711,7 @@ impl Api {
             .read_to_vec()
             .map_err(|e| e.to_string())?;
         if data.is_empty() {
-            return Err("Empty response.".into());
+            return Err("The server sent nothing.".into());
         }
         Ok(data)
     }
@@ -758,7 +778,7 @@ impl Api {
             .map_err(|e| (e.to_string(), broken))?;
         let value: Value = serde_json::from_str(&text).map_err(|_| {
             let msg = if status >= 400 {
-                format!("The server answered {status} instead of a list.")
+                answered(status)
             } else if text.trim().is_empty() && path.starts_with("videos/") {
                 "Your server has no answer for this video. Downloading it may still work.".into()
             } else {
@@ -769,9 +789,9 @@ impl Api {
         if status >= 400 {
             let msg = st(&value, "error");
             let err = if msg.is_empty() {
-                format!("The server answered {status}.")
+                answered(status)
             } else {
-                msg
+                sentence(msg)
             };
             // It is there and says why, as with a video YouTube won't give it.
             let fault = if status >= 500 {
@@ -1883,5 +1903,17 @@ mod tests {
             Item::Video(v) => assert_eq!(v.id, "dQw4w9WgXcQ"),
             other => panic!("expected video, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_number_from_the_server_comes_with_words() {
+        for status in [400, 403, 404, 418, 429, 500, 502, 503] {
+            let said = answered(status);
+            assert!(said.ends_with(&format!(" ({status}).")), "{said}");
+        }
+        let own = |s: &str| sentence(s.into());
+        assert_eq!(own("Video unavailable"), "Video unavailable.");
+        assert_eq!(own("Not now!"), "Not now!");
+        assert_eq!(own("Gone."), "Gone.");
     }
 }

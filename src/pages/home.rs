@@ -18,6 +18,12 @@ pub struct Topic {
     pub(super) extra: &'static str,
 }
 
+/// Said when the server has nothing for the home page.
+const NOTHING: Empty = (
+    "Nothing to show yet",
+    "Try one of the topics above, or search for something.",
+);
+
 impl App {
     pub(super) fn home(&mut self, ui: &mut Ui) {
         let view = ui.max_rect();
@@ -93,7 +99,7 @@ impl App {
                 }
             }
             if let Some(f) = &mut feed {
-                feed_grid(ui, &mut cx!(app), f, true, "Nothing to show yet");
+                feed_grid(ui, &mut cx!(app), f, true, NOTHING);
             }
             app.entry_mut().feed = feed;
         });

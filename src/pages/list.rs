@@ -226,6 +226,116 @@ fn plan_cover(r: Rect) -> CoverPlan {
     }
 }
 
+/// One of the buttons on the cover, and what it does.
+struct Button {
+    ic: MaterialIcon,
+    label: String,
+    does: Does,
+}
+
+enum Does {
+    Play,
+    Shuffle,
+    Download,
+    Rename(String),
+    Delete(String),
+    /// Goes to the person's own copy with this id.
+    Open(String),
+    Copy,
+}
+
+/// Where buttons this wide go: beside each other as long as there is room.
+fn button_rows(widths: &[f32], from: Pos2, width: f32) -> Vec<Pos2> {
+    let mut places = flow(from, width, 8.0, widths);
+    for p in &mut places {
+        // They are higher than the chips that flow like this.
+        p.y = from.y + (p.y - from.y) * 1.1;
+    }
+    places
+}
+
+/// The same with playing, downloading and the rest in lines of their own.
+fn button_groups(all: &[Button], widths: &[f32], from: Pos2, width: f32) -> Vec<Pos2> {
+    let group = |b: &Button| match b.does {
+        Does::Play | Does::Shuffle => 0,
+        Does::Download => 1,
+        _ => 2,
+    };
+    let (mut at, mut out) = (from, Vec::new());
+    for g in 0..3 {
+        let here = all.iter().zip(widths).filter(|(b, _)| group(b) == g);
+        let here: Vec<f32> = here.map(|(_, w)| *w).collect();
+        out.extend(button_rows(&here, at, width));
+        if !here.is_empty() {
+            at.y = out.last().map_or(at.y, |p| p.y) + 48.0;
+        }
+    }
+    out
+}
+
+fn button_widths(ui: &Ui, all: &[Button]) -> Vec<f32> {
+    let width = |b: &Button| pill_width(ui, true, &b.label);
+    all.iter().map(width).collect()
+}
+
+/// How high the cover is above the videos, without its buttons.
+const LOW_COVER: f32 = 200.0;
+
+/// How high the row for searching and sorting is.
+const TOOLS: f32 = 52.0;
+
+/// Where the parts of the page go: in a narrow window the cover is above the videos and goes
+/// along with them.
+struct PageParts {
+    cover: Option<Rect>,
+    body: Rect,
+}
+
+impl PageParts {
+    fn new(view: Rect) -> Self {
+        if view.width() <= 900.0 {
+            return Self {
+                cover: None,
+                body: view,
+            };
+        }
+        let cover = Rect::from_min_max(
+            view.min + vec2(24.0, 24.0),
+            pos2(view.left() + 24.0 + 360.0, view.bottom() - 24.0),
+        );
+        Self {
+            cover: Some(cover),
+            body: Rect::from_min_max(pos2(cover.right(), view.top()), view.max),
+        }
+    }
+}
+
+/// What a playlist without videos says. `mine`: its id, if it is one of the person's own.
+fn when_empty(mine: Option<&str>) -> (MaterialIcon, &'static str, &'static str) {
+    match mine {
+        Some("later") => (
+            ICON_SCHEDULE.outlined(),
+            "Nothing to watch later yet",
+            "Choose \"Save to Watch later\" in the three dots on any video.",
+        ),
+        Some("liked") => (
+            ICON_THUMB_UP.outlined(),
+            "No liked videos yet",
+            "Press Like below a video, and it shows up here. Only you see that.",
+        ),
+        Some(_) => (
+            ICON_PLAYLIST_ADD.outlined(),
+            "No videos here yet",
+            "Choose \"Save to playlist\" in the three dots on any video.",
+        ),
+        None => (
+            ICON_PLAYLIST_PLAY,
+            "This playlist is empty",
+            "Whoever made it hasn't added a video, or your server can't see them.",
+        ),
+    }
+}
+
 impl App {
     pub(super) fn remote_playlist(&mut self, ui: &mut Ui, id: &str) {
         let ctx = ui.ctx().clone();
@@ -256,8 +366,47 @@ impl App {
                     }
                 });
             }
-            _ => spinner(ui, ui.max_rect().center(), 24.0, self.pal.sub),
+            _ => self.waiting_list(ui),
         }
+    }
+
+    /// Grey shapes where the playlist will be.
+    pub(super) fn waiting_list(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        let page = PageParts::new(ui.max_rect());
+        let cover = |ui: &Ui, r: Rect| {
+            ui.painter().rect_filled(r, round(16.0), pal.card);
+            let picture = plan_cover(r).picture;
+            let tint = mix(waiting_tint(ui, &pal, r.min), pal.fill, 0.5);
+            ui.painter().rect_filled(picture, round(12.0), tint);
+        };
+        if let Some(r) = page.cover {
+            cover(ui, r);
+        }
+        let mut c = ui.new_child(UiBuilder::new().max_rect(page.body).id_salt("list-wait"));
+        self.scroll(&mut c, |_, ui| {
+            ui.add_space(24.0);
+            if page.cover.is_none() {
+                let size = vec2(ui.available_width(), LOW_COVER + 52.0);
+                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                cover(ui, Rect::from_min_size(r.min, vec2(r.width(), LOW_COVER)));
+                ui.add_space(16.0);
+            }
+            ui.add_space(TOOLS);
+            for _ in 0..6 {
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                let tint = waiting_tint(ui, &pal, r.min);
+                let at = r.min + vec2(40.0, 8.0);
+                let picture = screen_at(at, 160.0);
+                ui.painter().rect_filled(picture, round(8.0), tint);
+                for (y, part) in [(2.0, 0.6), (30.0, 0.35)] {
+                    let size = vec2((r.right() - picture.right() - 16.0) * part, 16.0);
+                    let line = Rect::from_min_size(at + vec2(176.0, y), size);
+                    ui.painter().rect_filled(line, round(4.0), tint);
+                }
+            }
+        });
     }
 
     pub(super) fn saved_list(&mut self, ui: &mut Ui, title: String, id: &str) {
@@ -280,36 +429,21 @@ impl App {
     /// A playlist: its cover on the left, its videos on the right.
     fn list_page(&mut self, ui: &mut Ui, sheet: &Sheet) {
         let view = ui.max_rect();
-        let wide = view.width() > 900.0;
-        let body = if wide {
-            let r = Rect::from_min_max(
-                view.min + vec2(24.0, 24.0),
-                pos2(view.left() + 24.0 + 360.0, view.bottom() - 24.0),
-            );
+        let page = PageParts::new(view);
+        if let Some(r) = page.cover {
             self.list_cover(ui, r, sheet);
-            Rect::from_min_max(pos2(r.right(), view.top()), view.max)
-        } else {
-            view
-        };
-        let mut c = ui.new_child(UiBuilder::new().max_rect(body).id_salt("list-body"));
-        c.set_clip_rect(body.intersect(ui.clip_rect()));
+        }
+        let mut c = ui.new_child(UiBuilder::new().max_rect(page.body).id_salt("list-body"));
+        c.set_clip_rect(page.body.intersect(ui.clip_rect()));
         self.scroll(&mut c, |app, ui| {
             ui.add_space(24.0);
-            if !wide {
-                let (r, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 240.0), Sense::hover());
-                app.list_cover(ui, r, sheet);
+            if page.cover.is_none() {
+                app.low_cover(ui, sheet);
                 ui.add_space(16.0);
             }
             if app.listed(sheet).is_empty() {
-                notice(
-                    ui,
-                    &cx!(app),
-                    ICON_PLAYLIST_ADD.outlined(),
-                    "No videos here yet",
-                    "Use the three dots on any video to add it.",
-                    None,
-                );
+                let (ic, title, hint) = when_empty(sheet.mine.as_deref());
+                notice(ui, &cx!(app), ic, title, hint, None);
                 return;
             }
             app.list_tools(ui);
@@ -317,10 +451,46 @@ impl App {
         });
     }
 
+    /// The cover above the videos in a narrow window, as high as its buttons need.
+    fn low_cover(&mut self, ui: &mut Ui, sheet: &Sheet) {
+        let buttons = self.cover_buttons(sheet);
+        let widths = button_widths(ui, &buttons);
+        let width = ui.available_width();
+        let rows = button_rows(&widths, Pos2::ZERO, width - 48.0);
+        let below = rows.last().map_or(0.0, |p| p.y + 52.0);
+        let size = vec2(width, LOW_COVER + below);
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+        let top = Rect::from_min_size(r.min, vec2(width, LOW_COVER));
+        ui.painter().rect_filled(r, round(16.0), self.pal.card);
+        self.cover_words(ui, top, sheet);
+        let at = pos2(r.left() + 24.0, top.bottom() - 8.0);
+        let places = button_rows(&widths, at, width - 48.0);
+        self.press_buttons(ui, sheet, &buttons, &places);
+    }
+
+    /// The cover beside the videos.
     fn list_cover(&mut self, ui: &mut Ui, r: Rect, sheet: &Sheet) {
         let pal = self.pal;
-        let plan = plan_cover(r);
         ui.painter().rect_filled(r, round(16.0), pal.card);
+        let mut at = self.cover_words(ui, r, sheet);
+        let buttons = self.cover_buttons(sheet);
+        let width = r.right() - 24.0 - at.x;
+        let widths = button_widths(ui, &buttons);
+        let places = button_groups(&buttons, &widths, at, width);
+        self.press_buttons(ui, sheet, &buttons, &places);
+        at.y = places.last().map_or(at.y, |p| p.y + 48.0);
+        let bottom = r.shrink(24.0).bottom();
+        let lines = ((bottom - at.y) / 20.0).max(0.0) as usize;
+        if lines > 0 && !sheet.desc.is_empty() {
+            let look = spec(regular(13.0), pal.sub, width, lines, 20.0);
+            text(ui.painter(), at, &sheet.desc, look);
+        }
+    }
+
+    /// The picture, the title and the lines about it. Says where the next thing goes.
+    fn cover_words(&mut self, ui: &Ui, r: Rect, sheet: &Sheet) -> Pos2 {
+        let pal = self.pal;
+        let plan = plan_cover(r);
         ui.painter()
             .rect_filled(plan.picture, round(12.0), pal.skeleton);
         let first = self
@@ -347,82 +517,80 @@ impl App {
         ] {
             at.y += text(ui.painter(), at, words, look).y + gap;
         }
-        at.y = self.cover_buttons(ui, at, sheet);
-        let bottom = r.shrink(24.0).bottom();
-        let lines = ((bottom - at.y) / 20.0).max(0.0) as usize;
-        if lines > 0 && !sheet.desc.is_empty() {
-            let look = spec(regular(13.0), pal.sub, w, lines, 20.0);
-            text(ui.painter(), at, &sheet.desc, look);
-        }
+        at
     }
 
-    /// The buttons on the cover, up to two beside each other. Says where they end.
-    fn cover_buttons(&mut self, ui: &Ui, at: Pos2, sheet: &Sheet) -> f32 {
-        let pal = self.pal;
-        let press = |at: Pos2, ic: MaterialIcon, label: &str, tone: Tone| {
-            pill(ui, at, Some(ic), label, tone, &pal).clicked()
-        };
-        let beside = |at: Pos2, label: &str| at + vec2(pill_width(ui, true, label) + 8.0, 0.0);
-        let soft = Tone::Soft;
-        let title = &*sheet.title;
-        let videos = videos_of(&self.store, &self.tabs.now, sheet.mine.as_deref());
-        let mut at = at;
+    /// The buttons on the cover.
+    fn cover_buttons(&self, sheet: &Sheet) -> Vec<Button> {
+        let videos = self.listed(sheet);
+        let button = |ic, label: String, does| Button { ic, label, does };
+        let mut out = Vec::new();
         if !videos.is_empty() {
-            if press(at, ICON_PLAY_ARROW, "Play all", Tone::Strong) {
-                self.acts.extend(sheet.play(videos, false));
-            }
-            if press(beside(at, "Play all"), ICON_SHUFFLE, "Shuffle", soft) {
-                self.acts.extend(sheet.play(videos, true));
-            }
-            at.y += 48.0;
-            let folder = crate::downloads::clean_name(title);
-            let library = &self.downloads.library;
-            let saved = library.saved_in_folder(&folder, videos);
+            let folder = crate::downloads::clean_name(&sheet.title);
+            let saved = self.downloads.library.saved_in_folder(&folder, videos);
             let (ic, label) = download_label(videos.len(), saved);
-            if press(at, ic, &label, soft) {
-                self.acts.push(Act::Download(videos.to_vec(), title.into()));
-            }
-            at.y += 48.0;
+            out.push(button(ICON_PLAY_ARROW, "Play all".into(), Does::Play));
+            out.push(button(ICON_SHUFFLE, "Shuffle".into(), Does::Shuffle));
+            out.push(button(ic, label, Does::Download));
         }
         if let Some(id) = sheet.made() {
-            if press(at, ICON_EDIT.outlined(), "Rename", soft) {
-                self.acts.push(Act::RenameList(id.into(), title.into()));
-            }
-            if press(beside(at, "Rename"), ICON_DELETE.outlined(), "Delete", soft) {
-                self.acts.push(Act::DeleteList(id.into()));
-            }
-            at.y += 48.0;
+            let id = id.to_string();
+            let rename = Does::Rename(id.clone());
+            out.push(button(ICON_EDIT.outlined(), "Rename".into(), rename));
+            let delete = Does::Delete(id);
+            out.push(button(ICON_DELETE.outlined(), "Delete".into(), delete));
         } else if sheet.mine.is_none() && !videos.is_empty() {
-            let (ic, label, act) = match copied(self.store.find_list_by_name(title), videos) {
+            let (ic, label, does) = match copied(self.store.find_list_by_name(&sheet.title), videos)
+            {
                 Copied::Yes(id) => (
                     ICON_PLAYLIST_ADD_CHECK,
                     "Saved to playlists".to_string(),
-                    Some(Act::Go(Route::List(id))),
+                    Does::Open(id),
                 ),
                 Copied::Behind(new) => (
                     ICON_PLAYLIST_ADD.outlined(),
                     format!("Sync {new} new"),
-                    None,
+                    Does::Copy,
                 ),
                 Copied::No => (
                     ICON_PLAYLIST_ADD.outlined(),
                     "Save to my playlists".to_string(),
-                    None,
+                    Does::Copy,
                 ),
             };
-            if press(at, ic, &label, soft) {
-                let save = || Act::SaveRemotePlaylist(title.into(), videos.to_vec());
-                self.acts.push(act.unwrap_or_else(save));
-            }
-            at.y += 48.0;
+            out.push(button(ic, label, does));
         }
-        at.y
+        out
+    }
+
+    fn press_buttons(&mut self, ui: &Ui, sheet: &Sheet, all: &[Button], places: &[Pos2]) {
+        for (b, at) in all.iter().zip(places) {
+            let tone = match b.does {
+                Does::Play => Tone::Strong,
+                _ => Tone::Soft,
+            };
+            if !pill(ui, *at, Some(b.ic), &b.label, tone, &self.pal).clicked() {
+                continue;
+            }
+            let title = || sheet.title.clone();
+            let videos = videos_of(&self.store, &self.tabs.now, sheet.mine.as_deref());
+            let act = match &b.does {
+                Does::Play => sheet.play(videos, false),
+                Does::Shuffle => sheet.play(videos, true),
+                Does::Download => Some(Act::Download(videos.to_vec(), title())),
+                Does::Rename(id) => Some(Act::RenameList(id.clone(), title())),
+                Does::Delete(id) => Some(Act::DeleteList(id.clone())),
+                Does::Open(id) => Some(Act::Go(Route::List(id.clone()))),
+                Does::Copy => Some(Act::SaveRemotePlaylist(title(), videos.to_vec())),
+            };
+            self.acts.extend(act);
+        }
     }
 
     /// Searching and sorting within the playlist.
     fn list_tools(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), TOOLS), Sense::hover());
         let w = (r.width() - 180.0).clamp(160.0, 280.0);
         let typed = &mut self.list.search;
         field_in(ui, r.min, w, "pl-search", "Search playlist", typed, &pal);
@@ -464,6 +632,10 @@ impl App {
             movable: movable.map(str::to_string),
             dragging: here && movable.is_some(),
         };
+        if rows.order.is_empty() {
+            let title = "Nothing in this playlist matches";
+            notice(ui, &cx!(self), ICON_SEARCH, title, "Try other words.", None);
+        }
         let places: Vec<Rect> = (0..rows.order.len())
             .map(|i| self.list_row(ui, sheet, &rows, i))
             .collect();
@@ -856,7 +1028,7 @@ mod tests {
     #[test]
     fn the_words_stay_on_the_cover() {
         let tall = Rect::from_min_size(pos2(24.0, 24.0), vec2(360.0, 800.0));
-        let low = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 240.0));
+        let low = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, LOW_COVER));
         for r in [tall, low] {
             let p = plan_cover(r);
             assert!(r.contains_rect(p.picture) && r.contains(p.words));

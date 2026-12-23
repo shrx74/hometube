@@ -464,6 +464,20 @@ pub fn spec(font: FontId, color: Color32, width: f32, rows: usize, line: f32) ->
 }
 
 pub fn galley(p: &Painter, text: &str, s: &TextSpec) -> Arc<Galley> {
+    crate::bidi::lay(p, job_of(text, s)).galley
+}
+
+/// Draws text with each of its lines in the middle of `x`, and says how high it is.
+pub fn text_in_middle(p: &Painter, x: f32, top: f32, text: &str, s: &TextSpec) -> f32 {
+    let mut job = job_of(text, s);
+    job.halign = egui::Align::Center;
+    let g = crate::bidi::lay(p, job).galley;
+    let height = g.size().y;
+    p.galley(Pos2::new(x, top), g, s.color);
+    height
+}
+
+fn job_of(text: &str, s: &TextSpec) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.append(
         text,
@@ -483,7 +497,7 @@ pub fn galley(p: &Painter, text: &str, s: &TextSpec) -> Arc<Galley> {
         break_anywhere: s.rows == 1,
         overflow_character: Some('…'),
     };
-    crate::bidi::lay(p, job).galley
+    job
 }
 
 /// Draws text with its top left corner at `pos` and says how much room it took.

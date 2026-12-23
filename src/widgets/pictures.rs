@@ -68,7 +68,7 @@ pub fn sharpness(ui: &Ui, usual: u32, fine: u32) -> u32 {
 }
 
 /// The place of a video's picture of this width.
-pub(super) fn screen_at(min: Pos2, width: f32) -> Rect {
+pub fn screen_at(min: Pos2, width: f32) -> Rect {
     Rect::from_min_size(min, vec2(width, width * 9.0 / 16.0))
 }
 

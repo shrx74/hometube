@@ -368,12 +368,16 @@ fn number_tiles(
         0.0
     };
     let streak = stats::streak(rows, to);
-    let going = if streak > 1 {
-        "with something watched"
-    } else {
-        "and counting"
+    let going = match streak {
+        0 => "nothing watched yet today",
+        1 => "and counting",
+        _ => "with something watched",
     };
-    let shorts = format!("{} ({share:.0}%)", stats::span(shorts));
+    let shorts = if shorts > 0.0 {
+        format!("{} ({share:.0}%)", stats::span(shorts))
+    } else {
+        "started".into()
+    };
     let far = stats::distance(sum(stats::SCROLL));
     tiles(
         ui,
@@ -592,7 +596,7 @@ impl App {
     pub fn stats_page(&mut self, ui: &mut Ui) {
         self.scroll(ui, |app, ui| {
             let pal = app.pal;
-            app.page_title(ui, Some(ICON_BAR_CHART), "Stats");
+            app.page_title(ui, ICON_BAR_CHART, "Stats");
             // What is on screen should be what was watched, up to now.
             app.keep_usage();
             let names: Vec<String> = ["Today", "7 days", "30 days", "All time"]

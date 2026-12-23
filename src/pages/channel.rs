@@ -11,6 +11,9 @@ use eframe::egui::{self, pos2, vec2, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
 
+/// How high the row of tabs is, and the one with the orders below it.
+const ROW: f32 = 48.0;
+
 /// Where Shorts sit in `TABS`.
 pub const SHORTS_TAB: usize = 1;
 
@@ -53,6 +56,29 @@ fn sortable(tab: &str, find: &str) -> bool {
     matches!(tab, "videos" | "shorts" | "streams") && find.trim().is_empty()
 }
 
+/// What an empty tab says.
+fn nothing_in(tab: &str, find: &str) -> Empty {
+    match tab {
+        "videos" if !find.is_empty() => ("No videos of this channel match", "Try other words."),
+        "videos" => (
+            "No videos yet",
+            "Subscribe, and new ones show up under Subscriptions.",
+        ),
+        "shorts" => (
+            "No Shorts yet",
+            "The channel's longer videos are under Videos.",
+        ),
+        "streams" => (
+            "No livestreams yet",
+            "The channel's other videos are under Videos.",
+        ),
+        _ => (
+            "No playlists",
+            "All videos of the channel are under Videos.",
+        ),
+    }
+}
+
 /// The line under the name.
 fn head_facts(c: &Channel, st: &Settings) -> String {
     let mut facts = vec![c.handle.clone()];
@@ -81,7 +107,7 @@ fn about_facts(c: &Channel) -> Vec<(MaterialIcon, String)> {
 }
 
 /// The column the page is in: in the middle, and not too wide.
-struct Column {
+pub(super) struct Column {
     left: f32,
     width: f32,
     /// The room there is around it.
@@ -89,8 +115,27 @@ struct Column {
 }
 
 impl Column {
+    pub(super) fn new(ui: &Ui) -> Self {
+        let full = ui.available_width();
+        let width = full.min(1284.0);
+        Self {
+            left: ui.cursor().left() + (full - width) / 2.0,
+            width,
+            full,
+        }
+    }
+
     fn right(&self) -> f32 {
         self.left + self.width
+    }
+}
+
+/// How big the channel's own picture is.
+fn face_side(col: &Column) -> f32 {
+    if col.width < 620.0 {
+        104.0
+    } else {
+        160.0
     }
 }
 
@@ -122,13 +167,8 @@ impl App {
             }
         }
         self.scroll(ui, |app, ui| {
-            let full = ui.available_width();
-            let width = full.min(1284.0);
-            let col = Column {
-                left: ui.cursor().left() + (full - width) / 2.0,
-                width,
-                full,
-            };
+            let col = Column::new(ui);
+            let (full, width) = (col.full, col.width);
             let ch = match &app.entry_mut().channel {
                 Load::Ready(c) => c.clone(),
                 Load::Failed(e) => {
@@ -139,11 +179,7 @@ impl App {
                     }
                     return;
                 }
-                _ => {
-                    let (r, _) = ui.allocate_exact_size(vec2(full, 400.0), Sense::hover());
-                    spinner(ui, r.center(), 24.0, app.pal.sub);
-                    return;
-                }
+                _ => return app.waiting_channel(ui, &col),
             };
             ui.add_space(16.0);
             app.channel_banner(ui, &col, &ch);
@@ -160,9 +196,10 @@ impl App {
                         about_channel(ui, &mut cx!(app), &ch);
                         return;
                     }
+                    let find = app.entry_mut().text.trim().to_string();
                     let mut feed = app.entry_mut().feed.take();
                     if let Some(f) = &mut feed {
-                        feed_grid(ui, &mut cx!(app), f, false, "Nothing here yet");
+                        feed_grid(ui, &mut cx!(app), f, false, nothing_in(tab, &find));
                     }
                     app.entry_mut().feed = feed;
                 });
@@ -178,6 +215,39 @@ impl App {
                 app.fill_channel(&mut e, &ch.id);
                 *app.entry_mut() = e;
             }
+        });
+    }
+
+    /// Grey shapes where the channel will be.
+    pub(super) fn waiting_channel(&mut self, ui: &mut Ui, col: &Column) {
+        let pal = self.pal;
+        ui.add_space(16.0);
+        let shape = |ui: &Ui, r: Rect, round_by: f32| {
+            let tint = waiting_tint(ui, &pal, r.min);
+            ui.painter().rect_filled(r, round(round_by), tint);
+        };
+        let h = col.width / 6.2;
+        let (r, _) = ui.allocate_exact_size(vec2(col.full, h + 16.0), Sense::hover());
+        let banner = Rect::from_min_size(pos2(col.left, r.top()), vec2(col.width, h));
+        shape(ui, banner, 12.0);
+        let (r, _) = ui.allocate_exact_size(vec2(col.full, 184.0), Sense::hover());
+        let side = face_side(col);
+        let at = Rect::from_min_size(pos2(col.left, r.top() + 8.0), Vec2::splat(side));
+        shape(ui, at, side / 2.0);
+        let x = at.right() + 24.0;
+        for (y, w, h) in [(12.0, 0.4, 32.0), (58.0, 0.25, 16.0), (84.0, 0.5, 16.0)] {
+            let size = vec2((col.right() - x) * w, h);
+            let line = Rect::from_min_size(pos2(x, r.top() + y), size);
+            shape(ui, line, 4.0);
+        }
+        // The tabs, and the orders below them.
+        ui.add_space(ROW + 16.0 + ROW);
+        ui.horizontal(|ui| {
+            ui.add_space((col.full - col.width) / 2.0);
+            ui.vertical(|ui| {
+                ui.set_width(col.width);
+                grid(ui, &mut cx!(self), &[], 12, false);
+            });
         });
     }
 
@@ -198,7 +268,7 @@ impl App {
     fn channel_head(&mut self, ui: &mut Ui, col: &Column, ch: &Channel) {
         let pal = self.pal;
         let (r, _) = ui.allocate_exact_size(vec2(col.full, 184.0), Sense::hover());
-        let side = if col.width < 620.0 { 104.0 } else { 160.0 };
+        let side = face_side(col);
         let at = Rect::from_min_size(pos2(col.left, r.top() + 8.0), Vec2::splat(side));
         face(ui, &mut cx!(self), at, &ch.avatar, &ch.name);
         let x = at.right() + 24.0;
@@ -268,7 +338,7 @@ impl App {
     /// The tabs, and the search inside the channel after them. Says which tab to go to.
     fn channel_tabs(&mut self, ui: &mut Ui, col: &Column, ch: &Channel) -> Option<usize> {
         let pal = self.pal;
-        let (r, _) = ui.allocate_exact_size(vec2(col.full, 48.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(col.full, ROW), Sense::hover());
         let mut x = col.left;
         let mut go = None;
         let on = self.entry_mut().tab;
@@ -319,7 +389,7 @@ impl App {
         if !sortable(tab, &self.entry_mut().text) {
             return None;
         }
-        let (r, _) = ui.allocate_exact_size(vec2(col.full, 48.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(col.full, ROW), Sense::hover());
         let labels = CHANNEL_SORTS.map(|s| s.0.to_string());
         let at = pos2(col.left, r.top());
         let on = self.entry_mut().sort;

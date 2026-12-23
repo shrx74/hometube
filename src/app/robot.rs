@@ -158,6 +158,10 @@ impl Drop for Robot {
 }
 
 impl Robot {
+    pub fn new(mood: Mood) -> Self {
+        Self::with(mood, |_| {})
+    }
+
     /// Starts the app on a new, empty library that `fill` puts something into.
     pub fn with(mood: Mood, fill: impl FnOnce(&mut App)) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -652,5 +656,64 @@ mod tests {
             "only around itself: {:?}",
             link.rect
         );
+    }
+
+    #[test]
+    fn an_empty_page_says_what_to_do_next_and_offers_nothing_useless() {
+        let mut r = Robot::new(Mood::Empty);
+        for (page, words) in [
+            (Route::History, "Videos you watch show up here."),
+            (Route::Later, "Choose \"Save to Watch later\""),
+            (Route::Liked, "Press Like below a video"),
+            (Route::Playlists, "Make one here"),
+            (Route::Search("cabin".into()), "Try other words"),
+            (Route::Downloads, "Press Download"),
+            (Route::Stats, "Nothing watched in this time yet"),
+        ] {
+            r.go(page.clone());
+            r.until(&format!("{page:?} says {words}"), |r| r.says(words));
+            if page == Route::History {
+                assert!(r.find("Clear").is_none(), "nothing to clear");
+            }
+            assert!(!r.says("-0"), "{page:?}");
+        }
+        r.go(Route::You);
+        assert!(r.find("View all").is_none(), "there is nothing more to see");
+        r.app.store.data.settings.keep_history = false;
+        r.go(Route::History);
+        assert!(r.says("Your history is paused"));
+    }
+
+    #[test]
+    fn a_video_that_cannot_be_had_has_no_buttons_for_it() {
+        let mut r = Robot::new(Mood::Failing);
+        r.go(Route::Watch("demo0000001".into()));
+        r.until("it says what went wrong", |r| r.find("Try again").is_some());
+        for name in ["Like", "Download", "Save"] {
+            assert!(
+                r.find(name).is_none(),
+                "{name}: nothing is known of the video"
+            );
+        }
+        assert!(!r.says("?"));
+    }
+
+    #[test]
+    fn the_buttons_of_a_playlist_stay_on_its_cover() {
+        for width in [520.0, 640.0, 880.0, 1280.0] {
+            let mut r = Robot::with(Mood::Fine, library);
+            r.size.x = width;
+            r.go(Route::List(r.app.store.data.lists[0].id.clone()));
+            r.frames(3);
+            let first = r.find("Custom order").expect("below the cover").rect;
+            for name in ["Play all", "Shuffle", "Download all", "Rename", "Delete"] {
+                let b = r.find(name).expect(name).rect;
+                assert!(b.right() < width, "{width}: {name}");
+                let clear = b.bottom() < first.top() || b.right() < first.left();
+                assert!(clear, "{width}: {name} at {b:?}, below it {first:?}");
+                let over = |t: &&Thing| t.name != name && t.press && t.rect == b;
+                assert!(!r.things.iter().any(|t| over(&t)), "{width}: {name}");
+            }
+        }
     }
 }

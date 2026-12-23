@@ -82,12 +82,20 @@ impl App {
             spinner(ui, view.center(), 26.0, self.pal.sub);
             return;
         }
+        let (ic, title, why) = match error {
+            Some(e) => (ICON_ERROR, "Shorts didn't load", e),
+            None => (
+                ICON_BOLT,
+                "No Shorts right now",
+                "The channels you follow have no new ones. Look again later.".into(),
+            ),
+        };
         if notice(
             &mut c,
             &cx!(self),
-            ICON_BOLT.outlined(),
-            "No short videos right now",
-            &error.unwrap_or_default(),
+            ic.outlined(),
+            title,
+            &why,
             Some("Try again"),
         ) {
             self.acts.push(Act::Reload);

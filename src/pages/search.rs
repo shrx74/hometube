@@ -86,12 +86,35 @@ impl Filters {
     }
 }
 
+/// No wider than this, however wide the window is.
+const WIDEST: f32 = 1280.0;
+
+/// How high the row with the chips is, when they fit into one.
+const CHIPS_HIGH: f32 = 60.0;
+
 impl App {
+    /// Grey shapes where the results will be, below the room for the chips.
+    pub(super) fn waiting_results(&mut self, ui: &mut Ui) {
+        self.scroll(ui, |app, ui| {
+            let full = ui.available_width();
+            let width = full.min(WIDEST);
+            ui.add_space(CHIPS_HIGH);
+            ui.horizontal(|ui| {
+                ui.add_space((full - width) / 2.0);
+                ui.vertical(|ui| {
+                    for _ in 0..5 {
+                        waiting_row(ui, width, picture_width(width), &app.pal);
+                    }
+                });
+            });
+        });
+    }
+
     pub(super) fn search_page(&mut self, ui: &mut Ui, _q: &str) {
         self.scroll(ui, |app, ui| {
             let pal = app.pal;
             let full = ui.available_width();
-            let width = full.min(1280.0);
+            let width = full.min(WIDEST);
             let x = ui.cursor().left() + (full - width) / 2.0;
             let top = ui.cursor().top();
             let mut c = ui.new_child(
@@ -106,11 +129,10 @@ impl App {
             let before = filters.clone();
             {
                 let ui = &mut c;
-                let (r, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
                 let labels: Vec<String> = KINDS.iter().map(|k| k.0.to_string()).collect();
-                let (press, _) = chips(
+                let (press, high) = chips(
                     ui,
-                    r.min + vec2(0.0, 12.0),
+                    ui.cursor().min + vec2(0.0, 12.0),
                     width - 130.0,
                     &labels,
                     filters.kind,
@@ -119,6 +141,9 @@ impl App {
                 if let Some(i) = press {
                     filters.kind = i;
                 }
+                // More where the chips take several lines.
+                let size = vec2(width, high + CHIPS_HIGH - 32.0);
+                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
                 let w = pill_width(ui, true, "Filters");
                 let b = pill(
                     ui,
@@ -137,7 +162,7 @@ impl App {
                     .frame(menu_frame(&pal).inner_margin(24))
                     .width(640.0)
                     .show(|ui| filter_panel(ui, &mut filters, &pal));
-                let pic_w = (width * 0.4).clamp(200.0, 500.0);
+                let pic_w = picture_width(width);
                 let mut feed = app.entry_mut().feed.take();
                 if let Some(f) = &mut feed {
                     let items = std::mem::take(&mut f.items);
@@ -167,7 +192,12 @@ impl App {
                             waiting_row(ui, width, pic_w, &pal);
                         }
                     }
-                    feed_end(ui, &mut cx!(app), f, "No results found");
+                    let hint = if filters.chosen() || filters.kind != 0 {
+                        "Try fewer filters, or other words."
+                    } else {
+                        "Try other words, or check how they are written."
+                    };
+                    feed_end(ui, &mut cx!(app), f, ("No results found", hint));
                 }
                 app.entry_mut().feed = feed;
             }
@@ -263,6 +293,11 @@ fn filter_panel(ui: &mut Ui, f: &mut Filters, pal: &Pal) {
 }
 
 /// Stands in for a result that is still loading.
+/// How wide the pictures beside the results are.
+fn picture_width(width: f32) -> f32 {
+    (width * 0.4).clamp(200.0, 500.0)
+}
+
 fn waiting_row(ui: &mut Ui, width: f32, pic_w: f32, pal: &Pal) {
     let h = pic_w * 9.0 / 16.0;
     let (r, _) = ui.allocate_exact_size(vec2(width, h + 16.0), Sense::hover());

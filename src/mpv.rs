@@ -602,11 +602,13 @@ impl Player {
         let h = h.max(2);
         let resized = [w, h] != gs.size;
         let dirty = self.shared.gl_dirty.swap(false, Ordering::AcqRel);
-        let needs_update = if dirty || resized || !gs.has_frame {
+        let first = !gs.has_frame;
+        let needs_update = if dirty || resized || first {
             // SAFETY: `render` lives as long as `gs` and can't have left the thread that made it,
             // where OpenGL is current (see `GlInit`).
             let new_frame = unsafe { (self.fns.render_update)(gs.render) & 1 != 0 };
-            new_frame || resized || !gs.has_frame
+            // Drawn before the video's first picture is there, it would be black.
+            new_frame || (resized && !first)
         } else {
             false
         };
