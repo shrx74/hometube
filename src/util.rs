@@ -323,7 +323,6 @@ pub fn count(n: usize, what: &str) -> String {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_link_starts_at_a_real_moment() {
         for (t, at) in [
@@ -340,6 +339,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn private_file_permissions_are_0600() {
         use std::os::unix::fs::PermissionsExt;
