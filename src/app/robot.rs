@@ -9,7 +9,8 @@ use eframe::App as _;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What the invented server is like.
@@ -73,6 +74,12 @@ fn answer(path: &str) -> Value {
                 "likeCount": i, "commentId": i.to_string(),
                 "replies": {"replyCount": 3, "continuation": "r1"}})
             };
+            // The replies come in two parts.
+            if query.contains("continuation=r") {
+                let more = query.contains("=r1").then_some("r2");
+                let part = if more.is_some() { 5 } else { 6 };
+                return json!({"comments": [one(part)], "continuation": more});
+            }
             let more = (!query.contains("continuation")).then_some("c2");
             json!({"commentCount": 30, "comments": (0..4).map(one).collect::<Vec<_>>(), "continuation": more})
         }
@@ -94,8 +101,11 @@ fn answer(path: &str) -> Value {
 fn serve(mood: Mood) -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", l.local_addr().unwrap());
+    // The second part of the replies to a comment fails the first time.
+    let refused = Arc::new(AtomicBool::new(false));
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
+            let refused = refused.clone();
             std::thread::spawn(move || {
                 let mut c = c;
                 let lines = BufReader::new(c.try_clone().unwrap()).lines();
@@ -107,7 +117,10 @@ fn serve(mood: Mood) -> String {
                 let (mut status, mut body) = (200, answer(path));
                 if path.contains("/stats") {
                     body = json!({"software": {"name": "invidious", "version": "invented"}});
-                } else if !path.starts_with("/api/v1/") || mood == Mood::Failing {
+                } else if !path.starts_with("/api/v1/")
+                    || mood == Mood::Failing
+                    || (path.contains("continuation=r2") && !refused.swap(true, Ordering::Relaxed))
+                {
                     (status, body) = (500, json!({"error": "Something broke on the server"}));
                 } else if mood == Mood::Empty && !path.contains("/videos/") {
                     body = json!([]);
@@ -834,6 +847,34 @@ mod tests {
             r.app.tabs.now.route,
             Some(Route::Channel(format!("UC{:022}", 59)))
         );
+    }
+
+    #[test]
+    fn replies_that_did_not_load_can_be_asked_for_again() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.size.y = 3000.0;
+        r.go(Route::Watch("demo0000001".into()));
+        r.until("there are comments", |r| r.find("3 replies").is_some());
+        r.press("3 replies");
+        r.until("there are more", |r| r.find("Show more replies").is_some());
+        r.press("Show more replies");
+        r.until("they fail", |r| r.says("The replies didn't load."));
+        r.press("Try again");
+        r.until("they are there", |r| r.says("@viewer6"));
+        assert!(!r.says("didn't load"));
+    }
+
+    #[test]
+    fn a_note_takes_no_more_than_is_kept() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.acts.push(Act::Note(crate::api::Video {
+            id: "demo0000002".into(),
+            title: "Invented video 2".into(),
+            ..Default::default()
+        }));
+        r.frames(6);
+        r.write(&"é".repeat(2100));
+        assert_eq!(r.app.ask.text.chars().count(), crate::store::NOTE_LETTERS);
     }
 
     #[test]
