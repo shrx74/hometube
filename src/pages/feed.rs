@@ -1,14 +1,47 @@
 //! Subscriptions, and getting what the channels brought out.
 
 use super::home::weave;
-use super::Job;
+use super::{failed, field_in, give_face, holds, unless_empty, Job};
 use crate::api::*;
-use crate::app::{cx, text_field, App, Dialog};
-use crate::store::Sub;
+use crate::app::{cx, App, Dialog};
+use crate::store::{Profile, Sub};
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{self, pos2, vec2, Rect, Sense, Ui, UiBuilder, Vec2};
+use eframe::egui::{self, pos2, vec2, Rect, Sense, Ui, Vec2};
 use egui_material_icons::icons::*;
+
+/// Which of the new videos are left out.
+struct Narrow {
+    /// What is searched for, in small letters.
+    find: String,
+    shorts: bool,
+    watched: bool,
+    live: bool,
+}
+
+impl Narrow {
+    /// Looking up what was blocked or watched takes longest, so that is asked only when needed.
+    fn keeps(
+        &self,
+        v: &Video,
+        blocked: impl Fn(&Video) -> bool,
+        watched: impl Fn(&Video) -> bool,
+    ) -> bool {
+        !(self.shorts && is_short(v)
+            || blocked(v)
+            || self.watched && watched(v)
+            || self.live && (v.live || v.upcoming))
+            && holds(v, &self.find)
+    }
+}
+
+/// The chips above the page: everything, then every group, as (id, name). And which one is on.
+fn groups(all: &[Profile], active: &str) -> (Vec<(String, String)>, usize) {
+    let mut out = vec![(String::new(), "All".to_string())];
+    out.extend(all.iter().map(|p| (p.id.clone(), p.name.clone())));
+    let on = out.iter().position(|(id, _)| id == active).unwrap_or(0);
+    (out, on)
+}
 
 impl App {
     /// Fetches the newest videos of every active subscription, rendering immediately from SQLite
@@ -48,14 +81,11 @@ impl App {
                         fresh_all,
                         300,
                     );
-                    if merged.is_empty() {
-                        if let Some(e) = err {
-                            self.feed.videos = Load::Failed(e);
-                            return;
-                        }
-                    }
                     self.feed.cached = merged.clone();
-                    self.feed.videos = Load::Ready(merged);
+                    self.feed.videos = match unless_empty(merged, err) {
+                        Ok(all) => Load::Ready(all),
+                        Err(e) => Load::Failed(e),
+                    };
                 }
                 Err(e) => {
                     if self.feed.cached.is_empty() {
@@ -100,13 +130,7 @@ impl App {
                         }
                         let (mut items, _) =
                             api.channel_tab(&s.id, "videos", "newest", Cursor::Page(1))?;
-                        for i in &mut items {
-                            if let Item::Video(v) = i {
-                                if v.avatar.is_empty() {
-                                    v.avatar = s.avatar.clone();
-                                }
-                            }
-                        }
+                        give_face(&mut items, &s.avatar);
                         Ok(items)
                     }) as Job
                 })
@@ -122,17 +146,13 @@ impl App {
                 .collect();
             all.sort_by_key(|v| std::cmp::Reverse(v.published));
             all.truncate(300);
-            match (all.is_empty(), error) {
-                (true, Some(e)) => Err(e),
-                _ => Ok(all),
-            }
+            unless_empty(all, error)
         });
     }
 
     pub(super) fn subscriptions(&mut self, ui: &mut Ui) {
         self.want_sub_feed(ui.ctx());
         self.scroll(ui, |app, ui| {
-            let pal = app.pal;
             if app.store.data.subs.is_empty() {
                 ui.add_space(80.0);
                 if notice(
@@ -147,132 +167,14 @@ impl App {
                 }
                 return;
             }
-            // Profile switcher bar at the top of Subscriptions.
             ui.add_space(16.0);
-            let active_prof = app.store.data.settings.active_profile.clone();
-            let mut prof_labels = vec!["All".to_string()];
-            let mut prof_ids = vec![String::new()];
-            for p in &app.store.data.profiles {
-                prof_labels.push(p.name.clone());
-                prof_ids.push(p.id.clone());
-            }
-            let active_idx = prof_ids
-                .iter()
-                .position(|id| id == &active_prof)
-                .unwrap_or(0);
-            let (pr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-            let mut px = pr.left();
-            for (i, label) in prof_labels.iter().enumerate() {
-                if chip(ui, pos2(px, pr.top() + 4.0), label, i == active_idx, &pal).clicked()
-                    && i != active_idx
-                {
-                    app.acts.push(Act::SwitchProfile(prof_ids[i].clone()));
-                }
-                px += chip_width(ui, label) + 8.0;
-            }
-            if pill(
-                ui,
-                pos2(px + 4.0, pr.top() + 2.0),
-                Some(ICON_ADD),
-                "New group",
-                Tone::Plain,
-                &pal,
-            )
-            .clicked()
-            {
-                app.ask.text.clear();
-                app.ask.dialog = Some(Dialog::NewProfile);
-            }
-
-            // The row of channel faces for the active profile.
+            app.group_chips(ui);
             ui.add_space(12.0);
             let subs = app.store.active_subs();
-            let out = egui::ScrollArea::horizontal()
-                .id_salt("faces")
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    crate::focus::follow_sideways(ui);
-                    ui.horizontal(|ui| {
-                        for s in &subs {
-                            let (r, resp) =
-                                ui.allocate_exact_size(vec2(88.0, 92.0), Sense::click());
-                            let f = Rect::from_min_size(
-                                pos2(r.center().x - 28.0, r.top()),
-                                Vec2::splat(56.0),
-                            );
-                            let key = face_key(&s.avatar, &s.id);
-                            face(ui, &mut cx!(app), f, &key, &s.name);
-                            let g = galley(
-                                ui.painter(),
-                                &s.name,
-                                &spec(regular(12.0), pal.sub, 80.0, 1, 18.0),
-                            );
-                            ui.painter().galley(
-                                pos2(r.center().x - g.size().x / 2.0, f.bottom() + 8.0),
-                                g,
-                                pal.sub,
-                            );
-                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            link(&resp, &pal, &mut app.acts, &s.name, || {
-                                Act::Go(Route::Channel(s.id.clone()))
-                            });
-                        }
-                    });
-                });
-            app.moves.no_swipe_rects.push(out.inner_rect);
-            let (r, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-            let title = if app.feed.refresh.is_some() {
-                "Latest · Updating…"
-            } else {
-                "Latest"
-            };
-            text(
-                ui.painter(),
-                r.min + vec2(0.0, 12.0),
-                title,
-                spec(bold(20.0), pal.text, 300.0, 1, 28.0),
-            );
-            let w = pill_width(ui, true, "Refresh");
-            if pill(
-                ui,
-                pos2(r.right() - w, r.top() + 8.0),
-                Some(ICON_REFRESH),
-                "Refresh",
-                Tone::Plain,
-                &pal,
-            )
-            .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                app.refresh_sub_feed(&ctx);
-            }
-
-            // Filter bar: Hide watched, Hide live & upcoming, and inline search.
-            let (fr, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-            let mut fx = fr.left();
-            let hw_label = "Hide watched";
-            if chip(ui, pos2(fx, fr.top() + 6.0), hw_label, app.feed.hide_watched, &pal).clicked() {
-                app.feed.hide_watched = !app.feed.hide_watched;
-            }
-            fx += chip_width(ui, hw_label) + 8.0;
-            let hl_label = "Hide live & upcoming";
-            if chip(ui, pos2(fx, fr.top() + 6.0), hl_label, app.feed.hide_live, &pal).clicked() {
-                app.feed.hide_live = !app.feed.hide_live;
-            }
-            fx += chip_width(ui, hl_label) + 12.0;
-            let sw = (fr.right() - fx).clamp(140.0, 280.0);
-            if fr.right() - fx >= 140.0 {
-                let mut sc = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(Rect::from_min_size(pos2(fx, fr.top()), vec2(sw, 44.0)))
-                        .id_salt("sub-search"),
-                );
-                text_field(&mut sc, &mut app.feed.search, "Filter subscriptions", sw, &pal);
-            }
+            app.sub_faces(ui, &subs);
+            app.latest_heading(ui);
+            app.feed_filters(ui);
             ui.add_space(4.0);
-
             if subs.is_empty() {
                 notice(
                     ui,
@@ -284,53 +186,157 @@ impl App {
                 );
                 return;
             }
-            match &app.feed.videos {
-                Load::Ready(list) => {
-                    let q = app.feed.search.trim().to_lowercase();
-                    let items: Vec<Item> = list
-                        .iter()
-                        .filter(|v| !app.no_shorts() || !crate::api::is_short(v))
-                        .filter(|v| !app.store.is_blocked_video(v))
-                        .filter(|v| !app.feed.hide_watched || !app.store.is_watched(&v.id))
-                        .filter(|v| !app.feed.hide_live || (!v.live && !v.upcoming))
-                        .filter(|v| {
-                            q.is_empty()
-                                || v.title.to_lowercase().contains(&q)
-                                || v.author.to_lowercase().contains(&q)
-                        })
-                        .cloned()
-                        .map(Item::Video)
-                        .collect();
-                    if items.is_empty() {
-                        notice(
-                            ui,
-                            &cx!(app),
-                            ICON_FILTER_LIST,
-                            "No videos match your filters",
-                            "Try clearing the search box or turning off a filter.",
-                            None,
-                        );
-                    } else {
-                        grid(ui, &mut cx!(app), &items, 0, true);
-                    }
-                }
-                Load::Failed(e) => {
-                    let e = e.clone();
-                    if notice(
-                        ui,
-                        &cx!(app),
-                        ICON_ERROR.outlined(),
-                        "This didn't load",
-                        &e,
-                        Some("Try again"),
-                    ) {
-                        let ctx = ui.ctx().clone();
-                        app.refresh_sub_feed(&ctx);
-                    }
-                }
-                _ => grid(ui, &mut cx!(app), &[], 12, true),
-            }
+            app.new_videos(ui);
         });
+    }
+
+    /// Switches between the groups of channels.
+    fn group_chips(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        let active = &self.store.data.settings.active_profile;
+        let (groups, on) = groups(&self.store.data.profiles, active);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+        let mut x = r.left();
+        for (i, (id, name)) in groups.into_iter().enumerate() {
+            let pressed = chip(ui, pos2(x, r.top() + 4.0), &name, i == on, &pal).clicked();
+            if pressed && i != on {
+                self.acts.push(Act::SwitchProfile(id));
+            }
+            x += chip_width(ui, &name) + 8.0;
+        }
+        let at = pos2(x + 4.0, r.top() + 2.0);
+        if pill(ui, at, Some(ICON_ADD), "New group", Tone::Plain, &pal).clicked() {
+            self.ask.text.clear();
+            self.ask.dialog = Some(Dialog::NewProfile);
+        }
+    }
+
+    /// The channels of the chosen group, in one row that scrolls sideways.
+    fn sub_faces(&mut self, ui: &mut Ui, subs: &[Sub]) {
+        let pal = self.pal;
+        let out = egui::ScrollArea::horizontal()
+            .id_salt("faces")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                crate::focus::follow_sideways(ui);
+                ui.horizontal(|ui| {
+                    for s in subs {
+                        let (r, resp) = ui.allocate_exact_size(vec2(88.0, 92.0), Sense::click());
+                        let f = Rect::from_min_size(
+                            pos2(r.center().x - 28.0, r.top()),
+                            Vec2::splat(56.0),
+                        );
+                        let key = face_key(&s.avatar, &s.id);
+                        face(ui, &mut cx!(self), f, &key, &s.name);
+                        let g = galley(
+                            ui.painter(),
+                            &s.name,
+                            &spec(regular(12.0), pal.sub, 80.0, 1, 18.0),
+                        );
+                        ui.painter().galley(
+                            pos2(r.center().x - g.size().x / 2.0, f.bottom() + 8.0),
+                            g,
+                            pal.sub,
+                        );
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        link(&resp, &pal, &mut self.acts, &s.name, || {
+                            Act::Go(Route::Channel(s.id.clone()))
+                        });
+                    }
+                });
+            });
+        self.moves.no_swipe_rects.push(out.inner_rect);
+    }
+
+    fn latest_heading(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+        let title = if self.feed.refresh.is_some() {
+            "Latest · Updating…"
+        } else {
+            "Latest"
+        };
+        text(
+            ui.painter(),
+            r.min + vec2(0.0, 12.0),
+            title,
+            spec(bold(20.0), pal.text, 300.0, 1, 28.0),
+        );
+        let w = pill_width(ui, true, "Refresh");
+        let at = pos2(r.right() - w, r.top() + 8.0);
+        if pill(ui, at, Some(ICON_REFRESH), "Refresh", Tone::Plain, &pal).clicked() {
+            self.refresh_sub_feed(ui.ctx());
+        }
+    }
+
+    fn feed_filters(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+        let mut x = r.left();
+        for (label, on, gap) in [
+            ("Hide watched", &mut self.feed.hide_watched, 8.0),
+            ("Hide live & upcoming", &mut self.feed.hide_live, 12.0),
+        ] {
+            if chip(ui, pos2(x, r.top() + 6.0), label, *on, &pal).clicked() {
+                *on = !*on;
+            }
+            x += chip_width(ui, label) + gap;
+        }
+        let left = r.right() - x;
+        if left >= 140.0 {
+            let typed = &mut self.feed.search;
+            let hint = "Filter subscriptions";
+            field_in(
+                ui,
+                pos2(x, r.top()),
+                left.min(280.0),
+                "sub-search",
+                hint,
+                typed,
+                &pal,
+            );
+        }
+    }
+
+    fn new_videos(&mut self, ui: &mut Ui) {
+        match &self.feed.videos {
+            Load::Ready(list) => {
+                let narrow = Narrow {
+                    find: self.feed.search.trim().to_lowercase(),
+                    shorts: self.no_shorts(),
+                    watched: self.feed.hide_watched,
+                    live: self.feed.hide_live,
+                };
+                let store = &self.store;
+                let blocked = |v: &Video| store.is_blocked_video(v);
+                let watched = |v: &Video| store.is_watched(&v.id);
+                let items: Vec<Item> = list
+                    .iter()
+                    .filter(|v| narrow.keeps(v, blocked, watched))
+                    .cloned()
+                    .map(Item::Video)
+                    .collect();
+                if items.is_empty() {
+                    notice(
+                        ui,
+                        &cx!(self),
+                        ICON_FILTER_LIST,
+                        "No videos match your filters",
+                        "Try clearing the search box or turning off a filter.",
+                        None,
+                    );
+                } else {
+                    grid(ui, &mut cx!(self), &items, 0, true);
+                }
+            }
+            Load::Failed(e) => {
+                let e = e.clone();
+                if failed(ui, &cx!(self), "This didn't load", &e) {
+                    self.refresh_sub_feed(ui.ctx());
+                }
+            }
+            _ => grid(ui, &mut cx!(self), &[], 12, true),
+        }
     }
 }
 
@@ -366,12 +372,140 @@ pub(super) fn shorts_page(api: &Api, subs: &[Sub], page: u32) -> Result<FeedPage
         }));
     }
     let (lists, error) = Api::many(jobs);
-    let items: Vec<Item> = weave(lists)
-        .into_iter()
-        .filter(|i| matches!(i, Item::Video(v) if v.length <= 180 && !v.live && !v.upcoming))
-        .collect();
-    match (items.is_empty(), error) {
-        (true, Some(e)) => Err(e),
-        _ => Ok((items, Some(Cursor::Page(page + 1)))),
+    let items = weave(lists).into_iter().filter(fits_shorts).collect();
+    Ok((unless_empty(items, error)?, Some(Cursor::Page(page + 1))))
+}
+
+/// Shorts can be three minutes long. Searching for them also finds other videos and livestreams.
+fn fits_shorts(i: &Item) -> bool {
+    matches!(i, Item::Video(v) if v.length <= 180 && !v.live && !v.upcoming)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video(id: &str, length: i64) -> Video {
+        Video {
+            id: id.into(),
+            title: format!("Video {id}"),
+            author: "The Channel".into(),
+            length,
+            ..Default::default()
+        }
+    }
+
+    fn sub(id: &str) -> Sub {
+        Sub {
+            id: id.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn filters_leave_out_only_what_they_say() {
+        let mut live = video("live", 0);
+        live.live = true;
+        let mut soon = video("soon", 0);
+        soon.upcoming = true;
+        let all = [
+            video("a", 600),
+            video("seen", 600),
+            video("tiny", 30),
+            video("bad", 600),
+            live,
+            soon,
+        ];
+        let left = |n: Narrow| -> Vec<String> {
+            all.iter()
+                .filter(|v| n.keeps(v, |v| v.id == "bad", |v| v.id == "seen"))
+                .map(|v| v.id.clone())
+                .collect()
+        };
+        let none = || Narrow {
+            find: String::new(),
+            shorts: false,
+            watched: false,
+            live: false,
+        };
+        assert_eq!(left(none()), ["a", "seen", "tiny", "live", "soon"]);
+        assert_eq!(
+            left(Narrow {
+                shorts: true,
+                ..none()
+            }),
+            ["a", "seen", "live", "soon"]
+        );
+        assert_eq!(
+            left(Narrow {
+                watched: true,
+                ..none()
+            }),
+            ["a", "tiny", "live", "soon"]
+        );
+        assert_eq!(
+            left(Narrow {
+                live: true,
+                ..none()
+            }),
+            ["a", "seen", "tiny"]
+        );
+        assert_eq!(
+            left(Narrow {
+                find: "video a".into(),
+                ..none()
+            }),
+            ["a"]
+        );
+        assert_eq!(
+            left(Narrow {
+                find: "channel".into(),
+                live: true,
+                ..none()
+            })
+            .len(),
+            3
+        );
+        assert!(
+            left(Narrow {
+                find: "bad".into(),
+                ..none()
+            })
+            .is_empty(),
+            "searching shows nothing blocked"
+        );
+    }
+
+    #[test]
+    fn a_group_that_is_gone_shows_everything() {
+        let all = [Profile {
+            id: "P1".into(),
+            name: "Music".into(),
+            ..Default::default()
+        }];
+        let (chips, on) = groups(&all, "P1");
+        assert_eq!((chips[on].1.as_str(), chips.len()), ("Music", 2));
+        assert_eq!(groups(&all, "").1, 0);
+        assert_eq!(groups(&all, "P9").1, 0);
+        assert_eq!(groups(&[], "").0, [(String::new(), "All".to_string())]);
+    }
+
+    #[test]
+    fn another_channel_makes_another_set() {
+        let set = |ids: &[&str]| subs_mark(&ids.iter().map(|i| sub(i)).collect::<Vec<_>>());
+        assert_eq!(set(&["a", "b"]), set(&["a", "b"]));
+        assert_ne!(set(&["a", "b"]), set(&["a", "c"]), "equally many");
+        assert_ne!(set(&["ab", "c"]), set(&["a", "bc"]));
+        assert_ne!(set(&[]), set(&[""]));
+    }
+
+    #[test]
+    fn only_short_videos_are_among_the_shorts() {
+        let mut live = video("a", 0);
+        live.live = true;
+        assert!(fits_shorts(&Item::Video(video("a", 180))));
+        assert!(!fits_shorts(&Item::Video(video("a", 181))));
+        assert!(!fits_shorts(&Item::Video(live)));
+        assert!(!fits_shorts(&Item::Channel(Channel::default())));
     }
 }

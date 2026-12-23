@@ -1,6 +1,6 @@
 //! Home.
 
-use super::Job;
+use super::{give_face, unless_empty, Job};
 use crate::api::*;
 use crate::app::{cx, App, Conn};
 use crate::store::Data;
@@ -211,54 +211,141 @@ pub(super) fn home_page(
         jobs.push(Box::new(move || {
             let (mut items, _) = api.channel_tab(&sub.id, "videos", "newest", Cursor::Page(1))?;
             items.truncate(3);
-            for i in &mut items {
-                if let Item::Video(v) = i {
-                    if v.avatar.is_empty() {
-                        v.avatar = sub.avatar.clone();
-                    }
-                }
-            }
+            give_face(&mut items, &sub.avatar);
             Ok(items)
         }));
     }
-    {
-        // Every hour starts with other topics; five of them per page, in turn.
-        let topics: Vec<_> = HOME_CHIPS[1..].iter().filter(|c| c.1 != "live").collect();
-        let at = (now() / 3600) as usize * 3 + n * 5;
-        for i in 0..5 {
-            let &&(_, q, extra) = &topics[(at + i) % topics.len()];
-            let api = api.clone();
-            let page = 1 + ((n * 5 + i) / topics.len()) as u32;
-            jobs.push(Box::new(move || {
-                Ok(api
-                    .search(q, &format!("&type=video{extra}"), page)?
-                    .0
-                    .into_iter()
-                    .take(12)
-                    .collect())
-            }));
-        }
+    for (q, extra, page) in topics_for((now() / 3600) as usize, n) {
+        let api = api.clone();
+        jobs.push(Box::new(move || {
+            Ok(api
+                .search(q, &format!("&type=video{extra}"), page)?
+                .0
+                .into_iter()
+                .take(12)
+                .collect())
+        }));
     }
     let (lists, error) = Api::many_cancellable(jobs, cancel);
-    let blocked_ch: HashSet<String> = data.blocked_channels.iter().map(|c| c.id.clone()).collect();
-    let blocked_kw: Vec<String> = data
-        .blocked_keywords
-        .iter()
-        .map(|k| k.to_lowercase())
-        .collect();
-    let items: Vec<Item> = weave(lists)
+    let unwanted = Unwanted::of(data, seen);
+    let items = weave(lists)
         .into_iter()
-        .filter(|i| {
-            matches!(i, Item::Video(v)
-                if (v.length != 0 || v.live)
-                    && !seen.contains(&v.id)
-                    && !blocked_ch.contains(&v.author_id)
-                    && !blocked_kw.iter().any(|k| !k.is_empty() && v.title.to_lowercase().contains(k))
-            )
-        })
+        .filter(|i| matches!(i, Item::Video(v) if (v.length != 0 || v.live) && !unwanted.has(v)))
         .collect();
-    match (items.is_empty(), error) {
-        (true, Some(e)) => Err(e),
-        _ => Ok((items, (page < 12).then_some(Cursor::Page(page + 1)))),
+    let next = (page < 12).then_some(Cursor::Page(page + 1));
+    Ok((unless_empty(items, error)?, next))
+}
+
+/// What to search for on this page of Home, as (words, filters, page of the results). Every hour
+/// starts with other topics; five of them per page, in turn.
+fn topics_for(hour: usize, page: usize) -> [(&'static str, &'static str, u32); 5] {
+    let topics: Vec<_> = HOME_CHIPS[1..].iter().filter(|c| c.1 != "live").collect();
+    std::array::from_fn(|i| {
+        let nth = page * 5 + i;
+        let (_, q, extra) = topics[(hour * 3 + nth) % topics.len()];
+        (*q, *extra, 1 + (nth / topics.len()) as u32)
+    })
+}
+
+/// What doesn't belong on Home: videos seen before, and what the person blocked.
+struct Unwanted<'a> {
+    seen: &'a HashSet<String>,
+    channels: HashSet<&'a str>,
+    /// In small letters.
+    words: Vec<String>,
+}
+
+impl<'a> Unwanted<'a> {
+    fn of(data: &'a Data, seen: &'a HashSet<String>) -> Self {
+        let words = data.blocked_keywords.iter().map(|k| k.to_lowercase());
+        Self {
+            seen,
+            channels: data.blocked_channels.iter().map(|c| &*c.id).collect(),
+            words: words.filter(|k| !k.is_empty()).collect(),
+        }
+    }
+
+    fn has(&self, v: &Video) -> bool {
+        let title = || v.title.to_lowercase();
+        self.seen.contains(&v.id)
+            || self.channels.contains(&*v.author_id)
+            || self.words.iter().any(|k| title().contains(k))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::BlockedChannel;
+
+    fn item(id: &str) -> Item {
+        Item::Video(Video {
+            id: id.into(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn sources_take_turns_until_all_are_used_up() {
+        let lists = vec![
+            vec![item("a1"), item("a2"), item("a3")],
+            vec![],
+            vec![item("b1")],
+            vec![item("c1"), item("c2")],
+        ];
+        let order = ["a1", "b1", "c1", "a2", "c2", "a3"].map(item);
+        assert_eq!(weave(lists), order);
+        assert!(weave(vec![]).is_empty());
+    }
+
+    #[test]
+    fn a_page_of_home_has_five_different_topics() {
+        for (hour, page) in [(0, 0), (491_000, 0), (491_000, 1), (3, 11)] {
+            let topics = topics_for(hour, page);
+            let names: HashSet<_> = topics.iter().map(|t| t.0).collect();
+            assert_eq!(names.len(), 5, "{hour} {page}");
+            assert!(!names.contains("") && !names.contains("live"));
+        }
+        assert_ne!(
+            topics_for(7, 0),
+            topics_for(8, 0),
+            "another hour, other topics"
+        );
+    }
+
+    #[test]
+    fn home_goes_on_without_asking_the_same_twice() {
+        let mut asked = HashSet::new();
+        for page in 0..12 {
+            for t in topics_for(491_000, page) {
+                assert!(asked.insert((t.0, t.2)), "{t:?} on page {page}");
+            }
+        }
+    }
+
+    #[test]
+    fn home_leaves_out_what_was_seen_or_blocked() {
+        let data = Data {
+            blocked_channels: vec![BlockedChannel {
+                id: "UC1".into(),
+                ..Default::default()
+            }],
+            blocked_keywords: vec!["PRANK".into(), String::new()],
+            ..Default::default()
+        };
+        let seen = HashSet::from(["old".to_string()]);
+        let unwanted = Unwanted::of(&data, &seen);
+        let has = |id: &str, channel: &str, title: &str| {
+            unwanted.has(&Video {
+                id: id.into(),
+                author_id: channel.into(),
+                title: title.into(),
+                ..Default::default()
+            })
+        };
+        assert!(has("old", "UC2", "Fine"));
+        assert!(has("new", "UC1", "Fine"));
+        assert!(has("new", "UC2", "The best pranks"));
+        assert!(!has("new", "UC2", "Fine"), "an empty word blocks nothing");
     }
 }

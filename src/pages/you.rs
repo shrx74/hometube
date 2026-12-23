@@ -1,5 +1,6 @@
 //! You: everything kept here, in short.
 
+use super::playlists::{cards_in, GAP};
 use crate::api::*;
 use crate::app::{cx, note, App};
 use crate::theme::*;
@@ -113,10 +114,7 @@ impl App {
             ui.add_space(32.0);
             return;
         }
-        let gap = 16.0;
-        let min_cols = if ui.available_width() < 460.0 { 1 } else { 2 };
-        let n = ((ui.available_width() / 260.0) as usize).max(min_cols);
-        let w = (ui.available_width() - gap * (n - 1) as f32) / n as f32;
+        let (n, w) = cards_in(ui.available_width());
         let (r, _) = ui.allocate_exact_size(
             vec2(ui.available_width(), card_height(w) + 8.0),
             Sense::hover(),
@@ -124,7 +122,7 @@ impl App {
         ui.push_id(title, |ui| {
             for (i, v) in videos.iter().take(n).enumerate() {
                 let c = Rect::from_min_size(
-                    r.min + vec2(i as f32 * (w + gap), 0.0),
+                    r.min + vec2(i as f32 * (w + GAP), 0.0),
                     vec2(w, card_height(w)),
                 );
                 let mut plain = v.clone();
@@ -152,8 +150,6 @@ impl App {
             }
             return;
         }
-        let min_cols = if ui.available_width() < 460.0 { 1 } else { 2 };
-        let n = ((ui.available_width() / 260.0) as usize).max(min_cols);
-        self.list_cards(ui, n);
+        self.list_cards(ui, cards_in(ui.available_width()).0);
     }
 }

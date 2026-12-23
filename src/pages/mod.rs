@@ -11,12 +11,13 @@ mod server;
 mod you;
 
 use crate::api::*;
-use crate::app::{cx, App, Conn, Entry};
+use crate::app::{cx, text_field, App, Conn, Entry};
 use crate::store::{Data, Sub};
 use crate::theme::*;
 use crate::widgets::*;
 pub use channel::SHORTS_TAB;
-use eframe::egui::{self, pos2, vec2, Sense, Ui};
+use eframe::egui::{self, pos2, vec2, Pos2, Rect, Response, Sense, Ui, UiBuilder};
+use egui_material_icons::icons::ICON_ERROR;
 use egui_material_icons::MaterialIcon;
 use feed::shorts_page;
 pub use home::TOPICS;
@@ -44,6 +45,76 @@ fn needs_server(r: &Route) -> bool {
             | Route::Playlist(_)
             | Route::Topic(_)
     )
+}
+
+/// What shows in place of a page that has nothing yet because the server isn't there.
+#[derive(Debug, PartialEq)]
+enum Instead {
+    /// The page itself.
+    No,
+    /// The page that sets up the server.
+    Server,
+    Wait,
+}
+
+/// Home says itself what is wrong, and what was loaded before stays readable.
+fn instead(conn: &Conn, home: bool, nothing: bool) -> Instead {
+    match conn {
+        _ if home || !nothing => Instead::No,
+        Conn::Up(_) => Instead::No,
+        Conn::Down(_) => Instead::Server,
+        Conn::Checking => Instead::Wait,
+    }
+}
+
+/// Whether a video's title or channel has these words in it; `find` is in small letters already.
+fn holds(v: &Video, find: &str) -> bool {
+    find.is_empty()
+        || v.title.to_lowercase().contains(find)
+        || v.author.to_lowercase().contains(find)
+}
+
+/// Videos from a channel's own page come without its picture.
+fn give_face(items: &mut [Item], avatar: &str) {
+    for i in items {
+        if let Item::Video(v) = i {
+            if v.avatar.is_empty() {
+                v.avatar = avatar.into();
+            }
+        }
+    }
+}
+
+/// What several requests found together. One that failed matters only when nothing was found.
+fn unless_empty<T>(found: Vec<T>, error: Option<String>) -> Result<Vec<T>, String> {
+    match error {
+        Some(e) if found.is_empty() => Err(e),
+        _ => Ok(found),
+    }
+}
+
+/// Says that something didn't load. True when "Try again" was pressed.
+fn failed(ui: &mut Ui, cx: &Cx, title: &str, why: &str) -> bool {
+    let ic = ICON_ERROR.outlined();
+    notice(ui, cx, ic, title, why, Some("Try again"))
+}
+
+/// A text field at a place of its own on the page, for searching in what the page shows.
+fn field_in(
+    ui: &mut Ui,
+    at: Pos2,
+    width: f32,
+    salt: &str,
+    hint: &str,
+    value: &mut String,
+    pal: &Pal,
+) -> Response {
+    let mut c = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_size(at, vec2(width, 44.0)))
+            .id_salt(salt),
+    );
+    text_field(&mut c, value, hint, width, pal)
 }
 
 impl App {
@@ -104,33 +175,16 @@ impl App {
             f.poll();
         }
         if needs_server(&route) {
-            let nothing = self
-                .entry_mut()
-                .feed
-                .as_ref()
-                .is_none_or(|f| f.items.is_empty());
-            match &self.server.conn {
-                Conn::Checking | Conn::Down(_) if nothing && route == Route::Home => {
-                    return self.home(ui)
-                }
-                Conn::Down(_) if nothing => return self.server_page(ui),
+            let feed = self.entry_mut().feed.as_ref();
+            let nothing = feed.is_none_or(|f| f.items.is_empty());
+            match instead(&self.server.conn, route == Route::Home, nothing) {
+                Instead::No => {}
+                Instead::Server => return self.server_page(ui),
                 // The answer usually comes at once; don't flash a loading page before it.
-                Conn::Checking if nothing && self.just_opened() => {
-                    ui.ctx().request_repaint();
-                    return;
+                Instead::Wait if self.just_opened() => return ui.ctx().request_repaint(),
+                Instead::Wait => {
+                    return spinner(ui, ui.max_rect().center(), 24.0, self.pal.sub);
                 }
-                Conn::Checking if nothing => {
-                    if route == Route::Home {
-                        self.scroll(ui, |app, ui| {
-                            ui.add_space(56.0);
-                            grid(ui, &mut cx!(app), &[], 12, true);
-                        });
-                    } else {
-                        spinner(ui, ui.max_rect().center(), 24.0, self.pal.sub);
-                    }
-                    return;
-                }
-                _ => {}
             }
         }
         match route {
@@ -220,5 +274,83 @@ impl App {
                 48.0,
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video(title: &str, author: &str) -> Video {
+        Video {
+            title: title.into(),
+            author: author.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_missing_server_only_takes_the_place_of_empty_pages() {
+        let down = Conn::Down("No answer".into());
+        let up = Conn::Up("2.0".into());
+        assert_eq!(instead(&down, false, true), Instead::Server);
+        assert_eq!(instead(&Conn::Checking, false, true), Instead::Wait);
+        assert_eq!(instead(&up, false, true), Instead::No);
+        for conn in [&down, &Conn::Checking] {
+            assert_eq!(instead(conn, false, false), Instead::No, "it has videos");
+            assert_eq!(
+                instead(conn, true, true),
+                Instead::No,
+                "Home says it itself"
+            );
+        }
+    }
+
+    #[test]
+    fn pages_of_ones_own_things_work_without_a_server() {
+        for r in [
+            Route::History,
+            Route::Later,
+            Route::List("L1".into()),
+            Route::Downloads,
+            Route::Settings,
+        ] {
+            assert!(!needs_server(&r), "{r:?}");
+        }
+        for r in [
+            Route::Subscriptions,
+            Route::Search("cats".into()),
+            Route::Topic(0),
+        ] {
+            assert!(needs_server(&r), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn searching_looks_at_titles_and_channels() {
+        let v = video("Cabin in the WOODS", "Élan Films");
+        assert!(holds(&v, "") && holds(&v, "the woods") && holds(&v, "élan"));
+        assert!(!holds(&v, "woods films"), "words from both at once");
+    }
+
+    #[test]
+    fn a_failure_matters_only_when_nothing_was_found() {
+        let e = || Some("No answer".to_string());
+        assert_eq!(unless_empty(vec![1], e()), Ok(vec![1]));
+        assert_eq!(unless_empty::<u8>(vec![], e()), Err("No answer".into()));
+        assert_eq!(unless_empty::<u8>(vec![], None), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_picture_of_its_own_is_kept() {
+        let mut own = video("a", "");
+        own.avatar = "own.jpg".into();
+        let mut items = [Item::Video(own), Item::Video(video("b", ""))];
+        give_face(&mut items, "channel.jpg");
+        let faces = items.map(|i| match i {
+            Item::Video(v) => v.avatar,
+            _ => String::new(),
+        });
+        assert_eq!(faces, ["own.jpg", "channel.jpg"]);
     }
 }

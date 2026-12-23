@@ -1,11 +1,21 @@
 //! History.
 
-use crate::app::{cx, text_field, App, Dialog};
+use super::{field_in, holds};
+use crate::app::{cx, App, Dialog};
 use crate::theme::*;
 use crate::util::*;
 use crate::widgets::*;
-use eframe::egui::{vec2, Rect, Sense, Ui, UiBuilder};
+use eframe::egui::{vec2, Sense, Ui};
 use egui_material_icons::icons::*;
+
+/// What the day of `at` is called, seen from `now`; both in the person's own time.
+fn day_name(at: i64, now: i64) -> String {
+    match now.div_euclid(86_400) - at.div_euclid(86_400) {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => date(at),
+    }
+}
 
 impl App {
     pub(super) fn history(&mut self, ui: &mut Ui) {
@@ -14,20 +24,16 @@ impl App {
             let width = ui.available_width().min(1200.0);
             app.page_title(ui, None, "Watch history");
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-            {
-                let mut c = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(Rect::from_min_size(r.min, vec2(300.0, 44.0)))
-                        .id_salt("find"),
-                );
-                text_field(
-                    &mut c,
-                    &mut app.entry_mut().text,
-                    "Search watch history",
-                    300.0,
-                    &pal,
-                );
-            }
+            let typed = &mut app.entry_mut().text;
+            field_in(
+                ui,
+                r.min,
+                300.0,
+                "find",
+                "Search watch history",
+                typed,
+                &pal,
+            );
             if pill(
                 ui,
                 r.min + vec2(316.0, 4.0),
@@ -61,11 +67,7 @@ impl App {
                 .data
                 .history
                 .iter()
-                .filter(|h| {
-                    find.is_empty()
-                        || h.video.title.to_lowercase().contains(&find)
-                        || h.video.author.to_lowercase().contains(&find)
-                })
+                .filter(|h| holds(&h.video, &find))
                 .cloned()
                 .collect();
             if list.is_empty() {
@@ -82,15 +84,10 @@ impl App {
                     None,
                 );
             }
-            let today = local(now()).div_euclid(86_400);
+            let today = local(now());
             let mut day = String::new();
             for h in &list {
-                let at = local(h.at);
-                let name = match today - at.div_euclid(86_400) {
-                    0 => "Today".to_string(),
-                    1 => "Yesterday".into(),
-                    _ => date(at),
-                };
+                let name = day_name(local(h.at), today);
                 if name != day {
                     let (r, _) = ui.allocate_exact_size(vec2(width, 56.0), Sense::hover());
                     text(
@@ -109,5 +106,24 @@ impl App {
                 });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_are_counted_from_midnight() {
+        const HOUR: i64 = 3600;
+        // Half past midnight on 2 January 1970.
+        let now = 24 * HOUR + HOUR / 2;
+        assert_eq!(day_name(now, now), "Today");
+        assert_eq!(day_name(24 * HOUR, now), "Today");
+        assert_eq!(day_name(24 * HOUR - 1, now), "Yesterday", "an hour ago");
+        assert_eq!(day_name(0, now), "Yesterday");
+        assert_eq!(day_name(-1, now), "Dec 31, 1969");
+        // A clock that was wrong once.
+        assert_eq!(day_name(3 * 24 * HOUR, now), "Jan 4, 1970");
     }
 }

@@ -6,13 +6,20 @@ use crate::widgets::*;
 use eframe::egui::{vec2, Rect, Sense, Ui};
 use egui_material_icons::icons::*;
 
+/// Between two cards.
+pub(super) const GAP: f32 = 16.0;
+
+/// How many cards fit beside each other in this width, and how wide they are then.
+pub(super) fn cards_in(width: f32) -> (usize, f32) {
+    let least = if width < 460.0 { 1 } else { 2 };
+    let n = ((width / 260.0) as usize).max(least);
+    (n, (width - GAP * (n - 1) as f32) / n as f32)
+}
+
 impl App {
     /// The person's own playlists as cards; `limit` keeps it to one row.
     pub(super) fn list_cards(&mut self, ui: &mut Ui, limit: usize) {
-        let gap = 16.0;
-        let min_cols = if ui.available_width() < 460.0 { 1 } else { 2 };
-        let n = ((ui.available_width() / 260.0) as usize).max(min_cols);
-        let w = (ui.available_width() - gap * (n - 1) as f32) / n as f32;
+        let (n, w) = cards_in(ui.available_width());
         let h = w * 9.0 / 16.0 + 90.0;
         let lists: Vec<_> = self.store.data.lists.iter().take(limit).cloned().collect();
         ui.add_space(8.0);
@@ -25,7 +32,7 @@ impl App {
         );
         for (i, l) in lists.iter().enumerate() {
             let c = Rect::from_min_size(
-                r.min + vec2((i % n) as f32 * (w + gap), (i / n) as f32 * (h + 8.0)),
+                r.min + vec2((i % n) as f32 * (w + GAP), (i / n) as f32 * (h + 8.0)),
                 vec2(w, h - 8.0),
             );
             let pic = l
@@ -77,5 +84,27 @@ impl App {
                 app.list_cards(ui, usize::MAX);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cards_fill_the_row_and_no_more() {
+        for (width, cards) in [
+            (0.0, 1),
+            (459.0, 1),
+            (460.0, 2),
+            (779.0, 2),
+            (780.0, 3),
+            (2600.0, 10),
+        ] {
+            let (n, w) = cards_in(width);
+            assert_eq!(n, cards, "{width}");
+            let filled = n as f32 * w + (n - 1) as f32 * GAP;
+            assert!((filled - width).abs() < 0.01, "{width}");
+        }
     }
 }
