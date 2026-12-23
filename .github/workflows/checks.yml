@@ -72,6 +72,42 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Does anything go around the proxy, or to YouTube unasked? With the oldest video engine HomeTube
+  # works with, 0.34, and with a newer one.
+  leaks:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, engine: libmpv1 }
+          - { os: ubuntu-24.04, engine: libmpv2 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$OLDEST_RUST" --profile minimal
+          rustup default "$OLDEST_RUST"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.os }}
+      - name: Install what is needed to open the window
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb xauth ffmpeg ${{ matrix.engine }} libegl1 libgl1 libgl1-mesa-dri \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libfontconfig1
+      - run: cargo build --locked
+      - run: python3 tools/leaks.py --jobs 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: leaks-${{ matrix.os }}
+          path: target/leaks
+          if-no-files-found: ignore
+          retention-days: 7
+
   windows:
     runs-on: windows-2025
     timeout-minutes: 40

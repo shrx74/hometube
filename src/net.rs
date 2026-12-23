@@ -62,6 +62,16 @@ impl Rule {
         }
     }
 
+    /// Whether this address may be asked, and there is a way to it. This computer's own ones need
+    /// no proxy, so one that can't be read doesn't stand in their way.
+    pub fn reaches(&self, url: &str) -> Result<(), String> {
+        self.allows(url)?;
+        if !host_of(url).is_some_and(|h| is_this_computer(&h)) {
+            read_proxy(&self.proxy)?;
+        }
+        Ok(())
+    }
+
     /// Whether this address may be asked at all.
     pub fn allows(&self, url: &str) -> Result<(), String> {
         if !self.youtube && is_youtube(url) {
@@ -122,7 +132,7 @@ pub fn read_proxy(raw: &str) -> Result<Option<Proxy>, String> {
         "https" => (Kind::Https, 443),
         "socks4a" => (Kind::Socks4, 1080),
         "socks5h" => (Kind::Socks5, 1080),
-        _ => return Err(bad("it starts with http://, https:// or socks5h://")),
+        _ => return Err(bad("it has to start with http://, https:// or socks5h://")),
     };
     let place = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let (login, place) = match place.rsplit_once('@') {
@@ -413,6 +423,24 @@ mod tests {
         format!(
             "HTTP/1.1 302 F\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )
+    }
+
+    #[test]
+    fn a_proxy_that_cannot_be_read_only_stops_what_needs_it() {
+        let rule = Rule {
+            proxy: "sock5://127.0.0.1:9050".into(),
+            youtube: true,
+        };
+        assert!(rule.reaches("http://127.0.0.1:28473/videoplayback").is_ok());
+        for away in ["https://server.example/a", "https://r1.googlevideo.com/a"] {
+            let why = rule.reaches(away).unwrap_err();
+            assert!(why.contains("proxy"), "{why}");
+        }
+        let strict = Rule {
+            proxy: String::new(),
+            youtube: false,
+        };
+        assert!(strict.reaches("https://r1.googlevideo.com/a").is_err());
     }
 
     #[test]
