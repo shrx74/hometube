@@ -5,6 +5,7 @@ use crate::motion;
 use crate::mpv::GlInit;
 use crate::rows::*;
 use crate::theme::{self, *};
+use crate::util::MayFail;
 use crate::vault::{self, Alone, Key, NewLock, Refused, LEAST};
 use crate::widgets::*;
 use eframe::egui::{
@@ -129,7 +130,8 @@ impl Gate {
         std::thread::spawn(move || {
             let r = vault::unlock(&dir, &password);
             password.zeroize();
-            let _ = tx.send(r);
+            tx.send(r)
+                .may_fail("nobody waits for it once the window is closed");
             ctx.request_repaint();
         });
         self.message.clear();
@@ -552,7 +554,12 @@ fn is_due(limit: Duration, awake: Duration, passed: Duration, busy: bool) -> boo
 fn real_seconds() -> f64 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: it only writes the time into `t`, which is there until the call is over. A
+        // system without this clock answers with an error and leaves `t` alone.
         if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) } == 0 {
             return t.tv_sec as f64 + t.tv_nsec as f64 / 1e9;
         }
@@ -613,20 +620,27 @@ pub fn private_folder(dir: &Path) -> std::io::Result<()> {
 /// chose and that was there before may hold other things, so that is left as it is.
 pub fn keep_to_oneself(dir: &Path, own: bool) {
     if !dir.exists() {
-        let _ = private_folder(dir);
+        private_folder(dir).may_fail("opening the library then fails too, and that is said");
     }
-    #[cfg(unix)]
     if own {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        only_for_me(dir);
     }
-    #[cfg(not(unix))]
-    let _ = own;
 }
+
+#[cfg(unix)]
+fn only_for_me(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .may_fail("some disks have no permissions, and on others each file is private as well");
+}
+
+/// Elsewhere the folder is inside the person's own, which others can't look into.
+#[cfg(not(unix))]
+fn only_for_me(_dir: &Path) {}
 
 /// Makes the folder for what is only needed while an encrypted library is open.
 pub fn make_private(dir: &Path) {
-    let _ = private_folder(dir);
+    private_folder(dir).may_fail("subtitles then can't be kept there, and that is said");
     clear_leftovers(dir);
 }
 
@@ -645,7 +659,7 @@ fn clear_leftovers(mine: &Path) {
             .and_then(|n| n.strip_prefix("hometube-"))
             .and_then(|n| n.parse::<u32>().ok());
         if owner.is_some_and(|n| !Path::new(&format!("/proc/{n}")).exists()) {
-            let _ = std::fs::remove_dir_all(e.path());
+            std::fs::remove_dir_all(e.path()).may_fail("the next start tries again");
         }
     }
 }
@@ -850,7 +864,8 @@ impl App {
             };
             old.zeroize();
             new.zeroize();
-            let _ = tx.send(done);
+            tx.send(done)
+                .may_fail("nobody waits for it once the library is closed");
             ctx.request_repaint();
         });
         self.lock.pass.job = Some(rx);
@@ -892,7 +907,8 @@ impl App {
             Done::MayRemove(Err(r)) => Err(refused(r)),
             Done::MayRemove(Ok(())) => self.store.remove_password().map(|_| {
                 self.img.keep_off_disk(false);
-                let _ = std::fs::remove_dir_all(vault::private_cache());
+                std::fs::remove_dir_all(vault::private_cache())
+                    .may_fail("there is often none, and the library can be read again anyway");
                 drop(self.lock.alone.take());
                 self.lock.alone = vault::Alone::share(&self.data_dir);
                 "Password removed"

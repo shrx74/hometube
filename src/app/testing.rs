@@ -3,6 +3,7 @@
 use super::App;
 use super::{Options, LAUNCHED};
 use crate::locks::Mutex;
+use crate::util::MayFail;
 use eframe::egui::{self, pos2, vec2, Key};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +29,8 @@ impl Shot {
                 let [w, h] = img.resolution();
                 let bytes: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
                 if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-                    let _ = std::fs::create_dir_all(dir);
+                    std::fs::create_dir_all(dir)
+                        .may_fail("saving the picture then says what is wrong");
                 }
                 let ok = image::save_buffer(
                     &path,

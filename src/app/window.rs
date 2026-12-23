@@ -1,6 +1,7 @@
 //! The window itself: full screen, the small player, media keys, and closing.
 
 use super::App;
+use crate::util::MayFail;
 use eframe::egui::{self, vec2};
 
 impl App {
@@ -63,7 +64,8 @@ impl App {
                 crate::vault::set_look(&self.data_dir, &self.look());
             }
             // Ours alone: the folder has this program's number in its name.
-            let _ = std::fs::remove_dir_all(crate::vault::private_cache());
+            std::fs::remove_dir_all(crate::vault::private_cache())
+                .may_fail("there is often none, and what read from it was let go above");
         }
     }
 

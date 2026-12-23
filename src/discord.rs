@@ -4,6 +4,7 @@
 use crate::api::Video;
 use crate::locks::Mutex;
 use crate::store::Settings;
+use crate::util::MayFail;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -186,7 +187,8 @@ impl Discord {
             return;
         }
         if let Some(tx) = &self.tx {
-            let _ = tx.send(now.clone());
+            tx.send(now.clone())
+                .may_fail("the other end only goes when this one does");
         }
         self.shown = now;
     }
@@ -439,7 +441,8 @@ fn run(rx: &Receiver<Option<Activity>>, id: &str, state: &Mutex<State>, places: 
         }
     }
     if let Some(p) = &mut pipe {
-        let _ = send(p, 1, &message(None, nonce + 1));
+        send(p, 1, &message(None, nonce + 1))
+            .may_fail("Discord takes the note off itself when the connection ends");
     }
 }
 

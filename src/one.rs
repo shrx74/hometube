@@ -6,6 +6,7 @@
 //! window that others look for. The system gives it back when a program ends, also after a crash.
 
 use crate::locks::Mutex;
+use crate::util::MayFail;
 use chacha20poly1305::aead::Generate;
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -31,7 +32,7 @@ struct Claim {
 
 impl Claim {
     fn file(dir: &Path) -> Option<File> {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).may_fail("opening the file in it then fails as well");
         let path = dir.join(LOCK);
         let file = File::options()
             .create(true)
@@ -125,15 +126,17 @@ fn hand_over(dir: &Path, what: Option<&str>) -> bool {
     let Ok(mut c) = TcpStream::connect_timeout(&to, WAIT) else {
         return false;
     };
-    let _ = c.set_read_timeout(Some(WAIT));
     let what = what.unwrap_or_default().replace(['\n', '\r'], " ");
-    if c.write_all(format!("{HELLO} {secret} {what}\n").as_bytes())
-        .is_err()
-    {
+    let asked = c
+        .set_read_timeout(Some(WAIT))
+        .and_then(|_| c.write_all(format!("{HELLO} {secret} {what}\n").as_bytes()));
+    if asked.is_err() {
         return false;
     }
     let mut answer = String::new();
-    let _ = BufReader::new(c.take(64)).read_line(&mut answer);
+    BufReader::new(c.take(64))
+        .read_line(&mut answer)
+        .may_fail("half an answer isn't the right one");
     answer.trim() == HELLO
 }
 
@@ -175,7 +178,7 @@ impl Window {
         let file = dir.join(FILE);
         let turn = match claim {
             Some(c) => {
-                let _ = std::fs::create_dir_all(dir);
+                std::fs::create_dir_all(dir).may_fail("writing into it then fails as well");
                 crate::util::write_private_file(&file, &text).ok()?;
                 Arc::new(Mutex::new(Turn::Found { _claim: c }))
             }
@@ -226,7 +229,8 @@ impl Drop for Window {
         let mut turn = self.turn.lock();
         // Only while it is still ours: a window of an older version may have written its own.
         if std::fs::read_to_string(&self.file).is_ok_and(|t| t == self.text) {
-            let _ = std::fs::remove_file(&self.file);
+            std::fs::remove_file(&self.file)
+                .may_fail("nobody answers there any more, so others open their own window");
         }
         // Gives the lock back, after the file is gone.
         *turn = Turn::Closed;
