@@ -192,11 +192,7 @@ impl App {
 
         // Channel on the left, buttons on the right; two lines when narrow.
         let likes = d.map(|d| d.likes).unwrap_or(0);
-        let like_label = if likes > 0 && !cx.store.data.settings.hide_likes {
-            short(likes)
-        } else {
-            "Like".into()
-        };
+        let like_label = like_label(likes, cx.store.data.settings.hide_likes);
         let like_w = pill_width(ui, true, &like_label);
         let share_w = pill_width(ui, true, "Share");
         let save_w = pill_width(ui, true, "Save");
@@ -763,4 +759,13 @@ pub(super) fn link_pill(
         pal.link,
     );
     r.clicked()
+}
+
+/// On the like button: how many there are, unless that is unknown or the person hides them.
+pub(super) fn like_label(likes: i64, hide: bool) -> String {
+    if likes > 0 && !hide {
+        short(likes)
+    } else {
+        "Like".into()
+    }
 }
