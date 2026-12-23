@@ -162,6 +162,13 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn in_words(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::StorageFull => "the disk is full".into(),
+        _ => e.to_string(),
+    }
+}
+
 /// Encrypts `plain` into a file, and says so only after reading the same back from there.
 pub fn write_sealed(path: &Path, key: &Key, what: &[u8], plain: &[u8]) -> Result<(), String> {
     let holds_it = |sealed: &[u8]| {
@@ -172,7 +179,7 @@ pub fn write_sealed(path: &Path, key: &Key, what: &[u8], plain: &[u8]) -> Result
     if std::fs::read(path).is_ok_and(|s| holds_it(&s)) {
         return Ok(());
     }
-    write_whole(path, &seal(key, what, plain)).map_err(|e| e.to_string())?;
+    write_whole(path, &seal(key, what, plain)).map_err(|e| in_words(&e))?;
     let back = std::fs::read(path).map_err(|e| e.to_string())?;
     if !holds_it(&back) {
         let _ = std::fs::remove_file(path);
@@ -213,7 +220,7 @@ fn write(dir: &Path, l: &Lock) -> Result<(), String> {
         }
     }
     sync_folder_of(&main);
-    done.map_err(|e| format!("The lock couldn't be saved: {e}"))
+    done.map_err(|e| format!("The lock couldn't be saved: {}", in_words(&e)))
 }
 
 pub fn is_locked(dir: &Path) -> bool {

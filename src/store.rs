@@ -719,7 +719,7 @@ impl Store {
             dirs.iter().for_each(|d| crate::db::forget_vault(d));
         }
         self.db = Db::open(&self.dir, false, self.key.as_ref()).0;
-        done
+        done.map_err(|e| format!("The password couldn't be set, so everything is as before. ({e})"))
     }
 
     /// Makes the libraries of all profiles readable again, then takes the password away.
@@ -746,7 +746,7 @@ impl Store {
             }
         }
         self.db = Db::open(&self.dir, false, self.key.as_ref()).0;
-        done
+        done.map_err(|e| format!("The password couldn't be removed, so it stays. ({e})"))
     }
 
     /// True when the library can't be used: this run saves nothing.

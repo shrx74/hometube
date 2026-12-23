@@ -750,10 +750,7 @@ fn read_vault(path: &Path, key: &Key) -> Result<Connection, String> {
 
 fn write_vault(conn: &mut Connection, path: &Path, key: &Key) -> Result<(), String> {
     let img = image_of(conn)?;
-    vault::write_whole(path, &vault::seal(key, FOR_LIBRARY, &img)).map_err(|e| match e.kind() {
-        std::io::ErrorKind::StorageFull => "the disk is full".into(),
-        _ => e.to_string(),
-    })
+    vault::write_whole(path, &vault::seal(key, FOR_LIBRARY, &img)).map_err(|e| vault::in_words(&e))
 }
 
 /// Whether a folder holds a library that is readable, or that this key opens.
@@ -937,7 +934,7 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
                 std::fs::remove_file(&log).map_err(|e| e.to_string())?;
             }
         }
-        vault::write_whole(&plain, &img).map_err(|e| e.to_string())?;
+        vault::write_whole(&plain, &img).map_err(|e| vault::in_words(&e))?;
         let back = zeroize::Zeroizing::new(std::fs::read(&plain).map_err(|e| e.to_string())?);
         if *back != *img {
             return Err("The readable library didn't read back the same.".into());
