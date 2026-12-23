@@ -968,10 +968,7 @@ mod tests {
         let url = format!("{}/gone?way", serve(sample(), 0, true));
         let r = reader(&url);
         assert!(!r.ready() && refused(&url));
-        r.from.follow(&Rule {
-            youtube: true,
-            ..Rule::default()
-        });
+        r.from.follow(&Rule::default());
         assert!(!refused(&url));
     }
 
