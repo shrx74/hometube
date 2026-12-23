@@ -5,7 +5,7 @@ use crate::motion;
 use crate::mpv::GlInit;
 use crate::rows::*;
 use crate::theme::{self, *};
-use crate::vault::{self, Alone, Key, Refused, LEAST};
+use crate::vault::{self, Alone, Key, NewLock, Refused, LEAST};
 use crate::widgets::*;
 use eframe::egui::{
     self, pos2, vec2, Align2, Id, Key as Button, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
@@ -497,7 +497,7 @@ pub enum PassDo {
 }
 
 enum Done {
-    Created(Result<Key, String>),
+    Created(Result<NewLock, String>),
     Changed(Result<(), Refused>),
     /// The password was right, so it can be taken away.
     MayRemove(Result<(), Refused>),
@@ -528,18 +528,23 @@ impl Drop for PassForm {
     }
 }
 
-/// Makes the folder for what is only needed while an encrypted library is open.
-pub fn make_private(dir: &Path) {
+/// Makes a folder that no other user of the computer can look into.
+pub fn private_folder(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new()
+        std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(dir);
+            .create(dir)
     }
     #[cfg(not(unix))]
-    let _ = std::fs::create_dir_all(dir);
+    std::fs::create_dir_all(dir)
+}
+
+/// Makes the folder for what is only needed while an encrypted library is open.
+pub fn make_private(dir: &Path) {
+    let _ = private_folder(dir);
     clear_leftovers(dir);
 }
 
@@ -757,7 +762,7 @@ impl App {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let done = match what {
-                PassDo::Set => Done::Created(vault::create(&dir, &new, &look)),
+                PassDo::Set => Done::Created(vault::prepare(&dir, &new, &look)),
                 PassDo::Change => Done::Changed(vault::change(&dir, &old, &new)),
                 PassDo::Remove => Done::MayRemove(vault::unlock(&dir, &old).map(|_| ())),
             };
@@ -794,19 +799,14 @@ impl App {
         };
         let result = match done {
             Done::Created(Err(e)) => Err(e),
-            Done::Created(Ok(key)) => self.store.set_key(Some(key)).map(|_| {
-                // Pictures and subtitles say what was watched too.
-                self.img.keep_off_disk(true);
-                crate::subtitles::clear_cache(&crate::subtitles::cache_dir(
-                    &self.data_dir,
-                    self.custom_dir,
-                ));
+            Done::Created(Ok(new)) => self.store.set_password(new).map(|_| {
+                self.clear_watched_traces();
                 make_private(&vault::private_cache());
                 "HomeTube asks for your password from now on"
             }),
             Done::Changed(r) => r.map(|_| "Password changed").map_err(refused),
             Done::MayRemove(Err(r)) => Err(refused(r)),
-            Done::MayRemove(Ok(())) => self.store.set_key(None).map(|_| {
+            Done::MayRemove(Ok(())) => self.store.remove_password().map(|_| {
                 self.img.keep_off_disk(false);
                 let _ = std::fs::remove_dir_all(vault::private_cache());
                 drop(self.alone.take());
@@ -824,6 +824,15 @@ impl App {
             }
             Err(e) => self.pass.error = e,
         }
+    }
+
+    /// Pictures and subtitles say what was watched too, so with a password they stay off the disk.
+    pub fn clear_watched_traces(&mut self) {
+        self.img.keep_off_disk(true);
+        crate::subtitles::clear_cache(&crate::subtitles::cache_dir(
+            &self.data_dir,
+            self.custom_dir,
+        ));
     }
 
     fn lock_when_idle(&mut self, ctx: &egui::Context) {

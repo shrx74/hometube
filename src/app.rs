@@ -1,6 +1,7 @@
 //! The window: top bar, side menu, moving between pages, and carrying out what was pressed.
 
 use crate::api::*;
+use crate::db::Trouble;
 use crate::dearrow::DeArrowCache;
 use crate::downloads::{self, Downloads, Rules};
 use crate::downloads_ui::Sheet;
@@ -15,7 +16,7 @@ use crate::preview::HoverPreview;
 use crate::rss::ChannelRefresh;
 use crate::scroll::{Scroller, SwipeDir, SwipeNav};
 use crate::server::{Helper, Job};
-use crate::store::{Settings, Store, Sub};
+use crate::store::{Data, Settings, Store, Sub};
 use crate::theme::{self, *};
 use crate::util::*;
 use crate::watch::{Mode, Screen, Watch};
@@ -215,6 +216,12 @@ pub enum Dialog {
     RenameProfile(String),
     DeleteGroup(String),
     ImportSubs(Vec<Sub>),
+    /// The library can't be used, and what can be done about it.
+    Closed(Trouble, Option<(PathBuf, String)>),
+    /// What happened to the library. It stays until it is closed.
+    Notes(Vec<String>),
+    /// A backup, and what of it can't be taken over.
+    Restore(Box<Data>, crate::import::Sifted),
     NewAccount,
     EditAccount(String),
     DeleteAccount(String),
@@ -334,6 +341,8 @@ pub struct App {
     pub account_counts_cache: HashMap<String, (usize, usize, usize)>,
     pub choosing_for: Option<String>,
     toast: Option<(String, f64)>,
+    /// When the person was last told that saving doesn't work.
+    told_unsaved: Option<Instant>,
     /// What the "Undo" on that toast puts back.
     undo: Option<crate::store::Removed>,
     /// The note being written belongs to a moment, not to the whole video.
@@ -416,12 +425,6 @@ impl App {
         if locked {
             crate::lock::make_private(&crate::vault::private_cache());
         }
-        let toast = store.unsaved().then(|| {
-            (
-                "Your library couldn't be opened, so nothing is saved this time. Check that the disk isn't full or read-only, then restart HomeTube.".into(),
-                -1.0,
-            )
-        });
         // Respect the OS display scaling (`native_pixels_per_point`) and apply any user zoom on top.
         let zoom = opts
             .zoom
@@ -571,8 +574,9 @@ impl App {
             account_avatars: HashMap::new(),
             account_counts_cache: HashMap::new(),
             choosing_for: None,
-            toast,
+            toast: None,
             undo: None,
+            told_unsaved: None,
             note_timed: false,
             usage: Default::default(),
             find: Default::default(),
@@ -618,6 +622,11 @@ impl App {
             shot: Shot::default(),
             opts,
         };
+        if locked && !read_only {
+            // Usually long gone, unless HomeTube was cut off while the password was being set.
+            app.clear_watched_traces();
+        }
+        app.look_at_library();
         let first = app.opts.open.clone();
         app.downloads.library.look(&app.download_root(), 0);
         app.open_tabs(ctx, first.as_deref());
@@ -1952,6 +1961,7 @@ impl App {
             .map(|a| a.name.clone())
             .unwrap_or_else(|| "Profile".into());
         self.toast(&format!("Switched to {label}"));
+        self.look_at_library();
     }
 
     /// Makes everything follow the store after its whole content changed: another profile, or a
@@ -2643,6 +2653,8 @@ impl App {
         };
         let pal = self.pal;
         let mut keep = true;
+        let mut restore = None;
+        let mut mend = None;
         let shown = egui::Modal::new(Id::unique("dialog"))
             .frame(menu_frame(&pal).inner_margin(24))
             .show(ctx, |ui| {
@@ -2689,6 +2701,12 @@ impl App {
                     out
                 };
                 let two = |ui: &mut Ui, ok: &str, enabled: bool| either(ui, "Cancel", ok, enabled);
+                let ok = |ui: &mut Ui| {
+                    ui.add_space(16.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
+                    let at = pos2(r.right() - pill_width(ui, false, "OK"), r.top());
+                    pill(ui, at, None, "OK", Tone::Strong, &pal).clicked()
+                };
                 match &dialog {
                     Dialog::Password(what) => keep = self.password_dialog(ui, *what),
                     Dialog::ClearStats => {
@@ -3062,6 +3080,107 @@ impl App {
                             keep = false;
                         }
                     }
+                    Dialog::Closed(why, copy) => {
+                        let words = match why {
+                            Trouble::Blocked(e) => {
+                                title(ui, "Your library can't be opened");
+                                format!("Nothing is saved this time, because {e}. Check that the disk isn't full or read-only, then restart HomeTube.")
+                            }
+                            Trouble::NoLock => {
+                                title(ui, "Your library can't be opened");
+                                "It is encrypted, but \"lock.json\" is missing from HomeTube's folder. Without that file no password opens it. Put it back if you have a copy, then restart HomeTube. Nothing is saved this time.".into()
+                            }
+                            Trouble::Newer => {
+                                title(ui, "This library is from a newer HomeTube");
+                                "This version would damage it, so it only shows what it can read, and nothing is saved. Get the newest HomeTube to go on.".into()
+                            }
+                            Trouble::Missing => {
+                                title(ui, "Your library is gone");
+                                "Its file isn't in HomeTube's folder any more, but there are backups. You can use the newest one or begin with an empty library. Until you choose, nothing is saved.".into()
+                            }
+                            Trouble::Damaged => {
+                                title(ui, "Your library is damaged");
+                                let left = crate::import::contents(&self.store.data);
+                                format!("Its file can't be read completely. What is left: {left}. You can go on with that. The damaged file is kept in the \"backups\" folder in HomeTube's folder. Until you choose, nothing is saved.")
+                            }
+                        };
+                        note(ui, &words, &pal);
+                        if self.store.proxy_lost() {
+                            ui.add_space(8.0);
+                            note(ui, "Your settings can't be read either, so HomeTube connects to nothing until you have checked the proxy in Settings.", &pal);
+                        }
+                        let go_on = match why {
+                            Trouble::Damaged => Some("Keep what's left"),
+                            Trouble::Missing => Some("Begin empty"),
+                            _ => None,
+                        };
+                        let Some(go_on) = go_on else {
+                            keep = !ok(ui);
+                            return;
+                        };
+                        if let Some((path, day)) = copy {
+                            ui.add_space(16.0);
+                            let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
+                            let label = format!("Use the backup from {day}");
+                            let at = pos2(r.right() - pill_width(ui, false, &label), r.top());
+                            if pill(ui, at, None, &label, Tone::Strong, &pal).clicked() {
+                                mend = Some(Some(path.clone()));
+                                keep = false;
+                            }
+                        }
+                        if let Some(yes) = either(ui, "Not now", go_on, true) {
+                            if yes {
+                                mend = Some(None);
+                            }
+                            keep = false;
+                        }
+                    }
+                    Dialog::Notes(notes) => {
+                        title(ui, "About your library");
+                        for n in notes {
+                            note(ui, n, &pal);
+                            ui.add_space(8.0);
+                        }
+                        keep = !ok(ui);
+                    }
+                    Dialog::Restore(data, sifted) => {
+                        title(ui, "Replace your library?");
+                        let now = crate::import::contents(&self.store.data);
+                        note(ui, &format!("What you have now: {now}."), &pal);
+                        ui.add_space(8.0);
+                        let new = crate::import::contents(data);
+                        note(ui, &format!("What the backup has: {new}."), &pal);
+                        ui.add_space(8.0);
+                        if sifted.unread > 0 {
+                            let n = count(sifted.unread, "thing");
+                            note(
+                                ui,
+                                &format!("Left out: {n} in it that can't be read."),
+                                &pal,
+                            );
+                            ui.add_space(8.0);
+                        }
+                        if sifted.left_out > 0 {
+                            let n = count(sifted.left_out, "file");
+                            note(
+                                ui,
+                                &format!("Left out: {n} outside your download folder."),
+                                &pal,
+                            );
+                            ui.add_space(8.0);
+                        }
+                        note(
+                            ui,
+                            "All of it is replaced, and most settings too. A copy of what you have now goes into the \"backups\" folder in HomeTube's folder. It can be restored like this one.",
+                            &pal,
+                        );
+                        if let Some(yes) = two(ui, "Replace", true) {
+                            if yes {
+                                restore = Some((data.clone(), sifted.kept.join(", ")));
+                            }
+                            keep = false;
+                        }
+                    }
                     Dialog::ImportSubs(subs) => {
                         title(ui, &format!("Import {}", count(subs.len(), "channel")));
                         note(
@@ -3272,6 +3391,64 @@ impl App {
         }
         if keep && self.dialog.is_none() {
             self.dialog = Some(dialog);
+        }
+        if let Some((data, kept)) = restore {
+            self.restore(ctx, *data, &kept);
+        }
+        if let Some(copy) = mend {
+            let before = self.store.data.settings.clone();
+            let done = self.store.mend(copy.as_deref());
+            self.keep_tabs_again();
+            self.adopt_settings(ctx, &before);
+            match done {
+                Ok(()) => self.toast("Your library is saved again"),
+                Err(e) => self.toast(&e),
+            }
+        }
+    }
+
+    /// Says so if the library that was just opened can't be used.
+    fn look_at_library(&mut self) {
+        if let Some(why) = self.store.closed() {
+            self.dialog = Some(Dialog::Closed(why.clone(), self.store.newest_copy()));
+        }
+    }
+
+    /// Says when saving stops working, now and then while it doesn't, and when it does again.
+    fn tell_saving(&mut self) {
+        if let Some(why) = self.store.lost() {
+            self.toast(&format!("Something couldn't be saved: {why}"));
+        }
+        match (self.store.trouble(), self.told_unsaved) {
+            (Some(why), told) => {
+                if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                    self.told_unsaved = Some(Instant::now());
+                    self.toast(&format!(
+                        "HomeTube can't save at the moment: {why}. It keeps trying, so leave it open."
+                    ));
+                }
+            }
+            (None, Some(_)) => {
+                self.told_unsaved = None;
+                self.toast("Everything is saved again");
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Puts a backup in the library's place. `kept` names the settings that didn't change.
+    fn restore(&mut self, ctx: &egui::Context, data: Data, kept: &str) {
+        let before = self.store.data.settings.clone();
+        if let Err(e) = self.store.replace_all(data) {
+            self.toast(&e);
+            return;
+        }
+        self.keep_tabs_again();
+        self.adopt_settings(ctx, &before);
+        if kept.is_empty() {
+            self.toast("Library restored from backup");
+        } else {
+            self.toast(&format!("Backup restored. Kept your current {kept}."));
         }
     }
 
@@ -3681,19 +3858,12 @@ impl eframe::App for App {
                     self.dialog = Some(Dialog::ImportSubs(subs));
                 }
                 Ok(ImportOutcome::Backup(mut data)) => {
-                    let kept = crate::import::sanitize_backup(&mut data, &self.store.data.settings);
-                    let before = self.store.data.settings.clone();
-                    self.store.replace_all(*data);
-                    self.keep_tabs_again();
-                    self.adopt_settings(ctx, &before);
-                    if !kept.is_empty() {
-                        self.toast(&format!(
-                            "Backup restored. Kept your current {}.",
-                            kept.join(", ")
-                        ));
-                    } else {
-                        self.toast("Library restored from backup");
-                    }
+                    let sifted = crate::import::sanitize_backup(
+                        &mut data,
+                        &self.store.data.settings,
+                        &self.download_root(),
+                    );
+                    self.dialog = Some(Dialog::Restore(data, sifted));
                 }
                 Ok(ImportOutcome::Saved(msg)) => self.toast(&msg),
                 Err(e) if !e.is_empty() => self.toast(&e),
@@ -3752,7 +3922,12 @@ impl eframe::App for App {
             app.tell_discord();
         });
         self.poll_password(ctx);
+        if self.dialog.is_none() && !self.store.to_say.is_empty() {
+            let notes = std::mem::take(&mut self.store.to_say);
+            self.dialog = Some(Dialog::Notes(notes));
+        }
         self.store.save_if_needed(false);
+        self.tell_saving();
         if self.store.waiting() {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
@@ -3951,42 +4126,8 @@ impl App {
             .filter(|_| playing)
             .filter(|w| !w.video.title.is_empty())
             .map(|w| {
-                let v = &w.video;
-                let mut a = crate::discord::Activity {
-                    title: v.title.clone(),
-                    ..Default::default()
-                };
-                if st.discord_time {
-                    let speed = if v.live {
-                        1.0
-                    } else {
-                        st.speed.max(0.1) as f64
-                    };
-                    let start = crate::util::now() - (s.pos / speed) as i64;
-                    a.start = Some(start);
-                    a.end = (!v.live && s.dur > 0.0).then(|| start + (s.dur / speed) as i64);
-                }
-                // Files that didn't come from YouTube have no page and no picture there.
-                let id = crate::downloads::real_id(&v.id).filter(|id| is_id(id));
-                if let (Some(id), true) = (id, st.discord_picture) {
-                    a.picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
-                }
-                if let (Some(id), true) = (id, st.discord_link) {
-                    a.link = format!("{}/watch?v={id}", crate::util::INVIDIOUS);
-                    if v.author_id.starts_with("UC") {
-                        a.channel_link =
-                            format!("{}/channel/{}", crate::util::INVIDIOUS, v.author_id);
-                    }
-                }
-                if st.discord_channel {
-                    a.channel = v.author.clone();
-                    a.face = crate::discord::public_face(&v.avatar);
-                    if a.face.is_empty() && !v.author_id.is_empty() {
-                        a.face =
-                            crate::discord::public_face(&self.store.known_avatar(&v.author_id));
-                    }
-                }
-                a
+                let face = self.store.known_avatar(&w.video.author_id);
+                crate::discord::Activity::about(&w.video, st, s.pos, s.dur, &face)
             });
         let app = crate::discord::app_id(&st.discord_app).to_string();
         self.discord.show(&app, now);

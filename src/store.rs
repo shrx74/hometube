@@ -1,12 +1,14 @@
 //! Everything the app remembers, kept locally in SQLite (`library.db`) on this computer.
 
 use crate::api::Video;
-use crate::db::{Db, DbOp, FeedMeta};
+use crate::backups::{self, Why};
+use crate::db::{Db, DbOp, FeedMeta, Trouble};
 use crate::sponsor::KINDS;
-use crate::vault::Key;
+use crate::vault::{Key, NewLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -105,6 +107,9 @@ pub const LANDINGS: [(&str, &str); 5] = [
     ("later", "Watch later"),
     ("history", "History"),
 ];
+
+/// Stands where a proxy was that couldn't be read.
+const UNREADABLE: &str = "couldn't be read:";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -240,6 +245,8 @@ pub struct Settings {
     pub discord: bool,
     /// What Discord knows this app by, where none is built in.
     pub discord_app: String,
+    /// The title and everything else about the video; without it only that one is playing.
+    pub discord_title: bool,
     /// What it shows besides the title.
     pub discord_picture: bool,
     pub discord_channel: bool,
@@ -250,6 +257,92 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Reads saved settings, also those an older HomeTube wrote, and names what couldn't be read.
+    /// That has its usual value then, except where the usual one would let somebody know more:
+    /// there it takes the one that gives away the least.
+    pub fn read(json: &str) -> (Self, Vec<String>) {
+        let whole = serde_json::from_str::<serde_json::Value>(json).ok();
+        let whole = whole.filter(|v| v.is_object());
+        let raw = whole.clone().unwrap_or_default();
+        let (mut s, bad) = match &whole {
+            Some(v) => crate::careful::read::<Self>(v),
+            None => (Self::default(), vec!["all of them".to_string()]),
+        };
+        s.carry_over(&raw);
+        let lost = |name: &str| whole.is_none() || bad.iter().any(|b| b == name);
+        for (name, mine, careful) in s.switches() {
+            if lost(name) {
+                *mine = careful;
+            }
+        }
+        if lost("lock_after") {
+            s.lock_after = 5;
+        }
+        if lost("proxy") {
+            // Never none at all: this is no address, so every connection is refused until the
+            // person has looked at it.
+            let was = raw.get("proxy").map(|v| v.to_string()).unwrap_or_default();
+            let was: String = was.chars().take(80).collect();
+            s.proxy = format!("{UNREADABLE} {was}").trim().into();
+        }
+        (s, bad)
+    }
+
+    /// What meant something else in 0.2.0. It had no application of its own at Discord: without
+    /// an ID nothing was shown there, and turning it on didn't change that.
+    fn carry_over(&mut self, raw: &serde_json::Value) {
+        let from_then = raw.get("discord").is_some() && raw.get("discord_picture").is_none();
+        if from_then && !crate::discord::is_app_id(&self.discord_app) {
+            self.discord = false;
+        }
+    }
+
+    /// Every switch that decides whether somebody learns something, or whether what was watched is
+    /// written down, with the position that gives away the least.
+    fn switches(&mut self) -> [(&'static str, &mut bool, bool); 19] {
+        [
+            ("through_server", &mut self.through_server, true),
+            ("strict_server_only", &mut self.strict_server_only, true),
+            ("keep_history", &mut self.keep_history, false),
+            ("stats", &mut self.stats, false),
+            ("search_suggestions", &mut self.search_suggestions, false),
+            ("home_history", &mut self.home_history, false),
+            ("hover_previews", &mut self.hover_previews, false),
+            ("update_check", &mut self.update_check, false),
+            ("auto_update_tools", &mut self.auto_update_tools, false),
+            ("sponsor_block", &mut self.sponsor_block, false),
+            ("dearrow", &mut self.dearrow, false),
+            ("dearrow_titles", &mut self.dearrow_titles, false),
+            ("dearrow_thumbs", &mut self.dearrow_thumbs, false),
+            ("discord", &mut self.discord, false),
+            ("discord_title", &mut self.discord_title, false),
+            ("discord_picture", &mut self.discord_picture, false),
+            ("discord_channel", &mut self.discord_channel, false),
+            ("discord_time", &mut self.discord_time, false),
+            ("discord_link", &mut self.discord_link, false),
+        ]
+    }
+
+    /// Leaves every privacy switch where it is in `now` if that gives away less. Returns whether
+    /// one had to be held back.
+    pub fn no_less_private_than(&mut self, now: &Self) -> bool {
+        let mut held = false;
+        for ((_, mine, careful), (_, theirs, _)) in
+            self.switches().into_iter().zip(now.clone().switches())
+        {
+            if *theirs == careful && *mine != careful {
+                *mine = careful;
+                held = true;
+            }
+        }
+        // Zero is never.
+        if now.lock_after > 0 && (self.lock_after == 0 || self.lock_after > now.lock_after) {
+            self.lock_after = now.lock_after;
+            held = true;
+        }
+        held
+    }
+
     pub fn sponsor_mode(&self, kind: usize) -> u8 {
         let k = &KINDS[kind];
         self.sponsor.get(k.key).copied().unwrap_or(k.usual)
@@ -390,6 +483,7 @@ impl Default for Settings {
             volume_step: 5,
             discord: false,
             discord_app: String::new(),
+            discord_title: true,
             discord_picture: true,
             discord_channel: true,
             discord_time: true,
@@ -420,6 +514,19 @@ pub struct Data {
     /// The open tabs, as `kept.rs` writes them. Not part of a backup.
     #[serde(skip)]
     pub tabs: String,
+    /// What was there but couldn't be read.
+    #[serde(skip)]
+    pub unread: Unread,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Unread {
+    /// The settings, by their names in the file.
+    pub settings: Vec<String>,
+    /// Everything else.
+    pub things: usize,
+    /// The text they were in, under the name its copy is kept by.
+    pub texts: Vec<(&'static str, String)>,
 }
 
 pub struct Store {
@@ -429,12 +536,16 @@ pub struct Store {
     db: Db,
     read_only: bool,
     settings_dirty: bool,
+    /// Why the list of profiles couldn't be saved, and when that is tried again.
+    list_unsaved: Option<(String, Instant)>,
     pub active_account_id: String,
     pub accounts: Vec<AccountMeta>,
     /// Set while a password protects the library.
     key: Option<Key>,
     /// The last thing taken off Watch later, until the app has offered to put it back.
     pub removed: Option<Removed>,
+    /// What the person has to know about the library, until the app has said it.
+    pub to_say: Vec<String>,
 }
 
 /// Where the app keeps its files.
@@ -475,7 +586,8 @@ pub fn default_screenshot_dir(data_dir: &Path) -> PathBuf {
 
 impl Store {
     pub fn open(root_dir: &Path, read_only: bool, key: Option<Key>) -> Self {
-        let mut reg = load_accounts_file(root_dir);
+        let mut notes = Vec::new();
+        let mut reg = load_accounts(root_dir, key.as_ref(), read_only, &mut notes);
         if reg.accounts.is_empty() {
             reg.accounts.push(AccountMeta {
                 id: "default".into(),
@@ -489,8 +601,15 @@ impl Store {
         }
         if let Some(key) = key.as_ref().filter(|_| !read_only) {
             // Finishes the job if the computer went off while a password was being set.
-            for a in &reg.accounts {
-                let _ = crate::db::encrypt_dir(&account_dir(root_dir, &a.id), key);
+            for dir in every_dir(root_dir, &reg.accounts, Some(key)) {
+                match crate::db::finish_sealing(&dir, key) {
+                    Ok(said) => notes.extend(said.map(String::from)),
+                    Err(e) => {
+                        notes.push(format!(
+                            "A part of your library isn't encrypted yet, and is still readable in HomeTube's folder. It is tried again at the next start. ({e})"
+                        ));
+                    }
+                }
             }
         }
         let dir = account_dir(root_dir, &reg.active);
@@ -504,17 +623,50 @@ impl Store {
                 a.tint = data.settings.tint;
             }
         }
-        Self {
+        let mut store = Self {
             data,
             root_dir: root_dir.to_path_buf(),
             dir,
             db,
             read_only,
             settings_dirty: false,
+            list_unsaved: None,
             active_account_id: reg.active,
             accounts: reg.accounts,
             key,
             removed: None,
+            to_say: notes,
+        };
+        store.mind_unread();
+        store
+    }
+
+    /// Whether there was a proxy or not is unknown, so nothing connects until somebody says.
+    pub fn proxy_lost(&self) -> bool {
+        self.data.settings.proxy.starts_with(UNREADABLE)
+    }
+
+    /// Keeps a copy of what couldn't be read in the library, and says what it was.
+    fn mind_unread(&mut self) {
+        let unread = std::mem::take(&mut self.data.unread);
+        if self.read_only || self.unsaved() {
+            return;
+        }
+        for (name, text) in unread.texts {
+            self.db.send(DbOp::Keep(name, text));
+        }
+        if !unread.settings.is_empty() {
+            // Written again, or the next start would say the same.
+            self.touch();
+            let mut said = format!(
+                "Some settings couldn't be read: {}. They are back to the usual, or to the more private choice where that matters.",
+                unread.settings.join(", ")
+            );
+            if self.proxy_lost() {
+                said +=
+                    " HomeTube connects to nothing until you have checked the proxy in Settings.";
+            }
+            self.to_say.push(said);
         }
     }
 
@@ -522,52 +674,115 @@ impl Store {
         self.key.is_some()
     }
 
-    fn every_dir(&self) -> Vec<PathBuf> {
-        self.accounts
-            .iter()
-            .map(|a| account_dir(&self.root_dir, &a.id))
-            .collect()
-    }
-
-    /// Encrypts the libraries of all profiles, or makes them readable again with no key.
-    pub fn set_key(&mut self, key: Option<Key>) -> Result<(), String> {
+    /// Lets go of the library's file while it is being replaced. Everything has to be in it.
+    fn let_go(&mut self) -> Result<Vec<PathBuf>, String> {
         if self.read_only || self.unsaved() {
             return Err("The library can't be written right now.".into());
         }
-        self.save_if_needed(true);
-        // Lets go of the file while it is being replaced.
+        if !self.all_saved() {
+            return Err(self.why_not_saved());
+        }
         self.db = Db::open(&self.dir, true, self.key.as_ref()).0;
-        let dirs = self.every_dir();
-        let done = match (&key, &self.key) {
-            (Some(k), None) => dirs.iter().try_for_each(|d| crate::db::encrypt_dir(d, k)),
-            (None, Some(k)) => dirs
-                .iter()
-                .try_for_each(|d| crate::db::decrypt_dir(d, k))
-                .map(|_| {
-                    crate::vault::remove(&self.root_dir);
-                    dirs.iter().for_each(|d| crate::db::forget_vault(d));
-                }),
-            _ => Ok(()),
-        };
+        Ok(every_dir(&self.root_dir, &self.accounts, self.key.as_ref()))
+    }
+
+    /// Encrypts the libraries of all profiles. The password counts only once every one of them
+    /// has been written and read back, and the readable ones go after that. So whenever this is
+    /// cut off, the next start finds everything: without a password before that moment, with it
+    /// afterwards.
+    pub fn set_password(&mut self, new: NewLock) -> Result<(), String> {
+        let dirs = self.let_go()?;
+        let done = dirs
+            .iter()
+            .try_for_each(|d| crate::db::seal_dir(d, &new.key))
+            .and_then(|_| new.save(&self.root_dir));
         if done.is_ok() {
-            self.key = key;
-        } else if let (Some(k), None) = (&key, &self.key) {
-            // Back to how it was.
-            let back = dirs.iter().all(|d| crate::db::decrypt_dir(d, k).is_ok());
-            if back {
-                crate::vault::remove(&self.root_dir);
-                dirs.iter().for_each(|d| crate::db::forget_vault(d));
-            } else {
-                self.key = key;
+            self.key = Some(new.key);
+            for d in &dirs {
+                if let Err(e) = crate::db::drop_readable(d) {
+                    self.to_say.push(format!(
+                        "Your library is encrypted, but the readable one couldn't be deleted. HomeTube tries again at the next start. ({e})"
+                    ));
+                }
+            }
+        } else {
+            dirs.iter().for_each(|d| crate::db::forget_vault(d));
+        }
+        self.db = Db::open(&self.dir, false, self.key.as_ref()).0;
+        done
+    }
+
+    /// Makes the libraries of all profiles readable again, then takes the password away.
+    pub fn remove_password(&mut self) -> Result<(), String> {
+        let Some(key) = self.key.clone() else {
+            return Ok(());
+        };
+        let dirs = self.let_go()?;
+        let done = dirs
+            .iter()
+            .try_for_each(|d| crate::db::decrypt_dir(d, &key))
+            .and_then(|_| crate::vault::remove(&self.root_dir));
+        if done.is_ok() {
+            self.key = None;
+            dirs.iter().for_each(|d| crate::db::forget_vault(d));
+        } else {
+            // The password stays, so nothing readable may.
+            for d in &dirs {
+                if let Err(e) = crate::db::finish_sealing(d, &key) {
+                    self.to_say.push(format!(
+                        "A readable copy of your library is still in HomeTube's folder. It is deleted at the next start. ({e})"
+                    ));
+                }
             }
         }
         self.db = Db::open(&self.dir, false, self.key.as_ref()).0;
         done
     }
 
-    /// True when the library file can't be opened: this run starts empty and saves nothing.
+    /// True when the library can't be used: this run saves nothing.
     pub fn unsaved(&self) -> bool {
-        self.db.unsaved()
+        self.db.closed().is_some()
+    }
+
+    /// Why that is.
+    pub fn closed(&self) -> Option<&Trouble> {
+        self.db.closed()
+    }
+
+    /// The newest of HomeTube's own copies, and its day.
+    pub fn newest_copy(&self) -> Option<(PathBuf, String)> {
+        backups::newest(&self.dir, self.key.as_ref())
+    }
+
+    /// Begins a new library, with a copy or with what could be read of the damaged one. That one
+    /// is kept.
+    pub fn mend(&mut self, copy: Option<&Path>) -> Result<(), String> {
+        let can = matches!(self.closed(), Some(Trouble::Damaged | Trouble::Missing));
+        if self.read_only || !can {
+            return Err("There is nothing to mend.".into());
+        }
+        let mut data = self.data.clone();
+        if let Some(path) = copy {
+            let text = backups::read(path, self.key.as_ref())?;
+            data = crate::import::parse_backup_json(&text)?;
+            if !self.proxy_lost() {
+                data.settings = self.data.settings.clone();
+            }
+        }
+        crate::db::put_aside(&self.dir)?;
+        let (db, _) = Db::open_new(&self.dir, false, self.key.as_ref());
+        self.db = db;
+        if self.unsaved() {
+            return Err("A new library couldn't be made.".into());
+        }
+        self.data = data;
+        self.db.send(DbOp::ReplaceAll(Box::new(self.data.clone())));
+        self.settings_dirty = false;
+        if self.db.flush() {
+            Ok(())
+        } else {
+            Err(self.why_not_saved())
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -584,21 +799,17 @@ impl Store {
             .find(|a| a.id == self.active_account_id)
     }
 
-    fn save_accounts_registry(&self) {
+    fn save_accounts_registry(&mut self) {
         if self.read_only {
             return;
         }
-        let _ = std::fs::create_dir_all(&self.root_dir);
         let file = AccountsFile {
             active: self.active_account_id.clone(),
             accounts: self.accounts.clone(),
         };
-        if let Ok(json) = serde_json::to_string_pretty(&file) {
-            let tmp = self.root_dir.join("accounts.json.tmp");
-            if crate::util::write_private_file(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, self.root_dir.join("accounts.json"));
-            }
-        }
+        self.list_unsaved = write_accounts(&self.root_dir, &file)
+            .err()
+            .map(|e| (e, Instant::now() + Duration::from_secs(5)));
     }
 
     /// Creates a new isolated user profile inheriting server/proxy/theme/zoom settings.
@@ -664,7 +875,12 @@ impl Store {
         if id == self.active_account_id || !self.accounts.iter().any(|a| a.id == id) {
             return false;
         }
-        self.save_if_needed(true);
+        if !self.all_saved() {
+            // What is still waiting would be gone with this library.
+            let why = self.why_not_saved();
+            self.to_say.push(why);
+            return false;
+        }
         let dir = account_dir(&self.root_dir, id);
         let (db, mut data) = Db::open(&dir, self.read_only, self.key.as_ref());
         if let Some(meta) = self.accounts.iter().find(|a| a.id == id) {
@@ -678,6 +894,7 @@ impl Store {
         self.data = data;
         self.active_account_id = id.into();
         self.settings_dirty = false;
+        self.mind_unread();
         self.save_accounts_registry();
         true
     }
@@ -730,9 +947,33 @@ impl Store {
         }
     }
 
+    fn all_saved(&mut self) -> bool {
+        self.save_if_needed(false);
+        self.db.flush()
+    }
+
+    fn why_not_saved(&self) -> String {
+        let why = self.trouble().unwrap_or_default();
+        format!("Something isn't saved yet, so this has to wait. ({why})")
+    }
+
+    /// Why saving doesn't work at the moment. It is tried again and again.
+    pub fn trouble(&self) -> Option<String> {
+        let list = self.list_unsaved.as_ref().map(|(e, _)| e.clone());
+        self.db.trouble().or(list)
+    }
+
+    /// Something that couldn't be saved and never will be, told once.
+    pub fn lost(&self) -> Option<String> {
+        self.db.lost()
+    }
+
     pub fn save_if_needed(&mut self, now: bool) {
         if self.read_only {
             return;
+        }
+        if (self.list_unsaved.as_ref()).is_some_and(|(_, next)| now || Instant::now() >= *next) {
+            self.save_accounts_registry();
         }
         if self.settings_dirty {
             self.settings_dirty = false;
@@ -756,14 +997,29 @@ impl Store {
     }
 
     pub fn waiting(&self) -> bool {
-        self.settings_dirty && !self.read_only
+        !self.read_only && (self.settings_dirty || self.list_unsaved.is_some() || self.db.saving())
     }
 
-    /// Replaces the entire library (e.g. after restoring a backup).
-    pub fn replace_all(&mut self, data: Data) {
+    /// Replaces the entire library with a backup. What was there before is kept as a backup of
+    /// its own first, and without that nothing is replaced.
+    pub fn replace_all(&mut self, data: Data) -> Result<(), String> {
+        if self.read_only || self.unsaved() {
+            return Err("The library can't be written right now.".into());
+        }
+        backups::keep(&self.dir, self.key.as_ref(), Why::Restore, &self.data).map_err(|e| {
+            format!(
+                "A copy of your library couldn't be saved first, so nothing was replaced. ({e})"
+            )
+        })?;
         self.data = data;
         self.settings_dirty = false;
         self.db.send(DbOp::ReplaceAll(Box::new(self.data.clone())));
+        Ok(())
+    }
+
+    /// The key of the encrypted library, for reading HomeTube's own copies of it.
+    pub fn key(&self) -> Option<Key> {
+        self.key.clone()
     }
 
     // ------------------------------------------------------------ subscriptions & profiles
@@ -1561,11 +1817,119 @@ fn account_dir(root_dir: &Path, id: &str) -> PathBuf {
     }
 }
 
-fn load_accounts_file(root_dir: &Path) -> AccountsFile {
-    std::fs::read(root_dir.join("accounts.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// The folders of all profiles, also of one that is on the disk but not in the list: a password
+/// covers those too, unless they are encrypted with one that is gone.
+fn every_dir(root_dir: &Path, accounts: &[AccountMeta], key: Option<&Key>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let listed = accounts.iter().map(|a| account_dir(root_dir, &a.id));
+    let found = std::fs::read_dir(root_dir.join("profiles"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| crate::db::can_be_read(p, key));
+    for dir in [root_dir.to_path_buf()]
+        .into_iter()
+        .chain(listed)
+        .chain(found)
+    {
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+/// Reads the list of profiles. If a part of it can't be read, the profiles whose folders are
+/// still there come back all the same, and a copy of the file is kept.
+fn load_accounts(
+    root_dir: &Path,
+    key: Option<&Key>,
+    read_only: bool,
+    notes: &mut Vec<String>,
+) -> AccountsFile {
+    let path = root_dir.join("accounts.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(Vec::new()),
+    };
+    let (mut reg, bad) = match &bytes {
+        Some(b) => {
+            let v = serde_json::from_slice(b).unwrap_or_default();
+            crate::careful::read::<AccountsFile>(&v)
+        }
+        None => Default::default(),
+    };
+    let had = reg.accounts.len();
+    reg.accounts
+        .retain(|a| a.id == "default" || safe_account_id(&a.id));
+    if bytes.is_some() && bad.is_empty() && reg.accounts.len() == had && had > 0 {
+        return reg;
+    }
+    let found = |dir: &Path, id: &str, usual: &str| {
+        crate::db::can_be_read(dir, key).then(|| {
+            let data = Db::open(dir, true, key).1;
+            let name = data.settings.name.trim();
+            AccountMeta {
+                id: id.into(),
+                name: if name.is_empty() { usual } else { name }.into(),
+                tint: data.settings.tint,
+                bio: String::new(),
+            }
+        })
+    };
+    let before = reg.accounts.len();
+    if !reg.accounts.iter().any(|a| a.id == "default") {
+        if let Some(a) = found(root_dir, "default", "Default") {
+            reg.accounts.insert(0, a);
+        }
+    }
+    let mut ids: Vec<String> = std::fs::read_dir(root_dir.join("profiles"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|id| safe_account_id(id) && !reg.accounts.iter().any(|a| a.id == *id))
+        .collect();
+    ids.sort();
+    for id in ids {
+        let dir = account_dir(root_dir, &id);
+        reg.accounts.extend(found(&dir, &id, "Profile"));
+    }
+    for a in &mut reg.accounts {
+        if a.name.trim().is_empty() {
+            a.name = "Profile".into();
+        }
+    }
+    // Without a list and with one profile, this is a first start or an old library.
+    if read_only || (bytes.is_none() && reg.accounts.len() <= 1) {
+        return reg;
+    }
+    if let Some(b) = bytes.filter(|b| !b.is_empty()) {
+        let _ = crate::vault::write_whole(&root_dir.join("accounts.json.unread"), &b);
+    }
+    if reg.active.is_empty() {
+        reg.active = reg.accounts.first().map_or(String::new(), |a| a.id.clone());
+    }
+    let _ = write_accounts(root_dir, &reg);
+    let back = reg.accounts.len() - before;
+    notes.push(format!(
+        "The list of profiles couldn't be read completely. {} found again by their folders. Check the names in Settings.",
+        match back {
+            0 => "None had to be".to_string(),
+            1 => "One was".to_string(),
+            n => format!("{n} were"),
+        }
+    ));
+    reg
+}
+
+fn write_accounts(root_dir: &Path, file: &AccountsFile) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(root_dir)
+        .and_then(|_| crate::vault::write_whole(&root_dir.join("accounts.json"), json.as_bytes()))
+        .map_err(|e| e.to_string())
 }
 
 fn toggle(list: &mut Vec<Video>, v: &Video) -> bool {
@@ -2027,8 +2391,8 @@ mod tests {
         let mut s = Store::open(&dir, false, None);
         s.new_list("Mine", None);
         let other = s.create_account("Other", 1, "");
-        let key = crate::vault::create(&dir, "a password", &Default::default()).unwrap();
-        s.set_key(Some(key)).unwrap();
+        let new = crate::vault::prepare(&dir, "a password", &Default::default()).unwrap();
+        s.set_password(new).unwrap();
         s.new_list("Later", None);
         let third = s.create_account("Third", 1, "");
         assert!(s.switch_account(&other));
@@ -2046,7 +2410,7 @@ mod tests {
         let mut s = Store::open(&dir, false, Some(key));
         assert_eq!(s.data.lists[0].name, "Theirs");
         assert_eq!(s.account_counts("default").1, 2);
-        s.set_key(None).unwrap();
+        s.remove_password().unwrap();
         assert!(!crate::vault::is_locked(&dir));
         s.new_list("After", None);
         drop(s);
@@ -2054,6 +2418,568 @@ mod tests {
         assert_eq!(s.data.lists.len(), 2);
         assert!(s.switch_account("default"));
         assert_eq!(s.data.lists.len(), 2);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two profiles with something in each, the second one in use.
+    fn two_profiles(dir: &Path) -> String {
+        let mut s = Store::open(dir, false, None);
+        s.new_list("Mine", None);
+        let other = s.create_account("Other", 1, "");
+        assert!(s.switch_account(&other));
+        s.data.settings.strict_server_only = true;
+        s.touch();
+        s.new_list("Theirs", None);
+        s.save_if_needed(true);
+        other
+    }
+
+    /// Both libraries are whole, with the lock as it is now, and nothing says otherwise.
+    fn all_there(dir: &Path, password: &str) -> Result<(), String> {
+        let key = crate::vault::is_locked(dir)
+            .then(|| crate::vault::unlock(dir, password).map_err(|e| format!("{e:?}")))
+            .transpose()?;
+        let mut s = Store::open(dir, false, key);
+        for want in ["Theirs", "Mine"] {
+            let id = match want {
+                "Mine" => "default".to_string(),
+                _ => s.accounts[1].id.clone(),
+            };
+            s.switch_account(&id);
+            let lists: Vec<_> = s.data.lists.iter().map(|l| l.name.clone()).collect();
+            if s.unsaved() || lists != [want] {
+                return Err(format!("{want}: {lists:?}, unsaved {}", s.unsaved()));
+            }
+        }
+        Ok(())
+    }
+
+    fn set_password(s: &mut Store, dir: &Path) -> Result<(), String> {
+        let new = crate::vault::prepare(dir, "a password", &Default::default())?;
+        s.set_password(new)
+    }
+
+    /// A folder where a file has to be written, as a full disk would stop it.
+    fn in_the_way(file: &Path) -> PathBuf {
+        let mut name = file.file_name().unwrap().to_os_string();
+        name.push(".tmp");
+        let p = file.with_file_name(name);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_password_that_cannot_be_set_loses_nothing() {
+        let dir = tmp_dir("nopass");
+        let other = two_profiles(&dir);
+        let theirs = account_dir(&dir, &other);
+        // Room for the first profile but not the second, nor to undo the first.
+        let a = in_the_way(&theirs.join("library.vault"));
+        let b = in_the_way(&dir.join("library.db"));
+        let mut s = Store::open(&dir, false, None);
+        let said = set_password(&mut s, &dir);
+        // Room again, and the app goes on being used.
+        std::fs::remove_dir(a).unwrap();
+        std::fs::remove_dir(b).unwrap();
+        s.searched("something");
+        drop(s);
+        for start in 1..=2 {
+            assert_eq!(all_there(&dir, "a password"), Ok(()), "start {start}");
+        }
+        assert!(said.is_err());
+        assert!(!crate::vault::is_locked(&dir), "it said no");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The lock is there but the library isn't encrypted yet, and there is no room for that:
+    /// how an older HomeTube left it when it was cut off.
+    #[test]
+    fn a_library_without_room_to_encrypt_it_still_opens() {
+        let dir = tmp_dir("noroom");
+        two_profiles(&dir);
+        let new = crate::vault::prepare(&dir, "a password", &Default::default()).unwrap();
+        new.save(&dir).unwrap();
+        let block = in_the_way(&dir.join("library.vault"));
+        assert_eq!(all_there(&dir, "a password"), Ok(()), "no room");
+        std::fs::remove_dir(&block).unwrap();
+        assert_eq!(all_there(&dir, "a password"), Ok(()), "room again");
+        assert_eq!(all_there(&dir, "a password"), Ok(()), "once more");
+        assert!(!dir.join("library.db").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cut off after each step of setting and of removing a password.
+    #[test]
+    fn a_cut_off_password_change_leaves_everything() {
+        use crate::db::{decrypt_dir, drop_readable, forget_vault, seal_dir};
+        for steps in 0..=12 {
+            let dir = tmp_dir(&format!("cut{steps}"));
+            let other = two_profiles(&dir);
+            let theirs = account_dir(&dir, &other);
+            let dirs = [&dir, &theirs];
+            let new = crate::vault::prepare(&dir, "a password", &Default::default()).unwrap();
+            let mut left = steps;
+            let mut step = |f: &dyn Fn() -> Result<(), String>| {
+                if left > 0 {
+                    left -= 1;
+                    f().unwrap();
+                }
+            };
+            step(&|| seal_dir(dirs[0], &new.key));
+            step(&|| seal_dir(dirs[1], &new.key));
+            step(&|| new.save(&dir));
+            step(&|| drop_readable(dirs[0]));
+            step(&|| drop_readable(dirs[1]));
+            step(&|| decrypt_dir(dirs[0], &new.key));
+            step(&|| decrypt_dir(dirs[1], &new.key));
+            step(&|| std::fs::remove_file(dir.join("lock.json")).map_err(|e| e.to_string()));
+            step(&|| crate::vault::remove(&dir));
+            step(&|| {
+                forget_vault(dirs[0]);
+                Ok(())
+            });
+            step(&|| {
+                forget_vault(dirs[1]);
+                Ok(())
+            });
+            assert_eq!(all_there(&dir, "a password"), Ok(()), "after {steps} steps");
+            assert_eq!(all_there(&dir, "a password"), Ok(()), "{steps}, again");
+            if crate::vault::is_locked(&dir) {
+                let left = dirs.iter().any(|d| d.join("library.db").exists());
+                assert!(!left, "readable after {steps} steps");
+            } else {
+                // And a password can be set from there.
+                let mut s = Store::open(&dir, false, None);
+                assert_eq!(set_password(&mut s, &dir), Ok(()), "after {steps} steps");
+                drop(s);
+                assert_eq!(
+                    all_there(&dir, "a password"),
+                    Ok(()),
+                    "{steps}, new password"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// An encrypted library from an earlier password, left behind when that was removed.
+    #[test]
+    fn a_left_over_encrypted_library_is_no_obstacle() {
+        let dir = tmp_dir("leftover");
+        two_profiles(&dir);
+        let mut s = Store::open(&dir, false, None);
+        set_password(&mut s, &dir).unwrap();
+        let old = std::fs::read(dir.join("library.vault")).unwrap();
+        s.remove_password().unwrap();
+        drop(s);
+        std::fs::write(dir.join("library.vault"), &old).unwrap();
+        let mut s = Store::open(&dir, false, None);
+        assert_eq!(set_password(&mut s, &dir), Ok(()));
+        drop(s);
+        assert_eq!(all_there(&dir, "a password"), Ok(()));
+
+        // The same where an older HomeTube already locked the person out.
+        let mut s = Store::open(&dir, false, crate::vault::unlock(&dir, "a password").ok());
+        s.remove_password().unwrap();
+        drop(s);
+        std::fs::write(dir.join("library.vault"), &old).unwrap();
+        let new = crate::vault::prepare(&dir, "a password", &Default::default()).unwrap();
+        new.save(&dir).unwrap();
+        assert_eq!(all_there(&dir, "a password"), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_password_that_cannot_be_removed_leaves_nothing_readable() {
+        let dir = tmp_dir("stays");
+        let other = two_profiles(&dir);
+        let mut s = Store::open(&dir, false, None);
+        set_password(&mut s, &dir).unwrap();
+        let theirs = account_dir(&dir, &other);
+        let block = in_the_way(&theirs.join("library.db"));
+        assert!(s.remove_password().is_err());
+        assert!(s.has_password() && !s.unsaved());
+        drop(s);
+        assert!(!dir.join("library.db").exists(), "the one already done");
+        std::fs::remove_dir(block).unwrap();
+        // Half a file from an older HomeTube that was cut off here.
+        std::fs::write(theirs.join("library.db.tmp"), "SQLite format 3").unwrap();
+        assert_eq!(all_there(&dir, "a password"), Ok(()));
+        assert!(!theirs.join("library.db.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Somebody put an old copy back while a password was set.
+    #[test]
+    fn a_readable_library_beside_the_encrypted_one_is_kept_encrypted() {
+        let dir = tmp_dir("beside");
+        let mut s = Store::open(&dir, false, None);
+        s.new_list("From the copy", None);
+        s.save_if_needed(true);
+        drop(s);
+        let old = std::fs::read(dir.join("library.db")).unwrap();
+        let mut s = Store::open(&dir, false, None);
+        set_password(&mut s, &dir).unwrap();
+        s.new_list("Newer", None);
+        drop(s);
+        std::fs::write(dir.join("library.db"), old).unwrap();
+        let key = crate::vault::unlock(&dir, "a password").unwrap();
+        let s = Store::open(&dir, false, Some(key));
+        assert_eq!(s.data.lists.len(), 2);
+        assert!(!s.to_say.is_empty(), "and says so");
+        assert!(!dir.join("library.db").exists());
+        let kept = copies(&dir);
+        let found = kept.iter().filter(|n| n.starts_with("found-")).count();
+        assert_eq!(found, 1);
+        assert!(kept.iter().all(|n| n.ends_with(".vault")));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_was_there_before_a_restore_is_kept() {
+        for password in [false, true] {
+            let dir = tmp_dir("restore");
+            let mut s = Store::open(&dir, false, None);
+            s.new_list("Before", None);
+            if password {
+                set_password(&mut s, &dir).unwrap();
+            }
+            let mut new = Data::default();
+            new.searches.push("from the backup".into());
+            // Nowhere to put the copy: then nothing is replaced.
+            std::fs::write(dir.join("backups"), "").unwrap();
+            assert!(s.replace_all(new.clone()).is_err());
+            assert_eq!(s.data.lists.len(), 1);
+            std::fs::remove_file(dir.join("backups")).unwrap();
+
+            s.replace_all(new).unwrap();
+            assert_eq!((s.data.lists.len(), s.data.searches.len()), (0, 1));
+            let copy = std::fs::read_dir(dir.join("backups")).unwrap();
+            let copy = copy.flatten().next().unwrap().path();
+            let raw = std::fs::read(&copy).unwrap();
+            assert_eq!(raw.windows(6).any(|w| w == b"Before"), !password);
+            // And it can be restored in turn.
+            let text = backups::read(&copy, s.key().as_ref()).unwrap();
+            s.replace_all(crate::import::parse_backup_json(&text).unwrap())
+                .unwrap();
+            drop(s);
+            let key = password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            let s = Store::open(&dir, false, key);
+            assert_eq!(s.data.lists[0].name, "Before");
+            let kept = copies(&dir);
+            let before = kept.iter().filter(|n| n.starts_with("before-restore"));
+            assert_eq!(before.count(), 2);
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Runs SQL on a library that isn't open.
+    fn sql(dir: &Path, text: &str) {
+        let c = rusqlite::Connection::open(dir.join("library.db")).unwrap();
+        c.execute_batch(text).unwrap();
+    }
+
+    #[test]
+    fn one_bad_setting_costs_only_itself() {
+        let dir = tmp_dir("badset");
+        let mut s = Store::open(&dir, false, None);
+        s.data.settings.theme = "nord".into();
+        s.data.settings.proxy = "socks5h://127.0.0.1:9050".into();
+        s.data.settings.strict_server_only = true;
+        s.data.settings.keep_history = false;
+        s.data.settings.dl.height = 720;
+        s.touch();
+        s.save_if_needed(true);
+        drop(s);
+        let set = |key: &str, value: &str| {
+            sql(
+                &dir,
+                &format!("UPDATE settings SET value = json_set(value, '$.{key}', json('{value}')) WHERE key = 'app'"),
+            )
+        };
+        for (key, value) in [
+            ("zoom", "null"),
+            ("zoom", "1e300"),
+            ("quality", "\"best\""),
+            ("dl.container", "4"),
+        ] {
+            set(key, value);
+            let mut s = Store::open(&dir, false, None);
+            let st = &s.data.settings;
+            assert_eq!(st.theme, "nord", "{key}: {value}");
+            assert_eq!(st.proxy, "socks5h://127.0.0.1:9050");
+            assert!(st.strict_server_only && !st.keep_history);
+            assert_eq!((st.zoom, st.quality, st.dl.height), (1.0, 1080, 720));
+            assert!(!s.to_say.is_empty(), "and it is said");
+            assert!(s.to_say[0].contains(key));
+            s.save_if_needed(true);
+            drop(s);
+            let again = Store::open(&dir, false, None);
+            assert!(again.to_say.is_empty(), "but only once");
+            assert_eq!(again.data.settings.theme, "nord");
+        }
+        let c = rusqlite::Connection::open(dir.join("library.db")).unwrap();
+        let copy: String = c
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'app-unread'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(copy.contains("\"container\":4"), "what was there is kept");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_never_less_private() {
+        for (json, all) in [
+            (r#"{"proxy": 9050, "theme": "nord"}"#, false),
+            (r#"{"proxy": null, "theme": "nord"}"#, false),
+            (r#"{"proxy": "socks5h://127.0.0.1:90"#, true),
+            ("7", true),
+            ("", true),
+        ] {
+            let (s, bad) = Settings::read(json);
+            assert!(!bad.is_empty());
+            assert!(
+                crate::net::validate_proxy(&s.proxy).is_err(),
+                "{json} became {:?}",
+                s.proxy
+            );
+            assert_eq!(s.strict_server_only && !s.keep_history, all, "{json}");
+            assert_eq!(s.lock_after > 0, all, "{json}");
+        }
+        let (s, _) = Settings::read(
+            r#"{"strict_server_only": 1, "keep_history": "no", "lock_after": -1, "discord": 0}"#,
+        );
+        assert!(s.strict_server_only && !s.keep_history && !s.discord);
+        assert_eq!((s.lock_after, s.proxy.as_str()), (5, ""));
+        // Nothing is wrong with what isn't there.
+        assert_eq!(Settings::read("{}"), (Settings::default(), Vec::new()));
+    }
+
+    #[test]
+    fn profiles_come_back_when_their_list_is_damaged() {
+        let dir = tmp_dir("badacc");
+        let other = two_profiles(&dir);
+        let list = dir.join("accounts.json");
+        let good = std::fs::read_to_string(&list).unwrap();
+        let bad_tint = good.replacen("\"tint\": 1", "\"tint\": -1", 1);
+        assert_ne!(good, bad_tint);
+        for damaged in [&bad_tint, "{ \"active\": \"acc", "", "[]", "null"] {
+            std::fs::write(&list, damaged).unwrap();
+            let mut s = Store::open(&dir, false, None);
+            let ids: Vec<_> = s.accounts.iter().map(|a| a.id.clone()).collect();
+            assert_eq!(ids, ["default".to_string(), other.clone()], "{damaged}");
+            assert_eq!(s.accounts[1].name, "Other", "{damaged}");
+            assert!(!s.to_say.is_empty());
+            s.switch_account(&other);
+            assert_eq!(s.data.lists[0].name, "Theirs");
+            drop(s);
+            if !damaged.is_empty() {
+                let copy = std::fs::read_to_string(dir.join("accounts.json.unread")).unwrap();
+                assert_eq!(copy, *damaged);
+            }
+            assert!(Store::open(&dir, false, None).to_say.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_list_of_profiles_that_could_not_be_saved_is_tried_again() {
+        let dir = tmp_dir("listagain");
+        let mut s = Store::open(&dir, false, None);
+        let block = in_the_way(&dir.join("accounts.json"));
+        s.create_account("Other", 1, "");
+        assert!(s.trouble().is_some() && s.waiting());
+        std::fs::remove_dir(block).unwrap();
+        s.save_if_needed(true);
+        assert!(s.trouble().is_none());
+        drop(s);
+        assert_eq!(Store::open(&dir, false, None).accounts.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_library_goes_on_with_what_is_left() {
+        for password in [false, true] {
+            let dir = tmp_dir("mend");
+            let mut s = Store::open(&dir, false, None);
+            for i in 0..200 {
+                s.toggle_sub(Sub {
+                    id: format!("UC{i}"),
+                    ..Default::default()
+                });
+            }
+            s.searched("a word");
+            assert!(s.all_saved());
+            drop(s);
+            sql(&dir, "DROP TABLE searches;");
+            if password {
+                // The encrypted one holds the same damage.
+                let new = crate::vault::prepare(&dir, "a password", &Default::default()).unwrap();
+                crate::db::seal_dir(&dir, &new.key).unwrap();
+                new.save(&dir).unwrap();
+                crate::db::drop_readable(&dir).unwrap();
+            }
+            let key = || password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            let mut s = Store::open(&dir, false, key());
+            assert_eq!(s.closed(), Some(&Trouble::Damaged));
+            assert_eq!(s.data.subs.len(), 200, "what can be read is shown");
+            s.mend(None).unwrap();
+            assert!(!s.unsaved());
+            s.new_list("After", None);
+            drop(s);
+            let kept = std::fs::read_dir(dir.join("backups")).unwrap().count();
+            assert!(kept > 0, "the damaged file is kept");
+            let s = Store::open(&dir, false, key());
+            assert!(!s.unsaved());
+            assert_eq!((s.data.subs.len(), s.data.lists.len()), (200, 1));
+            assert_eq!(dir.join("library.db").exists(), !password);
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    fn copies(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir.join("backups"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_copy_a_day_is_kept_and_can_take_the_place_of_a_lost_library() {
+        for password in [false, true] {
+            let dir = tmp_dir("daily");
+            let mut s = Store::open(&dir, false, None);
+            s.new_list("Mine", None);
+            s.data.settings.proxy = "socks5h://127.0.0.1:9050".into();
+            s.touch();
+            assert!(s.all_saved());
+            drop(s);
+            assert!(copies(&dir).is_empty(), "nothing in it yet");
+            // Older ones, of which the oldest have to go.
+            std::fs::create_dir_all(dir.join("backups")).unwrap();
+            for day in 10..17 {
+                let old = dir.join(format!("backups/library-2020-01-{day}-101500-1.json"));
+                std::fs::write(old, "{}").unwrap();
+            }
+            for _ in 0..3 {
+                drop(Store::open(&dir, false, None));
+            }
+            let names = copies(&dir);
+            assert_eq!(names.len(), 5, "{names:?}");
+            assert_eq!(names.iter().filter(|n| n.contains("-2020-")).count(), 4);
+            assert!(names[0].contains("2020-01-13"), "{names:?}");
+            let mut file = "library.db";
+            if password {
+                let mut s = Store::open(&dir, false, None);
+                set_password(&mut s, &dir).unwrap();
+                drop(s);
+                file = "library.vault";
+                assert!(copies(&dir).iter().all(|n| n.ends_with(".vault")));
+                for e in std::fs::read_dir(dir.join("backups")).unwrap().flatten() {
+                    let raw = std::fs::read(e.path()).unwrap();
+                    assert!(!raw.windows(4).any(|w| w == b"Mine" || w == b"9050"));
+                }
+            }
+            let key = || password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            std::fs::remove_file(dir.join(file)).unwrap();
+            let mut s = Store::open(&dir, false, key());
+            assert_eq!(s.closed(), Some(&Trouble::Missing));
+            assert!(s.proxy_lost(), "nobody knows whether there was one");
+            assert!(!dir.join(file).exists(), "nothing begins without asking");
+            let (copy, day) = s.newest_copy().unwrap();
+            assert!(day.starts_with("20") && !day.starts_with("2020"), "{day}");
+            s.mend(Some(&copy)).unwrap();
+            assert_eq!(s.data.lists[0].name, "Mine");
+            assert_eq!(s.data.settings.proxy, "socks5h://127.0.0.1:9050");
+            drop(s);
+            let s = Store::open(&dir, false, key());
+            assert!(!s.unsaved());
+            assert_eq!(s.data.lists[0].name, "Mine");
+            drop(s);
+            if password {
+                let mut s = Store::open(&dir, false, key());
+                s.remove_password().unwrap();
+                assert!(copies(&dir).iter().all(|n| n.ends_with(".json")));
+                assert!(s.newest_copy().is_some());
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn what_is_deleted_from_the_history_goes_from_the_copies_too() {
+        for password in [false, true] {
+            let dir = tmp_dir("forget");
+            let mut s = Store::open(&dir, false, None);
+            for id in ["aaaaaaaaaaa", "bbbbbbbbbbb"] {
+                s.saw(
+                    &Video {
+                        id: id.into(),
+                        ..Default::default()
+                    },
+                    5.0,
+                );
+            }
+            s.searched("first word");
+            s.searched("second word");
+            s.new_list("Mine", None);
+            if password {
+                set_password(&mut s, &dir).unwrap();
+            }
+            drop(s);
+            let key = || password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            drop(Store::open(&dir, false, key()));
+            let copy = || {
+                let name = &copies(&dir)[0];
+                let text = backups::read(&dir.join("backups").join(name), key().as_ref());
+                crate::import::parse_backup_json(&text.unwrap()).unwrap()
+            };
+            assert_eq!((copy().history.len(), copy().searches.len()), (2, 2));
+            let mut s = Store::open(&dir, false, key());
+            s.forget_seen("aaaaaaaaaaa");
+            s.remove_search("first word");
+            drop(s);
+            let c = copy();
+            assert_eq!(c.history.len(), 1);
+            assert_eq!(c.history[0].video.id, "bbbbbbbbbbb");
+            assert_eq!(c.searches, ["second word"]);
+            let mut s = Store::open(&dir, false, key());
+            s.clear_history();
+            assert!(s.all_saved());
+            assert!(copy().history.is_empty() && copy().searches.is_empty());
+            assert_eq!(copy().lists.len(), 1, "the rest stays");
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The app asks for `closed` after every switch, and says what it finds.
+    #[test]
+    fn a_profile_that_cannot_be_opened_is_known_after_switching() {
+        let dir = tmp_dir("blockedprofile");
+        let mut s = Store::open(&dir, false, None);
+        s.new_list("Mine", None);
+        let other = s.create_account("Other", 1, "");
+        let file = account_dir(&dir, &other).join("library.db");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        s.switch_account(&other);
+        assert!(matches!(s.closed(), Some(Trouble::Blocked(_))));
+        s.switch_account("default");
+        assert_eq!(s.closed(), None);
+        assert_eq!(s.data.lists[0].name, "Mine");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -664,6 +664,9 @@ impl App {
                 _ if !s.discord || !ready => {
                     "Your profile says \u{201c}Watching\u{201d} and the title of the video".into()
                 }
+                State::On(name) if !s.discord_title => {
+                    format!("Connected as {name}. It says that you watch, not what.")
+                }
                 State::Waiting => "Shows once a video plays".into(),
                 State::NoDiscord => "Discord isn't running. HomeTube keeps looking.".into(),
                 State::On(name) => format!("Connected as {name}"),
@@ -680,24 +683,29 @@ impl App {
                 return;
             }
             if ready && !matches!(state, State::Refused(_)) {
-                toggle_grid(
-                    ui,
-                    &pal,
-                    &mut [
+                let mut parts = vec![(
+                    "Title",
+                    "Otherwise only that you're watching",
+                    &mut s.discord_title,
+                )];
+                // These would say what it is without the title too.
+                if *parts[0].2 {
+                    parts.extend([
                         (
                             "Thumbnail",
                             "The picture of the video",
                             &mut s.discord_picture,
                         ),
                         ("Channel", "Its name and picture", &mut s.discord_channel),
-                        ("Time", "How far the video is", &mut s.discord_time),
                         (
                             "Invidious links",
                             "A button that opens the video there",
                             &mut s.discord_link,
                         ),
-                    ],
-                );
+                    ]);
+                }
+                parts.push(("Time", "How far the video is", &mut s.discord_time));
+                toggle_grid(ui, &pal, &mut parts);
                 return;
             }
             // Discord shows nothing from an app it doesn't know, so that is needed once.
@@ -1580,7 +1588,10 @@ impl App {
                 &pal,
             );
             if b[0].clicked() && !busy {
-                self.import_job = Some(Fetch::run(ui.ctx(), crate::import::pick_restore_backup));
+                let key = self.store.key();
+                self.import_job = Some(Fetch::run(ui.ctx(), move || {
+                    crate::import::pick_restore_backup(key)
+                }));
             }
             if b[1].clicked() {
                 job = Some((

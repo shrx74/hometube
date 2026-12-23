@@ -2,6 +2,7 @@
 //! HomeTube JSON), playlists, and full library backups.
 
 use crate::store::{Data, List, Sub};
+use crate::vault::Key;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::Path;
@@ -322,28 +323,119 @@ pub fn export_playlists_json(lists: &[List]) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Stands in every backup, so that no other file is taken for one.
+const BACKUP: u64 = 1;
+
 pub fn export_backup_json(data: &Data) -> Result<String, String> {
-    serde_json::to_string_pretty(data).map_err(|e| e.to_string())
+    #[derive(serde::Serialize)]
+    struct Marked<'a> {
+        hometube_backup: u64,
+        #[serde(flatten)]
+        data: &'a Data,
+    }
+    serde_json::to_string_pretty(&Marked {
+        hometube_backup: BACKUP,
+        data,
+    })
+    .map_err(|e| e.to_string())
 }
 
+/// Reads a backup, and nothing else: restoring replaces everything with what is in it.
 pub fn parse_backup_json(content: &str) -> Result<Data, String> {
-    serde_json::from_str::<Data>(content.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("That backup file couldn't be read: {e}"))
+    let other = "That isn't a HomeTube backup, so nothing was changed.";
+    let v: Value = serde_json::from_str(content.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("{other} ({e})"))?;
+    let has = |key: &str| v.get(key).is_some_and(Value::is_array);
+    match v.get("hometube_backup").and_then(Value::as_u64) {
+        Some(n) if n > BACKUP => {
+            return Err("That backup is from a newer HomeTube. Update this one first.".into())
+        }
+        Some(_) => {}
+        // Up to 0.2.0 backups had no mark, but always all of these.
+        None if v.get("settings").is_some_and(Value::is_object)
+            && ["subs", "history", "liked", "later", "lists"]
+                .into_iter()
+                .all(has) => {}
+        None if has("subscriptions") => {
+            return Err(
+                "That file has only subscriptions in it, not a whole backup. Use Import for it."
+                    .into(),
+            )
+        }
+        None if has("playlists") => {
+            return Err("That file has only playlists in it, not a whole backup.".into())
+        }
+        None => return Err(other.into()),
+    }
+    Ok(crate::db::read_json(v))
 }
 
-/// Sanitizes an imported backup before applying it: strips invalid video IDs and non-HTTP
-/// avatars, and overwrites sensitive settings with `current`'s values. Returns labels for
-/// each sensitive category that differed from `current`.
+/// What is in a library, for comparing two before one takes the other's place.
+pub fn contents(d: &Data) -> String {
+    use crate::util::count;
+    [
+        count(d.subs.len(), "subscription"),
+        count(d.lists.len(), "playlist"),
+        format!("{} liked", d.liked.len()),
+        format!("{} to watch later", d.later.len()),
+        format!("{} in the history", d.history.len()),
+        count(d.notes.len(), "note"),
+    ]
+    .join(", ")
+}
+
+/// Whether an id is a file in the download folder. A backup may name any file, and only those
+/// are the app's to open.
+fn is_own_file(id: &str, root: &Path) -> bool {
+    use std::path::Component;
+    let Some(path) = crate::downloads::local_path(id) else {
+        return false;
+    };
+    let plain = path
+        .components()
+        .all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
+    path.is_absolute()
+        && plain
+        && path != root
+        && path.starts_with(root)
+        // A link in there may lead somewhere else. A file that is gone leads nowhere.
+        && (!path.exists() || crate::downloads::path_inside(root, path).is_some())
+}
+
+/// What `sanitize_backup` did, for telling the person.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sifted {
+    /// Settings that stay as they are.
+    pub kept: Vec<&'static str>,
+    /// Videos that can't come along.
+    pub left_out: usize,
+    /// What couldn't be read.
+    pub unread: usize,
+}
+
+/// Sanitizes an imported backup before applying it: strips invalid video IDs, files outside the
+/// download folder `root` and non-HTTP avatars, and overwrites sensitive settings with
+/// `current`'s values.
 pub fn sanitize_backup(
     incoming: &mut crate::store::Data,
     current: &crate::store::Settings,
-) -> Vec<&'static str> {
-    incoming.history.retain(|h| crate::util::is_id(&h.video.id));
-    incoming.liked.retain(|v| crate::util::is_id(&v.id));
-    incoming.later.retain(|v| crate::util::is_id(&v.id));
+    root: &Path,
+) -> Sifted {
+    let mut gone = HashSet::new();
+    let mut fine = |v: &crate::api::Video| {
+        let fine = crate::util::is_id(&v.id) || is_own_file(&v.id, root);
+        if !fine {
+            gone.insert(v.id.clone());
+        }
+        fine
+    };
+    incoming.history.retain(|h| fine(&h.video));
+    incoming.liked.retain(&mut fine);
+    incoming.later.retain(&mut fine);
     for list in &mut incoming.lists {
-        list.videos.retain(|v| crate::util::is_id(&v.id));
+        list.videos.retain(&mut fine);
     }
+    let left_out = gone.len();
     let later: std::collections::HashSet<&str> =
         incoming.later.iter().map(|v| v.id.as_str()).collect();
     incoming
@@ -416,12 +508,29 @@ pub fn sanitize_backup(
     }
     s.discord = current.discord;
     s.discord_app = current.discord_app.clone();
+    s.discord_title = current.discord_title;
     s.discord_picture = current.discord_picture;
     s.discord_channel = current.discord_channel;
     s.discord_time = current.discord_time;
     s.discord_link = current.discord_link;
 
-    kept
+    if s.no_less_private_than(current) {
+        kept.push("stricter privacy switches");
+    }
+
+    // The page with the numbers goes through every day from the first one on.
+    let days = 0..=crate::stats::today() + 1;
+    let before = incoming.stats.len();
+    incoming
+        .stats
+        .retain(|r| days.contains(&r.day) && r.amount.is_finite() && r.amount >= 0.0);
+    let odd = before - incoming.stats.len();
+    let unread = std::mem::take(&mut incoming.unread);
+    Sifted {
+        kept,
+        left_out,
+        unread: unread.settings.len() + unread.things + odd,
+    }
 }
 
 // ---------------------------------------------------------------- file dialog workers (off UI thread)
@@ -456,16 +565,17 @@ pub fn pick_import_subs() -> Result<ImportOutcome, String> {
     Ok(ImportOutcome::Subs(parse_subscriptions(&content)?))
 }
 
-pub fn pick_restore_backup() -> Result<ImportOutcome, String> {
+pub fn pick_restore_backup(key: Option<Key>) -> Result<ImportOutcome, String> {
     let asked = Instant::now();
     let Some(path) = rfd::FileDialog::new()
         .set_title("Restore HomeTube backup")
-        .add_filter("JSON backup", &["json"])
+        // HomeTube's own copies are encrypted while there is a password.
+        .add_filter("HomeTube backup", &["json", "vault"])
         .pick_file()
     else {
         return Err(dialog_closed(asked));
     };
-    let content = read_text(&path)?;
+    let content = crate::backups::read(&path, key.as_ref())?;
     Ok(ImportOutcome::Backup(Box::new(parse_backup_json(
         &content,
     )?)))
@@ -568,6 +678,153 @@ mod tests {
         assert!(pl_json.contains("vid12345678"));
     }
 
+    /// HomeTube's own exports lie next to the backups, and all of them are JSON.
+    #[test]
+    fn only_a_backup_is_taken_for_one() {
+        let subs = vec![Sub {
+            id: "UC1111111111111111111111".into(),
+            name: "One".into(),
+            avatar: String::new(),
+        }];
+        let lists = [List::default()];
+        let refused = |text: &str| parse_backup_json(text).err();
+        let said = refused(&export_subs_json(&subs).unwrap());
+        assert!(said.unwrap_or_default().contains("only subscriptions"));
+        let said = refused(&export_playlists_json(&lists).unwrap());
+        assert!(said.unwrap_or_default().contains("only playlists"));
+        for text in [
+            "{}",
+            "[1, 2]",
+            r#"{"name": "some-website", "version": "1.0"}"#,
+            r#"{"app_version": "0.27", "subscriptions": [{"url": "x", "name": "y"}]}"#,
+            r#"{"settings": {"theme": "nord"}}"#,
+            r#"{"hometube_backup": 2}"#,
+            "not json",
+        ] {
+            assert!(refused(text).is_some(), "{text}");
+        }
+        // Today's, and those from before they had a mark.
+        let data = Data {
+            subs,
+            ..Default::default()
+        };
+        let new = export_backup_json(&data).unwrap();
+        assert_eq!(parse_backup_json(&new).unwrap().subs, data.subs);
+        let old = serde_json::to_string(&data).unwrap();
+        assert_eq!(parse_backup_json(&old).unwrap().subs, data.subs);
+    }
+
+    #[test]
+    fn own_films_and_downloads_come_back() {
+        let root = std::env::temp_dir().join(format!("hometube-own-{}", crate::util::now_ms()));
+        std::fs::create_dir_all(root.join("Trips")).unwrap();
+        std::fs::write(root.join("Trips/Lake.mp4"), "").unwrap();
+        let file = |p: &Path| Video {
+            id: format!("file:{}", p.display()),
+            ..Default::default()
+        };
+        let own = file(&root.join("Trips/Lake.mp4"));
+        let moved = file(&root.join("Bridges [abcdefghijk].mp4"));
+        let odd = [
+            file(Path::new("/etc/passwd")),
+            file(&root.join("../secret.mp4")),
+            file(&root),
+        ];
+        let mut data = Data {
+            later: vec![own.clone(), moved.clone()],
+            liked: odd.iter().cloned().chain([own.clone()]).collect(),
+            lists: vec![List {
+                id: "L".into(),
+                name: "Films".into(),
+                videos: vec![own.clone(), odd[0].clone()],
+            }],
+            notes: vec![crate::store::Note {
+                id: "N".into(),
+                video: own.id.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        data.history = [&own, &moved, &odd[0]]
+            .map(|v| crate::store::Seen {
+                video: v.clone(),
+                ..Default::default()
+            })
+            .to_vec();
+        let text = export_backup_json(&data).unwrap();
+        let mut back = parse_backup_json(&text).unwrap();
+        let sifted = sanitize_backup(&mut back, &Default::default(), &root);
+        assert_eq!(back.history.len(), 2);
+        assert_eq!(back.later, [own.clone(), moved]);
+        assert_eq!(back.liked, std::slice::from_ref(&own));
+        assert_eq!(back.lists[0].videos, [own]);
+        assert_eq!(back.notes.len(), 1);
+        assert_eq!(sifted.left_out, odd.len(), "and the person is told");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_backup_with_odd_numbers_is_no_trouble() {
+        let day = crate::stats::today();
+        let v = serde_json::json!({
+            "hometube_backup": 1,
+            "settings": { "zoom": 1e300, "volume": 1e300, "theme": "nord" },
+            "history": [{ "video": { "id": "abcdefghijk" }, "pos": null, "at": 5 }],
+            "stats": [
+                { "day": day, "kind": "video", "amount": 60.0 },
+                { "day": -9_000_000_000_i64, "kind": "video", "amount": 60.0 },
+                { "day": 9_000_000_000_i64, "kind": "video", "amount": 60.0 },
+            ],
+        });
+        let current = crate::store::Settings {
+            proxy: "socks5h://127.0.0.1:9050".into(),
+            ..Default::default()
+        };
+        let mut data = parse_backup_json(&v.to_string()).unwrap();
+        let sifted = sanitize_backup(&mut data, &current, Path::new("/v"));
+        assert_eq!(sifted.unread, 5);
+        assert_eq!((data.history.len(), data.stats.len()), (1, 1));
+        assert_eq!((data.settings.zoom, data.settings.volume), (1.0, 1.0));
+        // As the next start reads it.
+        let text = serde_json::to_string(&data.settings).unwrap();
+        let (again, bad) = crate::store::Settings::read(&text);
+        assert!(bad.is_empty());
+        assert_eq!((again.proxy, again.theme), (current.proxy, "nord".into()));
+    }
+
+    #[test]
+    fn a_backup_makes_nothing_less_private() {
+        use crate::store::Settings;
+        let strict = Settings {
+            proxy: "socks5h://127.0.0.1:9050".into(),
+            strict_server_only: true,
+            keep_history: false,
+            stats: false,
+            search_suggestions: false,
+            update_check: false,
+            lock_after: 5,
+            ..Default::default()
+        };
+        let mut loose = Data::default();
+        loose.settings.through_server = false;
+        loose.settings.theme = "nord".into();
+        let kept = sanitize_backup(&mut loose, &strict, Path::new("/v")).kept;
+        assert_eq!(kept, ["proxy", "stricter privacy switches"]);
+        let s = &loose.settings;
+        assert_eq!(s.proxy, strict.proxy);
+        assert!(s.strict_server_only && s.through_server);
+        assert!(!s.keep_history && !s.stats && !s.search_suggestions && !s.update_check);
+        assert_eq!((s.lock_after, s.theme.as_str()), (5, "nord"));
+
+        // The other way round the backup's own choices come back.
+        let mut mine = Data {
+            settings: strict.clone(),
+            ..Default::default()
+        };
+        sanitize_backup(&mut mine, &Settings::default(), Path::new("/v"));
+        assert!(mine.settings.strict_server_only && !mine.settings.keep_history);
+    }
+
     #[test]
     fn sanitize_backup_protects_settings_and_strips_unsafe_items() {
         let current = crate::store::Settings {
@@ -635,9 +892,10 @@ mod tests {
             videos: vec![good_vid, bad_vid],
         });
 
-        let kept = sanitize_backup(&mut incoming, &current);
+        let sifted = sanitize_backup(&mut incoming, &current, Path::new("/home/user/Videos"));
+        assert_eq!(sifted.left_out, 1);
         assert_eq!(
-            kept,
+            sifted.kept,
             vec![
                 "server addresses",
                 "proxy",
