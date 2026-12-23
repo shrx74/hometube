@@ -75,6 +75,7 @@ const HELP: &str = "HomeTube, a video front end for your own Invidious server
   --server-files      write the server's Docker setup file, say which folder it is in, and exit";
 
 fn main() -> eframe::Result {
+    net::drop_exceptions();
     let _ = app::LAUNCHED.set(std::time::Instant::now());
     let mut opts = Options {
         frames: 120,

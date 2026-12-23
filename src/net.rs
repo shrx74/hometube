@@ -3,6 +3,9 @@
 //! message, never sent another way.
 
 use crate::store::Settings;
+use std::ffi::OsString;
+use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 use ureq::http::Response;
 use ureq::{Agent, Body};
@@ -366,6 +369,34 @@ fn joined(from: &str, to: &str) -> Option<String> {
     Some(format!("{kind}://{place}{folder}/{to}"))
 }
 
+/// These name places that a proxy isn't used for. They are meant for the computer's own proxy, but
+/// the video engine, ffmpeg and other players would leave out HomeTube's for them too.
+const EXCEPTIONS: [&str; 2] = ["no_proxy", "NO_PROXY"];
+
+static FOR_OTHERS: OnceLock<Vec<(&'static str, OsString)>> = OnceLock::new();
+
+/// Call first of all, before anything else runs that could be reading them.
+pub fn drop_exceptions() {
+    let had = EXCEPTIONS.map(|name| (name, std::env::var_os(name)));
+    for name in EXCEPTIONS {
+        std::env::remove_var(name);
+    }
+    let had = had.into_iter().filter_map(|(n, v)| Some((n, v?)));
+    let _ = FOR_OTHERS.set(had.collect());
+}
+
+/// For a program that has nothing to do with videos: it finds everything as the person set it.
+pub fn with_exceptions(c: &mut Command) {
+    c.envs(FOR_OTHERS.get().into_iter().flatten().cloned());
+}
+
+/// For a program that fetches videos.
+pub fn without_exceptions(c: &mut Command) {
+    for name in EXCEPTIONS {
+        c.env_remove(name);
+    }
+}
+
 /// The proxy for ffmpeg, which goes around every kind but plain HTTP ones: a bridge on this
 /// computer that passes everything on to the real one. `Ok(None)` without a proxy.
 pub fn for_ffmpeg(proxy: &str) -> Result<Option<String>, String> {
@@ -423,6 +454,15 @@ mod tests {
         format!(
             "HTTP/1.1 302 F\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )
+    }
+
+    #[test]
+    fn programs_that_fetch_videos_hear_of_no_exceptions() {
+        let mut c = Command::new("x");
+        c.env("NO_PROXY", "*").env("no_proxy", "*").env("A", "b");
+        without_exceptions(&mut c);
+        let left: Vec<_> = c.get_envs().filter(|(_, v)| v.is_some()).collect();
+        assert_eq!(left.len(), 1);
     }
 
     #[test]

@@ -1095,6 +1095,7 @@ pub fn launch_external(
 
     let program = &start.program;
     let mut c = std::process::Command::new(program);
+    crate::net::without_exceptions(&mut c);
     if let Some(way) = &start.way {
         // Newer parts of VLC only look here.
         for name in ["http_proxy", "https_proxy", "all_proxy"] {

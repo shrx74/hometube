@@ -81,11 +81,10 @@ else:
 print(json.dumps({"id": args[-1][-11:], "title": "From yt-dlp", "channel": "C", "is_live": live, "duration": None if live else 60, "formats": f}))
 '''.replace("GOOGLE", repr(GOOGLE))
 
-# Stands in for another player: fetches what it is given through the proxy it was told about.
+# Stands in for VLC: like the real one (3.0) it goes by these variables and not by its own option.
 PLAYER = r'''#!/usr/bin/env python3
 import os, subprocess, sys
-way = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--http-proxy=")), "")
-env = dict(os.environ, http_proxy=way)
+env = dict(os.environ, http_proxy="" if "no_proxy" in os.environ else os.environ.get("http_proxy", ""))
 url = sys.argv[-1].replace("https://", "http://")
 subprocess.run(["ffmpeg", "-v", "error", "-i", url, "-f", "null", "-t", "1", "-"], env=env, timeout=15)
 '''
@@ -398,6 +397,9 @@ def run(app, spy, name, way, c):
             f"LEAKS_PORT={world.outside}",
             f"LEAKS_TLS={world.tls}",
             f"PATH={d}/bin:{os.environ['PATH']}",
+            # What the computer has set for others doesn't count here.
+            "no_proxy=*",
+            "NO_PROXY=*",
         ]
         try:
             done = subprocess.run(cmd, capture_output=True, text=True, timeout=100)
