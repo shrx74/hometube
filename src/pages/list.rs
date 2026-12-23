@@ -2,14 +2,15 @@
 
 use super::{failed, field_in, holds};
 use crate::api::*;
-use crate::app::{cx, App};
-use crate::store::{List, Note};
+use crate::app::{cx, App, Entry};
+use crate::store::{List, Note, Store};
 use crate::theme::*;
 use crate::util::*;
 use crate::widgets::*;
 use eframe::egui::{self, pos2, vec2, Pos2, Rect, Sense, Stroke, Ui, UiBuilder};
 use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
+use std::collections::HashSet;
 
 const SORTS: [&str; 5] = [
     "Custom order",
@@ -23,45 +24,63 @@ const SORTS: [&str; 5] = [
 const ROW: f32 = 106.0;
 const MIDDLE: f32 = 53.0;
 
-/// What the page of a playlist shows.
-struct Sheet<'a> {
-    title: &'a str,
-    by: &'a str,
-    facts: &'a str,
-    desc: &'a str,
+/// What the page of a playlist shows. Its videos stay where they are, see `videos_of`.
+struct Sheet {
+    title: String,
+    by: String,
+    facts: String,
+    desc: String,
     /// Its id, when it is one of the person's own.
-    mine: Option<&'a str>,
-    videos: &'a [Video],
+    mine: Option<String>,
 }
 
-impl<'a> Sheet<'a> {
+impl Sheet {
     fn is_later(&self) -> bool {
-        self.mine == Some("later")
+        self.mine.as_deref() == Some("later")
     }
 
     /// The id of a playlist the person made, which can be renamed and put in another order.
     /// "Watch later" and "Liked videos" can't.
-    fn made(&self) -> Option<&'a str> {
-        self.mine.filter(|id| *id != "later" && *id != "liked")
+    fn made(&self) -> Option<&str> {
+        self.mine
+            .as_deref()
+            .filter(|id| *id != "later" && *id != "liked")
     }
 
-    fn play(&self, shuffled: bool) -> Option<Act> {
-        let mut queue = self.videos.to_vec();
+    fn play(&self, videos: &[Video], shuffled: bool) -> Option<Act> {
+        let mut queue = videos.to_vec();
         if shuffled {
             shuffle(&mut queue, now_ms() as u64);
         }
         Some(Act::Play {
             video: queue.first()?.clone(),
             queue,
-            title: self.title.into(),
+            title: self.title.clone(),
             start: None,
         })
     }
 }
 
+/// The videos of one of the person's own playlists, or of the one from the server that is open.
+/// They can be thousands, so they are only looked at, not copied for every picture.
+fn videos_of<'a>(store: &'a Store, open: &'a Entry, mine: Option<&str>) -> &'a [Video] {
+    let data = &store.data;
+    match mine {
+        None => open.playlist.ready().map_or(&[], |p| &p.videos),
+        Some("later") => &data.later,
+        Some("liked") => &data.liked,
+        Some(id) => data
+            .lists
+            .iter()
+            .find(|l| l.id == id)
+            .map_or(&[], |l| &l.videos),
+    }
+}
+
 /// The videos that are listed after searching and sorting, and what can be done with them.
 struct Rows {
-    videos: Vec<Video>,
+    /// Their places in the playlist, in the order they are listed.
+    order: Vec<usize>,
     /// What is searched for, in small letters.
     find: String,
     /// The id of the list when its rows can be dragged.
@@ -118,20 +137,21 @@ enum Copied {
 
 fn copied(own: Option<&List>, videos: &[Video]) -> Copied {
     let Some(own) = own else { return Copied::No };
-    let has = |v: &&Video| own.videos.iter().any(|x| x.id == v.id);
+    let there: HashSet<&str> = own.videos.iter().map(|v| &*v.id).collect();
+    let has = |v: &&Video| there.contains(&*v.id);
     match videos.len() - videos.iter().filter(has).count() {
         0 => Copied::Yes(own.id.clone()),
         new => Copied::Behind(new),
     }
 }
 
-/// Puts videos in the order chosen from `SORTS`; they come in the order of the list.
-fn arrange(videos: &mut [Video], sort: usize) {
+/// Puts some of these videos in the order chosen from `SORTS`; they come in the order of the list.
+fn arrange(order: &mut [usize], videos: &[Video], sort: usize) {
     match sort {
-        1 => videos.reverse(),
-        2 => videos.sort_by_key(|v| std::cmp::Reverse(v.length)),
-        3 => videos.sort_by_key(|v| std::cmp::Reverse(v.published)),
-        4 => videos.sort_by_key(|v| v.title.to_lowercase()),
+        1 => order.reverse(),
+        2 => order.sort_by_key(|i| std::cmp::Reverse(videos[*i].length)),
+        3 => order.sort_by_key(|i| std::cmp::Reverse(videos[*i].published)),
+        4 => order.sort_by_cached_key(|i| videos[*i].title.to_lowercase()),
         _ => {}
     }
 }
@@ -212,18 +232,14 @@ impl App {
         entry.playlist.poll();
         match &entry.playlist {
             Load::Ready(p) => {
-                let p = p.clone();
-                self.list_page(
-                    ui,
-                    &Sheet {
-                        title: &p.title,
-                        by: &p.author,
-                        facts: &facts_of(&p),
-                        desc: &p.desc,
-                        mine: None,
-                        videos: &p.videos,
-                    },
-                );
+                let sheet = Sheet {
+                    title: p.title.clone(),
+                    by: p.author.clone(),
+                    facts: facts_of(p),
+                    desc: p.desc.clone(),
+                    mine: None,
+                };
+                self.list_page(ui, &sheet);
             }
             Load::Failed(e) => {
                 let e = e.clone();
@@ -238,18 +254,21 @@ impl App {
         }
     }
 
-    pub(super) fn saved_list(&mut self, ui: &mut Ui, title: &str, id: &str, videos: Vec<Video>) {
-        self.list_page(
-            ui,
-            &Sheet {
-                title,
-                by: "On this computer",
-                facts: &count(videos.len(), "video"),
-                desc: "",
-                mine: Some(id),
-                videos: &videos,
-            },
-        );
+    pub(super) fn saved_list(&mut self, ui: &mut Ui, title: String, id: &str) {
+        let videos = videos_of(&self.store, &self.tabs.now, Some(id));
+        let sheet = Sheet {
+            title,
+            by: "On this computer".into(),
+            facts: count(videos.len(), "video"),
+            desc: String::new(),
+            mine: Some(id.into()),
+        };
+        self.list_page(ui, &sheet);
+    }
+
+    /// The videos of the playlist on this page.
+    fn listed(&self, sheet: &Sheet) -> &[Video] {
+        videos_of(&self.store, &self.tabs.now, sheet.mine.as_deref())
     }
 
     /// A playlist: its cover on the left, its videos on the right.
@@ -276,7 +295,7 @@ impl App {
                 app.list_cover(ui, r, sheet);
                 ui.add_space(16.0);
             }
-            if sheet.videos.is_empty() {
+            if app.listed(sheet).is_empty() {
                 notice(
                     ui,
                     &cx!(app),
@@ -298,14 +317,14 @@ impl App {
         ui.painter().rect_filled(r, round(16.0), pal.card);
         ui.painter()
             .rect_filled(plan.picture, round(12.0), pal.skeleton);
-        let first = sheet
-            .videos
+        let first = self
+            .listed(sheet)
             .first()
             .map(|v| thumb_url(&self.api.base(), &v.id))
             .unwrap_or_default();
         if let Some(t) = self.img.get(&first, 720) {
             picture(ui, plan.picture, &t, round(12.0));
-        } else if sheet.videos.is_empty() {
+        } else if self.listed(sheet).is_empty() {
             let at = plan.picture.center();
             icon(ui.painter(), at, ICON_PLAYLIST_PLAY, 48.0, pal.sub);
         }
@@ -313,12 +332,12 @@ impl App {
         let w = plan.width;
         for (words, look, gap) in [
             (
-                sheet.title,
+                &sheet.title,
                 spec(bold(28.0), pal.text, w, plan.title_lines, 38.0),
                 12.0,
             ),
-            (sheet.by, spec(medium(14.0), pal.text, w, 1, 20.0), 4.0),
-            (sheet.facts, spec(regular(12.0), pal.sub, w, 1, 18.0), 16.0),
+            (&sheet.by, spec(medium(14.0), pal.text, w, 1, 20.0), 4.0),
+            (&sheet.facts, spec(regular(12.0), pal.sub, w, 1, 18.0), 16.0),
         ] {
             at.y += text(ui.painter(), at, words, look).y + gap;
         }
@@ -327,7 +346,7 @@ impl App {
         let lines = ((bottom - at.y) / 20.0).max(0.0) as usize;
         if lines > 0 && !sheet.desc.is_empty() {
             let look = spec(regular(13.0), pal.sub, w, lines, 20.0);
-            text(ui.painter(), at, sheet.desc, look);
+            text(ui.painter(), at, &sheet.desc, look);
         }
     }
 
@@ -339,23 +358,23 @@ impl App {
         };
         let beside = |at: Pos2, label: &str| at + vec2(pill_width(ui, true, label) + 8.0, 0.0);
         let soft = Tone::Soft;
-        let title = sheet.title;
-        let all = || sheet.videos.to_vec();
+        let title = &*sheet.title;
+        let videos = videos_of(&self.store, &self.tabs.now, sheet.mine.as_deref());
         let mut at = at;
-        if !sheet.videos.is_empty() {
+        if !videos.is_empty() {
             if press(at, ICON_PLAY_ARROW, "Play all", Tone::Strong) {
-                self.acts.extend(sheet.play(false));
+                self.acts.extend(sheet.play(videos, false));
             }
             if press(beside(at, "Play all"), ICON_SHUFFLE, "Shuffle", soft) {
-                self.acts.extend(sheet.play(true));
+                self.acts.extend(sheet.play(videos, true));
             }
             at.y += 48.0;
             let folder = crate::downloads::clean_name(title);
             let library = &self.downloads.library;
-            let saved = library.saved_in_folder(&folder, sheet.videos);
-            let (ic, label) = download_label(sheet.videos.len(), saved);
+            let saved = library.saved_in_folder(&folder, videos);
+            let (ic, label) = download_label(videos.len(), saved);
             if press(at, ic, &label, soft) {
-                self.acts.push(Act::Download(all(), title.into()));
+                self.acts.push(Act::Download(videos.to_vec(), title.into()));
             }
             at.y += 48.0;
         }
@@ -367,8 +386,8 @@ impl App {
                 self.acts.push(Act::DeleteList(id.into()));
             }
             at.y += 48.0;
-        } else if sheet.mine.is_none() && !sheet.videos.is_empty() {
-            let (ic, label, act) = match copied(self.store.find_list_by_name(title), sheet.videos) {
+        } else if sheet.mine.is_none() && !videos.is_empty() {
+            let (ic, label, act) = match copied(self.store.find_list_by_name(title), videos) {
                 Copied::Yes(id) => (
                     ICON_PLAYLIST_ADD_CHECK,
                     "Saved to playlists".to_string(),
@@ -386,7 +405,7 @@ impl App {
                 ),
             };
             if press(at, ic, &label, soft) {
-                let save = || Act::SaveRemotePlaylist(title.into(), all());
+                let save = || Act::SaveRemotePlaylist(title.into(), videos.to_vec());
                 self.acts.push(act.unwrap_or_else(save));
             }
             at.y += 48.0;
@@ -420,28 +439,26 @@ impl App {
             let here = |n: &Note| n.video == v.id && n.text.to_lowercase().contains(&find);
             sheet.is_later() && notes.iter().any(here)
         };
-        let mut videos: Vec<Video> = sheet
-            .videos
-            .iter()
-            .filter(|v| holds(v, &find) || noted(v))
-            .cloned()
+        let videos = self.listed(sheet);
+        let mut order: Vec<usize> = (0..videos.len())
+            .filter(|i| holds(&videos[*i], &find) || noted(&videos[*i]))
             .collect();
-        arrange(&mut videos, self.list.sort);
+        arrange(&mut order, videos, self.list.sort);
         // A place in the list only means something while all of it shows in its own order.
         let whole = self.list.sort == 0 && find.is_empty();
         let movable = sheet.made().filter(|_| whole);
         let dragged = self.list.drag.as_ref().map(|(id, _)| id.as_str());
-        let here = dragged.is_some() && dragged == sheet.mine;
+        let here = dragged.is_some() && dragged == sheet.mine.as_deref();
         if here && movable.is_none() {
             self.list.drag = None;
         }
         let rows = Rows {
-            videos,
+            order,
             find,
             movable: movable.map(str::to_string),
             dragging: here && movable.is_some(),
         };
-        let places: Vec<Rect> = (0..rows.videos.len())
+        let places: Vec<Rect> = (0..rows.order.len())
             .map(|i| self.list_row(ui, sheet, &rows, i))
             .collect();
         if self.list.drag.is_some() {
@@ -455,13 +472,18 @@ impl App {
     /// One video, with its place in the list before it and its notes below. Says where it is.
     fn list_row(&mut self, ui: &mut Ui, sheet: &Sheet, rows: &Rows, i: usize) -> Rect {
         let pal = self.pal;
-        let v = &rows.videos[i];
-        let notes = self.row_notes(ui, sheet, rows, v);
+        let Some(v) = self.listed(sheet).get(rows.order[i]) else {
+            return Rect::NOTHING;
+        };
+        let notes = self.row_notes(ui, sheet, rows, &v.id);
         let size = vec2(ui.available_width(), ROW + notes.extra);
-        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+        let r = Rect::from_min_size(ui.cursor().min, size);
         if !ui.is_rect_visible(r) {
+            ui.add_space(size.y);
             return r;
         }
+        let v = &v.clone();
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
         let back = ui.interact(r, ui.scope_id().with(("li", i)), Sense::hover());
         let dragged = rows.dragging && self.list.drag.as_ref().is_some_and(|d| d.1 == i);
         if dragged || (!rows.dragging && back.contains_pointer()) {
@@ -479,14 +501,16 @@ impl App {
                 .max_rect(Rect::from_min_max(r.min + vec2(40.0, 8.0), r.max))
                 .id_salt(("list-row", i)),
         );
-        let pressed = video_row(&mut row, &mut cx!(self), v, 160.0, sheet.mine, false);
+        let mine = sheet.mine.as_deref();
+        let pressed = video_row(&mut row, &mut cx!(self), v, 160.0, mine, false);
         if let Some(p) = draw_notes(ui, r, i, v, &notes, &pal) {
             self.note_pressed(v, p);
         } else if !rows.dragging {
+            let videos = videos_of(&self.store, &self.tabs.now, mine);
             link(&pressed, &pal, &mut self.acts, &v.title, || Act::Play {
                 video: v.clone(),
-                queue: rows.videos.clone(),
-                title: sheet.title.into(),
+                queue: rows.order.iter().map(|i| videos[*i].clone()).collect(),
+                title: sheet.title.clone(),
                 start: None,
             });
         }
@@ -494,14 +518,14 @@ impl App {
     }
 
     /// Notes stand under their video, so the row is as tall as they need.
-    fn row_notes(&self, ui: &Ui, sheet: &Sheet, rows: &Rows, v: &Video) -> RowNotes {
+    fn row_notes(&self, ui: &Ui, sheet: &Sheet, rows: &Rows, video: &str) -> RowNotes {
         let all = if sheet.is_later() {
-            self.store.notes_of(&v.id)
+            self.store.notes_of(video)
         } else {
             Vec::new()
         };
         let width = ui.available_width() - 40.0 - 172.0 - 8.0;
-        let fold = egui::Id::unique(("notes-open", &v.id));
+        let fold = egui::Id::unique(("notes-open", video));
         // A search that found one of them shows them.
         let find = &rows.find;
         let found = !find.is_empty() && all.iter().any(|n| n.text.to_lowercase().contains(find));
@@ -634,8 +658,48 @@ mod tests {
         }
     }
 
+    fn sheet(title: &str) -> Sheet {
+        Sheet {
+            title: title.into(),
+            by: String::new(),
+            facts: String::new(),
+            desc: String::new(),
+            mine: None,
+        }
+    }
+
     fn ids(videos: &[Video]) -> String {
         videos.iter().map(|v| v.id.as_str()).collect()
+    }
+
+    #[test]
+    fn every_page_finds_its_own_videos() {
+        let dir = std::env::temp_dir().join(format!("hometube-lists-{}", now_ms()));
+        let mut store = Store::open(&dir, true, None);
+        store.data.later = vec![video("a", "", 0, 0)];
+        store.data.liked = vec![video("b", "", 0, 0)];
+        store.data.lists = ["L1", "L2"]
+            .map(|id| List {
+                id: id.into(),
+                videos: vec![video(&id.to_lowercase(), "", 0, 0)],
+                ..Default::default()
+            })
+            .into();
+        let mut open = Entry::default();
+        for (mine, there) in [
+            (Some("later"), "a"),
+            (Some("liked"), "b"),
+            (Some("L2"), "l2"),
+            (Some("gone"), ""),
+            (None, ""),
+        ] {
+            assert_eq!(ids(videos_of(&store, &open, mine)), there);
+        }
+        open.playlist = Load::Ready(Playlist {
+            videos: vec![video("c", "", 0, 0)],
+            ..Default::default()
+        });
+        assert_eq!(ids(videos_of(&store, &open, None)), "c");
     }
 
     /// Three rows of 100 below each other.
@@ -648,14 +712,14 @@ mod tests {
     #[test]
     fn videos_are_put_in_the_chosen_order() {
         let list = [
-            video("a", "zebra", 10, 300),
-            video("b", "Apple", 30, 100),
-            video("c", "mango", 20, 200),
+            video("a", "Zebra", 10, 300),
+            video("b", "apple", 30, 100),
+            video("c", "Mango", 20, 200),
         ];
         let sorted = |sort: usize| {
-            let mut l = list.to_vec();
-            arrange(&mut l, sort);
-            ids(&l)
+            let mut order = [0, 1, 2];
+            arrange(&mut order, &list, sort);
+            ids(&order.map(|i| list[i].clone()))
         };
         assert_eq!(sorted(0), "abc");
         assert_eq!(sorted(1), "cba");
@@ -694,18 +758,14 @@ mod tests {
 
     #[test]
     fn only_playlists_the_person_made_can_be_changed() {
-        let made = |mine| {
-            Sheet {
-                title: "",
-                by: "",
-                facts: "",
-                desc: "",
-                mine,
-                videos: &[],
-            }
-            .made()
+        let made = |mine: Option<&str>| {
+            let sheet = Sheet {
+                mine: mine.map(str::to_string),
+                ..sheet("")
+            };
+            sheet.made().map(str::to_string)
         };
-        assert_eq!(made(Some("L1")), Some("L1"));
+        assert_eq!(made(Some("L1")), Some("L1".into()));
         for other in [Some("later"), Some("liked"), None] {
             assert_eq!(made(other), None);
         }
@@ -713,23 +773,15 @@ mod tests {
 
     #[test]
     fn an_empty_playlist_plays_nothing() {
-        let mut sheet = Sheet {
-            title: "Trip",
-            by: "",
-            facts: "",
-            desc: "",
-            mine: None,
-            videos: &[],
-        };
-        assert!(sheet.play(false).is_none() && sheet.play(true).is_none());
+        let sheet = sheet("Trip");
+        assert!(sheet.play(&[], false).is_none() && sheet.play(&[], true).is_none());
         let videos = [video("a", "", 0, 0), video("b", "", 0, 0)];
-        sheet.videos = &videos;
         let Some(Act::Play {
             video,
             queue,
             title,
             start,
-        }) = sheet.play(false)
+        }) = sheet.play(&videos, false)
         else {
             panic!("nothing plays");
         };

@@ -198,18 +198,12 @@ impl App {
             Route::History => self.history(ui),
             Route::You => self.you(ui),
             Route::Playlists => self.playlists(ui),
-            Route::Later => {
-                let l = self.store.data.later.clone();
-                self.saved_list(ui, "Watch later", "later", l)
-            }
-            Route::Liked => {
-                let l = self.store.data.liked.clone();
-                self.saved_list(ui, "Liked videos", "liked", l)
-            }
+            Route::Later => self.saved_list(ui, "Watch later".into(), "later"),
+            Route::Liked => self.saved_list(ui, "Liked videos".into(), "liked"),
             Route::List(id) => {
-                let l = self.store.data.lists.iter().find(|l| l.id == id).cloned();
-                match l {
-                    Some(l) => self.saved_list(ui, &l.name, &l.id, l.videos.clone()),
+                let list = self.store.data.lists.iter().find(|l| l.id == id);
+                match list.map(|l| l.name.clone()) {
+                    Some(name) => self.saved_list(ui, name, &id),
                     None => self.acts.push(Act::Go(Route::Playlists)),
                 }
             }
