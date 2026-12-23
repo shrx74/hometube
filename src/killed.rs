@@ -1,6 +1,6 @@
 //! Kills HomeTube more than two hundred times while it is saving into a library of some
-//! megabytes, and looks whether everything is still there. It takes a while and many processors, so it isn't part of the
-//! ordinary tests:
+//! megabytes, and looks whether everything is still there. It takes a while and many processors,
+//! so it isn't part of the ordinary tests:
 //!
 //! ```bash
 //! cargo test --locked killed::saved_things_survive_a_kill -- --ignored --nocapture
