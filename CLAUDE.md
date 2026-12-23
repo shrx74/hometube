@@ -41,29 +41,40 @@ python3 tools/install_test.py                     # install.sh, with nothing rea
 python3 tools/standin.py                          # only the server, to try things by hand
 ```
 
-To show that a change leaves the looks alone, take both sets on the same day, the first one with
-the program from before (`--app`).
+To show that a change leaves the looks alone, take both sets right after each other, as some pages
+go by the time of day, and with nothing else running. Take the first one with the program from
+before (`--app`).
 
 ## Where things are
 
 | | |
 |---|---|
-| Start | `main.rs` (options), `lock.rs` (password page, then the app), `one.rs` (one window) |
-| The app | `app.rs` (state, actions, bars, dialogs), `tabs.rs`, `kept.rs` (tabs that come back) |
-| Shared | `util.rs` (times, numbers, links, private files), `keys.rs` (shortcuts), `focus.rs` (what the keyboard has chosen), `bidi.rs` (Hebrew and Arabic) |
-| Pages | `pages.rs`, `watch.rs`, `settings_ui.rs`, `downloads_ui.rs`, `stats_ui.rs` |
-| Pieces of pages | `widgets.rs`, `rows.rs`, `theme.rs`, `motion.rs`, `scroll.rs`, `notes.rs`, `chat.rs`, `alerts.rs` |
+| Start | `main.rs`, `options.rs` (reads the options), `lock.rs` (password page, then the app), `one.rs` (one window) |
+| The app | `app/` (`state.rs` what it keeps in mind, `actions.rs`, bars, `dialogs/`), `tabs.rs`, `kept.rs` (tabs that come back) |
+| Shared | `util.rs` (times, numbers, links, private files), `locks.rs` (locks that survive a failure), `keys.rs` (shortcuts), `focus.rs` (what the keyboard has chosen), `bidi.rs` (Hebrew and Arabic) |
+| Pages | `pages/`, `watch/`, `settings_ui/`, `downloads_ui/`, `stats_ui.rs` |
+| Pieces of pages | `widgets/`, `rows.rs`, `theme.rs`, `motion.rs`, `scroll.rs`, `notes.rs`, `chat.rs`, `alerts.rs` |
 | Playing | `mpv.rs` (the engine), `stream.rs` (feeds it), `live.rs`, `preview.rs`, `ahead.rs`, `subtitles.rs`, `substyle.rs`, `media.rs` |
 | Every connection | `net.rs` (the one rule for all), `bridge.rs` (keeps mpv, ffmpeg and other players to it) |
 | The internet | `api.rs` (Invidious), `rss.rs`, `images.rs`, `sponsor.rs`, `dearrow.rs`, `updates.rs`, `discord.rs` |
 | Rough treatment | tests only: `fuzz.rs` (random broken input; `FUZZ=5000 cargo test fuzz` tries harder), `killed.rs` (killed while saving; the command is in it) |
-| Other programs | `downloads.rs` (yt-dlp, ffmpeg), `server.rs` (Docker) |
-| Kept on disk | `store.rs` (what the app sees), `db.rs` (SQLite), `vault.rs` (encryption), `backups.rs` (copies it keeps by itself), `careful.rs` (reads what is damaged), `old/` (the layout of every released version, for tests), `import.rs`, `stats.rs`, `profile.rs`, `window.rs` |
+| Other programs | `downloads/` (yt-dlp, ffmpeg), `server.rs` (Docker) |
+| Kept on disk | `store/` (what the app sees), `db/` (SQLite), `vault.rs` (encryption), `backups.rs` (copies it keeps by itself), `careful.rs` (reads what is damaged), `old/` (the layout of every released version, for tests), `import.rs`, `stats.rs`, `profile.rs`, `window.rs` |
 
 - Drawing happens on one thread. Anything slow goes through `Fetch` or `Load` in `api.rs`.
-- Pages don't change things themselves; they push an `Act`, which `carry_out` in `app.rs` does.
+- Pages don't change things themselves; they push an `Act`, which `carry_out` in `app/actions.rs` does.
 - The library is written by a thread of its own that gets `DbOp`s. With a password there is no
   database file, only `library.vault`, encrypted as a whole.
+
+## What clippy refuses
+
+`Cargo.toml` has the list. Tests are free to do the first two.
+
+- `unwrap()` and `expect()`. What comes from outside can always be missing or wrong.
+- A failure passed over in silence. If it really does no harm, `.may_fail("why")` says so.
+- `unsafe` without a `// SAFETY:` line, and an `expect` attribute without a reason.
+- A function of more than 150 lines. What a page decides goes into a function without drawing, with
+  a test; what it draws goes into one function for each part.
 
 ## Style
 
