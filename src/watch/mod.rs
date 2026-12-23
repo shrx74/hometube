@@ -247,3 +247,97 @@ pub struct Held {
     /// It was paused before, and will be again.
     paused: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing(from: f64) -> Watch {
+        Watch {
+            start: from,
+            started: true,
+            ..Default::default()
+        }
+    }
+
+    fn at(pos: f64) -> Status {
+        Status {
+            loaded: true,
+            pos,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_tab_that_gives_its_player_away_goes_on_where_it_was() {
+        let mut w = playing(5.0);
+        w.doze(&at(42.0));
+        assert_eq!(w.place(None), 42.0);
+        // What the player shows now belongs to another tab.
+        w.doze(&at(7.0));
+        assert_eq!(w.place(None), 42.0);
+
+        // It hadn't loaded yet, so the player's place says nothing.
+        let mut w = playing(5.0);
+        w.doze(&Status::default());
+        assert_eq!(w.place(None), 5.0);
+
+        // It never began, or can't be played: there is nothing to go on with.
+        let mut w = Watch::default();
+        w.doze(&at(42.0));
+        assert!(w.asleep.is_none());
+        let mut w = playing(5.0);
+        w.problem = Some("no".into());
+        w.doze(&at(42.0));
+        assert!(w.asleep.is_none());
+    }
+
+    #[test]
+    fn only_a_video_that_another_tab_stopped_goes_on_by_itself() {
+        let mut w = playing(0.0);
+        w.held = true;
+        w.doze(&at(42.0));
+        assert_eq!(w.asleep, Some((42.0, true)));
+        assert!(!w.held);
+
+        // The person paused it.
+        let mut w = playing(0.0);
+        w.doze(&at(42.0));
+        assert_eq!(w.asleep, Some((42.0, false)));
+
+        // One that is over begins again, but not unasked.
+        let mut w = playing(0.0);
+        w.held = true;
+        w.doze(&Status {
+            ended: true,
+            ..at(42.0)
+        });
+        assert_eq!(w.asleep, Some((0.0, false)));
+    }
+
+    #[test]
+    fn a_video_that_has_not_begun_waits_for_its_tab() {
+        let mut w = Watch::default();
+        w.hold(None);
+        assert!(w.held);
+        let mut w = Watch {
+            problem: Some("no".into()),
+            ..Default::default()
+        };
+        w.hold(None);
+        assert!(!w.held);
+    }
+
+    #[test]
+    fn youtube_is_offered_once_and_only_if_it_may_have_the_video() {
+        let mut w = Watch::default();
+        assert!(!w.asks(), "no answer yet");
+        w.details = Load::Ready(Details {
+            ask: true,
+            ..Default::default()
+        });
+        assert!(w.asks());
+        w.agreed = true;
+        assert!(!w.asks());
+    }
+}
