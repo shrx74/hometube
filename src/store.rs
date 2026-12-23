@@ -749,17 +749,33 @@ impl Store {
         self.db.closed()
     }
 
-    /// Begins a new library with what could be read of the damaged one, which is kept.
-    pub fn mend(&mut self) -> Result<(), String> {
-        if self.read_only || self.closed() != Some(&Trouble::Damaged) {
+    /// The newest of HomeTube's own copies, and its day.
+    pub fn newest_copy(&self) -> Option<(PathBuf, String)> {
+        backups::newest(&self.dir, self.key.as_ref())
+    }
+
+    /// Begins a new library, with a copy or with what could be read of the damaged one. That one
+    /// is kept.
+    pub fn mend(&mut self, copy: Option<&Path>) -> Result<(), String> {
+        let can = matches!(self.closed(), Some(Trouble::Damaged | Trouble::Missing));
+        if self.read_only || !can {
             return Err("There is nothing to mend.".into());
         }
+        let mut data = self.data.clone();
+        if let Some(path) = copy {
+            let text = backups::read(path, self.key.as_ref())?;
+            data = crate::import::parse_backup_json(&text)?;
+            if !self.proxy_lost() {
+                data.settings = self.data.settings.clone();
+            }
+        }
         crate::db::put_aside(&self.dir)?;
-        let (db, _) = Db::open(&self.dir, false, self.key.as_ref());
+        let (db, _) = Db::open_new(&self.dir, false, self.key.as_ref());
         self.db = db;
         if self.unsaved() {
             return Err("A new library couldn't be made.".into());
         }
+        self.data = data;
         self.db.send(DbOp::ReplaceAll(Box::new(self.data.clone())));
         self.settings_dirty = false;
         if self.db.flush() {
@@ -2613,8 +2629,10 @@ mod tests {
         assert_eq!(s.data.lists.len(), 2);
         assert!(!s.to_say.is_empty(), "and says so");
         assert!(!dir.join("library.db").exists());
-        let kept = std::fs::read_dir(dir.join("backups")).unwrap().count();
-        assert_eq!(kept, 1);
+        let kept = copies(&dir);
+        let found = kept.iter().filter(|n| n.starts_with("found-")).count();
+        assert_eq!(found, 1);
+        assert!(kept.iter().all(|n| n.ends_with(".vault")));
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2650,8 +2668,9 @@ mod tests {
             let key = password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
             let s = Store::open(&dir, false, key);
             assert_eq!(s.data.lists[0].name, "Before");
-            let copies = std::fs::read_dir(dir.join("backups")).unwrap().count();
-            assert_eq!(copies, 2);
+            let kept = copies(&dir);
+            let before = kept.iter().filter(|n| n.starts_with("before-restore"));
+            assert_eq!(before.count(), 2);
             drop(s);
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -2811,7 +2830,7 @@ mod tests {
             let mut s = Store::open(&dir, false, key());
             assert_eq!(s.closed(), Some(&Trouble::Damaged));
             assert_eq!(s.data.subs.len(), 200, "what can be read is shown");
-            s.mend().unwrap();
+            s.mend(None).unwrap();
             assert!(!s.unsaved());
             s.new_list("After", None);
             drop(s);
@@ -2821,6 +2840,126 @@ mod tests {
             assert!(!s.unsaved());
             assert_eq!((s.data.subs.len(), s.data.lists.len()), (200, 1));
             assert_eq!(dir.join("library.db").exists(), !password);
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    fn copies(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir.join("backups"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_copy_a_day_is_kept_and_can_take_the_place_of_a_lost_library() {
+        for password in [false, true] {
+            let dir = tmp_dir("daily");
+            let mut s = Store::open(&dir, false, None);
+            s.new_list("Mine", None);
+            s.data.settings.proxy = "socks5h://127.0.0.1:9050".into();
+            s.touch();
+            assert!(s.all_saved());
+            drop(s);
+            assert!(copies(&dir).is_empty(), "nothing in it yet");
+            // Older ones, of which the oldest have to go.
+            std::fs::create_dir_all(dir.join("backups")).unwrap();
+            for day in 10..17 {
+                let old = dir.join(format!("backups/library-2020-01-{day}-101500-1.json"));
+                std::fs::write(old, "{}").unwrap();
+            }
+            for _ in 0..3 {
+                drop(Store::open(&dir, false, None));
+            }
+            let names = copies(&dir);
+            assert_eq!(names.len(), 5, "{names:?}");
+            assert_eq!(names.iter().filter(|n| n.contains("-2020-")).count(), 4);
+            assert!(names[0].contains("2020-01-13"), "{names:?}");
+            let mut file = "library.db";
+            if password {
+                let mut s = Store::open(&dir, false, None);
+                set_password(&mut s, &dir).unwrap();
+                drop(s);
+                file = "library.vault";
+                assert!(copies(&dir).iter().all(|n| n.ends_with(".vault")));
+                for e in std::fs::read_dir(dir.join("backups")).unwrap().flatten() {
+                    let raw = std::fs::read(e.path()).unwrap();
+                    assert!(!raw.windows(4).any(|w| w == b"Mine" || w == b"9050"));
+                }
+            }
+            let key = || password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            std::fs::remove_file(dir.join(file)).unwrap();
+            let mut s = Store::open(&dir, false, key());
+            assert_eq!(s.closed(), Some(&Trouble::Missing));
+            assert!(s.proxy_lost(), "nobody knows whether there was one");
+            assert!(!dir.join(file).exists(), "nothing begins without asking");
+            let (copy, day) = s.newest_copy().unwrap();
+            assert!(day.starts_with("20") && !day.starts_with("2020"), "{day}");
+            s.mend(Some(&copy)).unwrap();
+            assert_eq!(s.data.lists[0].name, "Mine");
+            assert_eq!(s.data.settings.proxy, "socks5h://127.0.0.1:9050");
+            drop(s);
+            let s = Store::open(&dir, false, key());
+            assert!(!s.unsaved());
+            assert_eq!(s.data.lists[0].name, "Mine");
+            drop(s);
+            if password {
+                let mut s = Store::open(&dir, false, key());
+                s.remove_password().unwrap();
+                assert!(copies(&dir).iter().all(|n| n.ends_with(".json")));
+                assert!(s.newest_copy().is_some());
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn what_is_deleted_from_the_history_goes_from_the_copies_too() {
+        for password in [false, true] {
+            let dir = tmp_dir("forget");
+            let mut s = Store::open(&dir, false, None);
+            for id in ["aaaaaaaaaaa", "bbbbbbbbbbb"] {
+                s.saw(
+                    &Video {
+                        id: id.into(),
+                        ..Default::default()
+                    },
+                    5.0,
+                );
+            }
+            s.searched("first word");
+            s.searched("second word");
+            s.new_list("Mine", None);
+            if password {
+                set_password(&mut s, &dir).unwrap();
+            }
+            drop(s);
+            let key = || password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            drop(Store::open(&dir, false, key()));
+            let copy = || {
+                let name = &copies(&dir)[0];
+                let text = backups::read(&dir.join("backups").join(name), key().as_ref());
+                crate::import::parse_backup_json(&text.unwrap()).unwrap()
+            };
+            assert_eq!((copy().history.len(), copy().searches.len()), (2, 2));
+            let mut s = Store::open(&dir, false, key());
+            s.forget_seen("aaaaaaaaaaa");
+            s.remove_search("first word");
+            drop(s);
+            let c = copy();
+            assert_eq!(c.history.len(), 1);
+            assert_eq!(c.history[0].video.id, "bbbbbbbbbbb");
+            assert_eq!(c.searches, ["second word"]);
+            let mut s = Store::open(&dir, false, key());
+            s.clear_history();
+            assert!(s.all_saved());
+            assert!(copy().history.is_empty() && copy().searches.is_empty());
+            assert_eq!(copy().lists.len(), 1, "the rest stays");
             drop(s);
             let _ = std::fs::remove_dir_all(&dir);
         }

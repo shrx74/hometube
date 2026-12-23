@@ -2,7 +2,7 @@
 //! so disk I/O never blocks the UI thread, plus lossless one-time migration from `library.json`.
 
 use crate::api::Video;
-use crate::backups::Why;
+use crate::backups::{Forget, Why};
 use crate::store::{BlockedChannel, Data, List, Note, Profile, Seen, Settings, Sub};
 use crate::vault::{self, Key};
 use rusqlite::{params, Connection, OpenFlags};
@@ -22,6 +22,10 @@ const VAULT_FILE: &str = "library.vault";
 const VAULT_BACKUP: &str = "library.json.bak.vault";
 const FOR_LIBRARY: &[u8] = b"hometube library";
 const FOR_BACKUP: &[u8] = b"hometube backup";
+
+/// How the tables are laid out, counted up with every change to them. Up to 0.2.0 there was no
+/// number, which reads as 0.
+const LAYOUT: i64 = 1;
 
 /// A question for the database, answered by the thread that owns it.
 type Ask = Box<dyn FnOnce(&Connection) + Send>;
@@ -109,6 +113,10 @@ pub enum Trouble {
     Blocked(String),
     /// Parts of it can't be read.
     Damaged,
+    /// There is none, but there are copies of one.
+    Missing,
+    /// A newer HomeTube made it, and may have put things in it that this one doesn't know.
+    Newer,
     /// It is encrypted, but the lock that goes with it is gone.
     NoLock,
 }
@@ -181,6 +189,62 @@ fn in_words(e: &rusqlite::Error) -> String {
     }
 }
 
+/// The copies HomeTube keeps of this library by itself. What the person deletes from the
+/// history has to go from them too.
+struct Copies {
+    dir: PathBuf,
+    key: Option<Key>,
+    forget: Forget,
+    since: Option<Instant>,
+}
+
+impl Copies {
+    fn new(dir: &Path, key: Option<&Key>) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            key: key.cloned(),
+            forget: Forget::default(),
+            since: None,
+        }
+    }
+
+    fn daily(&self, data: &Data) {
+        // No room for a copy is no reason to bother anybody; saving itself tells about that.
+        let _ = crate::backups::daily(&self.dir, self.key.as_ref(), data);
+    }
+
+    fn follow(&mut self, op: &DbOp) {
+        let f = &mut self.forget;
+        match op {
+            DbOp::ClearHistory => f.history = true,
+            DbOp::ClearStats => f.stats = true,
+            DbOp::DeleteHistory(id) => {
+                f.videos.insert(id.clone());
+            }
+            DbOp::RemoveSearch(q) => {
+                f.searches.insert(q.clone());
+            }
+            _ => return,
+        }
+        self.since = Some(Instant::now());
+        if self.forget.history || self.forget.stats {
+            self.tidy();
+        }
+    }
+
+    /// Single videos often go one after the other, so that waits for a pause.
+    fn tidy_at(&self) -> Option<Instant> {
+        self.since.map(|t| t + Duration::from_secs(1))
+    }
+
+    fn tidy(&mut self) {
+        if self.since.take().is_some() {
+            let forget = std::mem::take(&mut self.forget);
+            crate::backups::forget(&self.dir, self.key.as_ref(), &forget);
+        }
+    }
+}
+
 /// Changes that couldn't be saved yet, in their order.
 #[derive(Default)]
 struct Waiting(VecDeque<DbOp>);
@@ -216,7 +280,7 @@ impl Waiting {
 
 /// Does one change after the other. One that doesn't go through is tried until it does, and
 /// those after it wait for their turn.
-fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving) {
+fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mut copies: Copies) {
     let mut waiting = Waiting::default();
     let mut all_done = 0;
     // Once the file turns out to be damaged nothing more goes into it.
@@ -247,22 +311,29 @@ fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving) {
     };
     let mut next = Instant::now();
     loop {
-        let op = if waiting.0.is_empty() {
-            rx.recv().ok()
-        } else {
-            match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+        let until = match waiting.0.is_empty() {
+            true => copies.tidy_at(),
+            false => Some(next),
+        };
+        let op = match until {
+            None => rx.recv().ok(),
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(op) => Some(op),
                 Err(mpsc::RecvTimeoutError::Disconnected) => None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    go(&mut conn, &mut waiting, all_done);
-                    next = Instant::now() + AGAIN;
+                    copies.tidy();
+                    if !waiting.0.is_empty() {
+                        go(&mut conn, &mut waiting, all_done);
+                        next = Instant::now() + AGAIN;
+                    }
                     continue;
                 }
-            }
+            },
         };
         match op {
             None | Some(DbOp::Shutdown) => {
                 go(&mut conn, &mut waiting, all_done);
+                copies.tidy();
                 return;
             }
             Some(DbOp::Flush(done)) => {
@@ -270,6 +341,7 @@ fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving) {
             }
             Some(DbOp::Read(ask)) => ask(&conn),
             Some(op) => {
+                copies.follow(&op);
                 all_done += 1;
                 let first = waiting.0.is_empty();
                 if first {
@@ -304,6 +376,17 @@ impl Db {
     /// When `read_only` is true, nothing on disk is created, migrated, or modified.
     /// With a `key` the library is the encrypted one.
     pub fn open(dir: &Path, read_only: bool, key: Option<&Key>) -> (Self, Data) {
+        let exists = [DB_FILE, VAULT_FILE, LEGACY_FILE]
+            .iter()
+            .any(|f| dir.join(f).exists());
+        if !read_only && !exists && crate::backups::any(dir) {
+            return Self::not_used(dir.join(DB_FILE), Trouble::Missing, unknown());
+        }
+        Self::open_new(dir, read_only, key)
+    }
+
+    /// The same, but where nothing is, a new library begins without a question.
+    pub fn open_new(dir: &Path, read_only: bool, key: Option<&Key>) -> (Self, Data) {
         if let Some(key) = key {
             return Self::open_vault(dir, read_only, key);
         }
@@ -318,10 +401,15 @@ impl Db {
         if exists {
             // Looked through before anything is written, not even an empty table.
             let look = open_ro(&path).map_err(|e| Trouble::of(&e));
-            match look.map(|c| view(&c)) {
+            match look.map(|c| (view(&c), is_older(&c))) {
                 Err(t) => return Self::not_used(path, t, unknown()),
-                Ok((data, Some(t))) => return Self::not_used(path, t, data),
-                Ok((data, None)) if read_only => return (Self::without_file(path, None), data),
+                Ok(((data, Some(t)), _)) => return Self::not_used(path, t, data),
+                Ok(((data, None), _)) if read_only => {
+                    return (Self::without_file(path, None), data)
+                }
+                Ok(((data, None), true)) => {
+                    let _ = crate::backups::keep(dir, None, Why::Update, &data);
+                }
                 Ok(_) => {}
             }
         } else if read_only {
@@ -366,7 +454,13 @@ impl Db {
         let (tx, rx) = mpsc::channel::<DbOp>();
         let saving = Arc::new(Saving::default());
         let seen = saving.clone();
-        let worker = std::thread::spawn(move || work(conn, rx, &seen));
+        let copies = Copies::new(dir, None);
+        let first = data.clone();
+        let worker = std::thread::spawn(move || {
+            copies.daily(&first);
+            drop(first);
+            work(conn, rx, &seen, copies);
+        });
 
         (
             Self {
@@ -426,7 +520,11 @@ impl Db {
             return Self::not_used(path, Trouble::Damaged, unknown());
         };
         let (mut data, mut trouble) = view(&conn);
+        let older = is_older(&conn);
         if trouble.is_none() && !read_only {
+            if older {
+                let _ = crate::backups::keep(dir, Some(key), Why::Update, &data);
+            }
             match init_schema(&conn) {
                 Ok(()) => (data, trouble) = view(&conn),
                 Err(e) => trouble = Some(Trouble::of(&e)),
@@ -438,10 +536,12 @@ impl Db {
         let (tx, rx) = mpsc::channel::<DbOp>();
         let (to, key) = (path.clone(), key.clone());
         let folder = dir.to_path_buf();
+        let mut copies = Copies::new(dir, Some(&key));
+        let first = data.clone();
         let saving = Arc::new(Saving::default());
         let seen = saving.clone();
         let worker = std::thread::spawn(move || {
-            let unsealed = still_readable;
+            let unwritten = still_readable || older;
             let mut still_readable = still_readable;
             let mut asked = 0;
             let mut write = |conn: &mut Connection, asked: u64| -> Result<(), String> {
@@ -453,16 +553,22 @@ impl Db {
                 }
                 Ok(())
             };
+            copies.daily(&first);
+            drop(first);
             // When the changes so far have to be in the file.
-            let mut due = unsealed.then(Instant::now);
+            let mut due = unwritten.then(Instant::now);
             loop {
-                let op = match due {
+                let op = match due.into_iter().chain(copies.tidy_at()).min() {
                     None => rx.recv().ok(),
                     Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now()))
                     {
                         Ok(op) => Some(op),
                         Err(mpsc::RecvTimeoutError::Disconnected) => None,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
+                            copies.tidy();
+                            if due.is_none_or(|at| at > Instant::now()) {
+                                continue;
+                            }
                             due = write(&mut conn, asked)
                                 .err()
                                 .map(|_| Instant::now() + AGAIN);
@@ -485,6 +591,7 @@ impl Db {
                             DbOp::UpdateHistoryPos { .. } | DbOp::AddStat(_) => 60,
                             _ => 3,
                         };
+                        copies.follow(&op);
                         asked += 1;
                         if let Err(e) = apply_op(&mut conn, &op) {
                             if is_damage(&e) {
@@ -507,6 +614,7 @@ impl Db {
             if due.is_some() {
                 let _ = write(&mut conn, asked);
             }
+            copies.tidy();
         });
         (
             Self {
@@ -893,21 +1001,39 @@ const TABLES: [&str; 15] = [
     "blocked_keywords",
     "sponsor_allowlist",
 ];
+/// Those that are there in every library with a number.
+const LATER_TABLES: [&str; 2] = ["notes", "stats"];
 
 /// Whether a library is whole. One that is still empty is, too.
 fn examine(conn: &Connection) -> Result<(), Trouble> {
     let look = || -> rusqlite::Result<bool> {
+        let layout = layout_of(conn)?;
+        if layout > LAYOUT {
+            return Ok(true);
+        }
         let tables = tables_in(conn)?;
-        let empty = tables.is_empty() && conn.path().is_none_or(|p| !is_blank(Path::new(p)));
+        let empty =
+            tables.is_empty() && layout == 0 && conn.path().is_none_or(|p| !is_blank(Path::new(p)));
         let said: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-        let all = TABLES.iter().all(|t| tables.contains(*t));
+        let later = LATER_TABLES.iter().filter(|_| layout > 0);
+        let all = TABLES.iter().chain(later).all(|t| tables.contains(*t));
         Ok(said == "ok" && (empty || all))
     };
     match look() {
+        Ok(true) if layout_of(conn).is_ok_and(|l| l > LAYOUT) => Err(Trouble::Newer),
         Ok(true) => Ok(()),
         Ok(false) => Err(Trouble::Damaged),
         Err(e) => Err(Trouble::of(&e)),
     }
+}
+
+fn layout_of(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// Whether an older HomeTube made this library, so that it is about to change.
+fn is_older(conn: &Connection) -> bool {
+    layout_of(conn).is_ok_and(|l| l < LAYOUT) && tables_in(conn).is_ok_and(|t| !t.is_empty())
 }
 
 /// SQLite never leaves a library with nothing at all in its file.
@@ -941,7 +1067,13 @@ fn view(conn: &Connection) -> (Data, Option<Trouble>) {
     }
 }
 
+/// Brings a library to the layout of today, all of it or nothing.
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
+    if layout_of(conn)? == LAYOUT {
+        return Ok(());
+    }
+    use rusqlite::{Transaction, TransactionBehavior::Immediate};
+    let conn = Transaction::new_unchecked(conn, Immediate)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
@@ -1058,7 +1190,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              DELETE FROM feed_meta;",
         )?;
     }
-    Ok(())
+    conn.pragma_update(None, "user_version", LAYOUT)?;
+    conn.commit()
 }
 
 /// Reads rows one by one and counts those that can't be read. A table that isn't there yet has
@@ -2285,5 +2418,108 @@ mod tests {
             remove_db(&path);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Libraries as the released versions wrote them with their own code. 0.1.1 and 0.1.2 had
+    /// the same as 0.1.0.
+    const RELEASED: [(&str, &str); 2] = [
+        ("0.1.0", include_str!("old/library-0.1.0.sql")),
+        ("0.2.0", include_str!("old/library-0.2.0.sql")),
+    ];
+
+    #[test]
+    fn a_library_of_every_released_version_comes_along() {
+        for (version, sql) in RELEASED {
+            for password in [false, true] {
+                let dir = tmp_dir("released");
+                let path = dir.join(DB_FILE);
+                Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+                let key: Option<Key> =
+                    password.then(|| std::sync::Arc::new(zeroize::Zeroizing::new([7; 32])));
+                if let Some(k) = &key {
+                    seal_dir(&dir, k).unwrap();
+                    drop_readable(&dir).unwrap();
+                }
+                for start in 1..=2 {
+                    let (db, d) = Db::open(&dir, false, key.as_ref());
+                    assert_eq!(db.closed(), None, "{version}, start {start}");
+                    assert_eq!(d.settings.proxy, "socks5h://127.0.0.1:9050");
+                    assert_eq!((d.settings.quality, d.settings.volume), (720, 0.5));
+                    assert_eq!(d.settings.theme, "nord");
+                    assert_eq!(d.settings.strict_server_only, version == "0.2.0");
+                    assert_eq!(d.settings.through_server, version == "0.2.0");
+                    assert!(d.unread.settings.is_empty());
+                    let names: Vec<_> = d.subs.iter().map(|s| s.name.as_str()).collect();
+                    assert_eq!(names, ["O'Hara", "Pine & Paper"]);
+                    assert_eq!(d.profiles[0].channels, ["UC2222222222222222222222"]);
+                    assert_eq!((d.history.len(), d.history[0].pos), (2, 45.5));
+                    assert!(d.history[1].watched);
+                    assert_eq!(d.liked[0].title, "Liked \"one\"");
+                    let later: Vec<_> = d.later.iter().map(|v| v.title.as_str()).collect();
+                    assert_eq!(later, ["Later one", "Later two"]);
+                    assert_eq!(d.lists[0].videos.len(), 2);
+                    assert_eq!(d.searches, ["old bridges", "lakes"]);
+                    assert_eq!(d.blocked_channels[0].name, "Loud");
+                    assert_eq!(d.blocked_keywords, ["prank"]);
+                    assert_eq!(d.sponsor_allowlist.len(), 1);
+                    let n = usize::from(version == "0.2.0");
+                    // What this start adds is there at the next one.
+                    let more = if version == "0.2.0" { 0 } else { start - 1 };
+                    assert_eq!((d.notes.len(), d.stats.len()), (n + more, n));
+                    if version != "0.2.0" {
+                        db.send(DbOp::UpsertNote(Note {
+                            id: format!("new{start}"),
+                            ..Default::default()
+                        }));
+                    }
+                    assert_eq!(db.load_feed_cache(&[]).len(), 1, "{version}");
+                    assert!(db.flush());
+                    drop(db);
+                    let names: Vec<_> = std::fs::read_dir(dir.join("backups"))
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.file_name().into_string().unwrap())
+                        .collect();
+                    let before = names.iter().filter(|n| n.starts_with("before-update"));
+                    assert_eq!(before.count(), 1, "one copy from before, not one per start");
+                    assert!(names.iter().all(|n| n.ends_with(".vault") == password));
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    #[test]
+    fn a_library_from_a_newer_version_is_only_shown() {
+        for password in [false, true] {
+            let dir = tmp_dir("newer");
+            let key: Option<Key> =
+                password.then(|| std::sync::Arc::new(zeroize::Zeroizing::new([7; 32])));
+            let (db, _) = Db::open(&dir, false, None);
+            search(&db, "old");
+            db.send(DbOp::Read(Box::new(|c| {
+                c.execute_batch(
+                    "CREATE TABLE of_the_future (a); PRAGMA user_version = 99;
+                     PRAGMA wal_checkpoint(TRUNCATE);",
+                )
+                .unwrap();
+            })));
+            drop(db);
+            let mut path = dir.join(DB_FILE);
+            if let Some(k) = &key {
+                seal_dir(&dir, k).unwrap();
+                drop_readable(&dir).unwrap();
+                path = dir.join(VAULT_FILE);
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let (db, data) = Db::open(&dir, false, key.as_ref());
+            assert_eq!(db.closed(), Some(&Trouble::Newer));
+            assert_eq!(data.searches, ["old"]);
+            search(&db, "new");
+            db.flush();
+            drop(db);
+            assert!(std::fs::read(&path).unwrap() == bytes);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

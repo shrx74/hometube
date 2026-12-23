@@ -3,6 +3,8 @@
 
 use crate::store::Data;
 use crate::vault::{self, Key};
+use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -12,6 +14,10 @@ const FOR_COPY: &[u8] = b"hometube copy";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {
+    /// Once a day, when HomeTube starts.
+    Daily,
+    /// Before a newer HomeTube changed the layout.
+    Update,
     /// Before a backup took the library's place.
     Restore,
     /// A readable library that differed from the encrypted one beside it.
@@ -21,6 +27,8 @@ pub enum Why {
 impl Why {
     fn name(self) -> &'static str {
         match self {
+            Why::Daily => "library",
+            Why::Update => "before-update",
             Why::Restore => "before-restore",
             Why::Found => "found",
         }
@@ -29,7 +37,8 @@ impl Why {
     /// How many of these are kept.
     fn most(self) -> usize {
         match self {
-            Why::Restore | Why::Found => 3,
+            Why::Daily => 5,
+            Why::Update | Why::Restore | Why::Found => 3,
         }
     }
 }
@@ -83,6 +92,118 @@ fn all(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+fn write(path: &Path, key: Option<&Key>, text: &str) -> Result<(), String> {
+    let written = match key {
+        Some(k) => vault::write_whole(path, &vault::seal(k, FOR_COPY, text.as_bytes())),
+        None => vault::write_whole(path, text.as_bytes()),
+    };
+    written.map_err(|e| e.to_string())
+}
+
+fn name_of(path: &Path) -> &str {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or("")
+}
+
+/// The copies that can take the library's place, newest first.
+fn usable(dir: &Path) -> Vec<PathBuf> {
+    let when = |p: &PathBuf| {
+        let name = name_of(p);
+        let at = name.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+        name[at..].to_string()
+    };
+    let mut out = all(dir);
+    out.retain(|p| {
+        [Why::Daily, Why::Update, Why::Restore]
+            .iter()
+            .any(|w| name_of(p).starts_with(w.name()))
+    });
+    out.sort_by_key(|p| std::cmp::Reverse(when(p)));
+    out
+}
+
+pub fn any(dir: &Path) -> bool {
+    !usable(dir).is_empty()
+}
+
+/// The newest copy that can be read, with its day.
+pub fn newest(dir: &Path, key: Option<&Key>) -> Option<(PathBuf, String)> {
+    let fine = |p: &PathBuf| {
+        let text = read(p, key);
+        text.is_ok_and(|t| crate::import::parse_backup_json(&t).is_ok())
+    };
+    let path = usable(dir).into_iter().find(fine)?;
+    let name = name_of(&path);
+    let at = name.find(|c: char| c.is_ascii_digit())?;
+    let day = name.get(at..at + 10)?.to_string();
+    Some((path, day))
+}
+
+/// Keeps a copy of the library as it is when HomeTube starts for the first time in a day.
+pub fn daily(dir: &Path, key: Option<&Key>, data: &Data) -> Result<(), String> {
+    let nothing = data.subs.is_empty()
+        && data.history.is_empty()
+        && data.liked.is_empty()
+        && data.later.is_empty()
+        && data.lists.is_empty();
+    let now = stamp(crate::util::now());
+    let today = format!("{}-{}", Why::Daily.name(), &now[..10]);
+    if nothing || all(dir).iter().any(|p| name_of(p).starts_with(&today)) {
+        return Ok(());
+    }
+    keep(dir, key, Why::Daily, data).map(|_| ())
+}
+
+/// What was deleted from the library and must not live on in the copies.
+#[derive(Default)]
+pub struct Forget {
+    pub history: bool,
+    pub stats: bool,
+    pub videos: HashSet<String>,
+    pub searches: HashSet<String>,
+}
+
+/// Takes it out of every copy.
+pub fn forget(dir: &Path, key: Option<&Key>, what: &Forget) {
+    for path in all(dir) {
+        if name_of(&path).starts_with("unread") {
+            // Nobody can look into these and take out one thing.
+            if what.history {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
+        let Ok(text) = read(&path, key) else {
+            continue;
+        };
+        let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let mut keep_in = |list: &str, keep: &dyn Fn(&Value) -> bool| {
+            let Some(all) = v.get_mut(list).and_then(Value::as_array_mut) else {
+                return false;
+            };
+            let before = all.len();
+            all.retain(keep);
+            all.len() != before
+        };
+        let videos = keep_in("history", &|h| {
+            let id = h["video"]["id"].as_str().unwrap_or_default();
+            !what.history && !what.videos.contains(id)
+        });
+        let searches = keep_in("searches", &|q| {
+            !what.history && !what.searches.contains(q.as_str().unwrap_or_default())
+        });
+        let stats = what.stats && keep_in("stats", &|_| false);
+        if videos || searches || stats {
+            let new = Zeroizing::new(serde_json::to_string_pretty(&v).unwrap_or_default());
+            if new.is_empty() || write(&path, key, &new).is_err() {
+                // Better no copy than one that still knows.
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 /// Keeps a copy of `data`, and lets go of the oldest ones made for the same reason.
 pub fn keep(dir: &Path, key: Option<&Key>, why: Why, data: &Data) -> Result<PathBuf, String> {
     let text = Zeroizing::new(crate::import::export_backup_json(data)?);
@@ -93,20 +214,13 @@ pub fn keep(dir: &Path, key: Option<&Key>, why: Why, data: &Data) -> Result<Path
         .map(|n| folder(dir).join(format!("{base}-{n}.json")))
         .find(|p| !p.exists() && !sealed_name(p).exists())
         .unwrap_or_default();
-    let (path, written) = match key {
-        Some(k) => {
-            let path = sealed_name(&path);
-            let sealed = vault::seal(k, FOR_COPY, text.as_bytes());
-            (path.clone(), vault::write_whole(&path, &sealed))
-        }
-        None => (path.clone(), vault::write_whole(&path, text.as_bytes())),
+    let path = match key {
+        Some(_) => sealed_name(&path),
+        None => path,
     };
-    written.map_err(|e| e.to_string())?;
+    write(&path, key, &text)?;
     let mut same = all(dir);
-    same.retain(|p| {
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        name.starts_with(why.name())
-    });
+    same.retain(|p| name_of(p).starts_with(why.name()));
     let extra = same.len().saturating_sub(why.most());
     for old in &same[..extra] {
         let _ = std::fs::remove_file(old);

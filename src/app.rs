@@ -217,7 +217,7 @@ pub enum Dialog {
     DeleteGroup(String),
     ImportSubs(Vec<Sub>),
     /// The library can't be used, and what can be done about it.
-    Closed(Trouble),
+    Closed(Trouble, Option<(PathBuf, String)>),
     /// What happened to the library. It stays until it is closed.
     Notes(Vec<String>),
     /// A backup, and what of it can't be taken over.
@@ -2653,6 +2653,7 @@ impl App {
         let pal = self.pal;
         let mut keep = true;
         let mut restore = None;
+        let mut mend = None;
         let shown = egui::Modal::new(Id::unique("dialog"))
             .frame(menu_frame(&pal).inner_margin(24))
             .show(ctx, |ui| {
@@ -3078,7 +3079,7 @@ impl App {
                             keep = false;
                         }
                     }
-                    Dialog::Closed(why) => {
+                    Dialog::Closed(why, copy) => {
                         let words = match why {
                             Trouble::Blocked(e) => {
                                 title(ui, "Your library can't be opened");
@@ -3087,6 +3088,14 @@ impl App {
                             Trouble::NoLock => {
                                 title(ui, "Your library can't be opened");
                                 "It is encrypted, but \"lock.json\" is missing from HomeTube's folder. Without that file no password opens it. Put it back if you have a copy, then restart HomeTube. Nothing is saved this time.".into()
+                            }
+                            Trouble::Newer => {
+                                title(ui, "This library is from a newer HomeTube");
+                                "This version would damage it, so it only shows what it can read, and nothing is saved. Get the newest HomeTube to go on.".into()
+                            }
+                            Trouble::Missing => {
+                                title(ui, "Your library is gone");
+                                "Its file isn't in HomeTube's folder any more, but there are backups. You can use the newest one or begin with an empty library. Until you choose, nothing is saved.".into()
                             }
                             Trouble::Damaged => {
                                 title(ui, "Your library is damaged");
@@ -3099,19 +3108,30 @@ impl App {
                             ui.add_space(8.0);
                             note(ui, "Your settings can't be read either, so HomeTube connects to nothing until you have checked the proxy in Settings.", &pal);
                         }
-                        if *why == Trouble::Damaged {
-                            if let Some(yes) = either(ui, "Not now", "Keep what's left", true) {
-                                if yes {
-                                    let said = match self.store.mend() {
-                                        Ok(()) => "Your library is saved again".to_string(),
-                                        Err(e) => e,
-                                    };
-                                    self.toast(&said);
-                                }
+                        let go_on = match why {
+                            Trouble::Damaged => Some("Keep what's left"),
+                            Trouble::Missing => Some("Begin empty"),
+                            _ => None,
+                        };
+                        let Some(go_on) = go_on else {
+                            keep = !ok(ui);
+                            return;
+                        };
+                        if let Some((path, day)) = copy {
+                            ui.add_space(16.0);
+                            let (r, _) = ui.allocate_exact_size(vec2(320.0, 36.0), Sense::hover());
+                            let label = format!("Use the backup from {day}");
+                            let at = pos2(r.right() - pill_width(ui, false, &label), r.top());
+                            if pill(ui, at, None, &label, Tone::Strong, &pal).clicked() {
+                                mend = Some(Some(path.clone()));
                                 keep = false;
                             }
-                        } else {
-                            keep = !ok(ui);
+                        }
+                        if let Some(yes) = either(ui, "Not now", go_on, true) {
+                            if yes {
+                                mend = Some(None);
+                            }
+                            keep = false;
                         }
                     }
                     Dialog::Notes(notes) => {
@@ -3374,12 +3394,22 @@ impl App {
         if let Some((data, kept)) = restore {
             self.restore(ctx, *data, &kept);
         }
+        if let Some(copy) = mend {
+            let before = self.store.data.settings.clone();
+            let done = self.store.mend(copy.as_deref());
+            self.keep_tabs_again();
+            self.adopt_settings(ctx, &before);
+            match done {
+                Ok(()) => self.toast("Your library is saved again"),
+                Err(e) => self.toast(&e),
+            }
+        }
     }
 
     /// Says so if the library that was just opened can't be used.
     fn look_at_library(&mut self) {
         if let Some(why) = self.store.closed() {
-            self.dialog = Some(Dialog::Closed(why.clone()));
+            self.dialog = Some(Dialog::Closed(why.clone(), self.store.newest_copy()));
         }
     }
 
