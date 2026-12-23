@@ -759,7 +759,8 @@ pub fn one_line(srt: &str, room: usize) -> String {
             let end = if i + 1 == pieces.len() {
                 c.end
             } else {
-                c.start + long * done as u64 / total as u64
+                // Counted wide, as a broken file can give times of many thousand years.
+                c.start + (u128::from(long) * done as u128 / total as u128) as u64
             };
             put(at, end, p);
             at = end;
@@ -808,6 +809,17 @@ mod one_line_tests {
         assert_eq!(c[0].text, "Man gets fired, makes it a hundred times worse.");
         assert_eq!((c[0].start, c[0].end), (120, 2240));
         assert_eq!(c[1].text, ">> You need to understand protocol.");
+    }
+
+    #[test]
+    fn times_that_make_no_sense_are_cut_up_like_others() {
+        // Nearly half a million years, and enough words for many parts.
+        let words = "one two three four five six seven eight nine ten ".repeat(200);
+        let srt = format!("1\n00:00:00,000 --> 4294967295:00:00,000\n{words}\n\n");
+        let c = shown(&srt, 24);
+        never_overlaps(&c);
+        assert!(c.len() > 400);
+        assert_eq!(c.last().unwrap().end, 4_294_967_295 * 3_600_000);
     }
 
     #[test]
