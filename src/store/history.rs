@@ -156,7 +156,7 @@ impl Store {
         }
         self.data.searches.retain(|s| s != q);
         self.data.searches.insert(0, q.into());
-        self.data.searches.truncate(40);
+        self.data.searches.truncate(crate::db::SEARCHES);
         self.db
             .send(DbOp::UpsertSearch(q.into(), crate::util::now()));
     }

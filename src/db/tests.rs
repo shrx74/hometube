@@ -317,6 +317,25 @@ fn search(db: &Db, q: &str) {
     db.send(DbOp::UpsertSearch(q.into(), 1));
 }
 
+#[test]
+fn searches_that_no_longer_show_are_deleted() {
+    let dir = tmp_dir("searches");
+    let (db, _) = Db::open(&dir, false, None);
+    for n in 0..60 {
+        db.send(DbOp::UpsertSearch(format!("word {n}"), n));
+    }
+    db.flush();
+    let (send, left) = std::sync::mpsc::channel();
+    db.send(DbOp::Read(Box::new(move |c| {
+        let n = c.query_row("SELECT count(*) FROM searches", [], |r| r.get::<_, i64>(0));
+        send.send(n.unwrap()).unwrap();
+    })));
+    assert_eq!(left.recv().unwrap(), 40);
+    drop(db);
+    assert_eq!(Db::open(&dir, true, None).1.searches[0], "word 59");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// As if the disk was full from now on, or had room again.
 fn full(db: &Db, yes: bool) {
     db.send(DbOp::Read(Box::new(move |c| {

@@ -275,6 +275,13 @@ fn put_search(conn: &Connection, q: &str, at: At) -> rusqlite::Result<()> {
         conn,
         "INSERT OR REPLACE INTO searches (query, used_at) VALUES (?1, ?2)",
         params![q, at],
+    )?;
+    // What no longer shows isn't kept either.
+    run(
+        conn,
+        "DELETE FROM searches WHERE rowid NOT IN
+           (SELECT rowid FROM searches ORDER BY used_at DESC, rowid DESC LIMIT ?1)",
+        [super::SEARCHES as i64],
     )
 }
 

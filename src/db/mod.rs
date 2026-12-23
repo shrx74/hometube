@@ -65,6 +65,9 @@ pub struct FeedMeta {
     pub updated_at: i64,
 }
 
+/// How many past searches are kept.
+pub const SEARCHES: usize = 40;
+
 /// Targeted SQLite write operations executed off the UI thread.
 pub enum DbOp {
     SaveSettings(Box<Settings>),
@@ -104,6 +107,7 @@ pub enum DbOp {
         videos: Vec<Video>,
         now: i64,
     },
+    /// Older ones than the newest `SEARCHES` go.
     UpsertSearch(String, i64),
     RemoveSearch(String),
     SaveFeedCache {
