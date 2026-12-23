@@ -10,6 +10,7 @@ mod write;
 use crate::api::Video;
 use crate::backups::Why;
 use crate::store::{BlockedChannel, Data, Note, Profile, Seen, Settings, Sub};
+use crate::util::MayFail;
 use crate::vault::{self, Key};
 use layout::*;
 pub use read::read_json;
@@ -23,7 +24,7 @@ pub use sealed::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,6 +34,8 @@ use write::*;
 mod tests;
 
 const DB_FILE: &str = "library.db";
+/// What SQLite keeps beside it: changes that aren't in the library itself yet, or not for sure.
+const LOGS: [&str; 3] = ["-journal", "-wal", "-shm"];
 const LEGACY_FILE: &str = "library.json";
 const LEGACY_BACKUP: &str = "library.json.bak";
 
@@ -46,6 +49,10 @@ const FOR_BACKUP: &[u8] = b"hometube backup";
 /// How the tables are laid out, counted up with every change to them. Up to 0.2.0 there was no
 /// number, which reads as 0.
 const LAYOUT: i64 = 1;
+
+const NO_COPY: &str = "the copy is an extra: the new layout comes as a whole or not at all";
+const NO_FOLDER: &str =
+    "without a folder nothing can be opened or saved in it, and that is said then";
 
 /// A question for the database, answered by the thread that owns it.
 type Ask = Box<dyn FnOnce(&Connection) + Send>;
@@ -151,6 +158,11 @@ impl Trouble {
     }
 }
 
+/// One of those `LOGS`.
+fn log_of(library: &Path, end: &str) -> PathBuf {
+    library.with_file_name(format!("{DB_FILE}{end}"))
+}
+
 fn is_damage(e: &rusqlite::Error) -> bool {
     use rusqlite::ErrorCode::*;
     matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
@@ -206,7 +218,7 @@ impl Db {
                     return (Self::without_file(path, None), data)
                 }
                 Ok(((data, None), true)) => {
-                    let _ = crate::backups::keep(dir, None, Why::Update, &data);
+                    crate::backups::keep(dir, None, Why::Update, &data).may_fail(NO_COPY);
                 }
                 Ok(_) => {}
             }
@@ -215,7 +227,7 @@ impl Db {
             return (Self::without_file(path, None), data);
         }
 
-        let _ = crate::lock::private_folder(dir);
+        crate::lock::private_folder(dir).may_fail(NO_FOLDER);
         crate::util::restrict_private_file(&dir.join(LEGACY_BACKUP));
         let needs_migration = !exists && legacy.exists();
         let conn = match open_rw(&path) {
@@ -230,15 +242,16 @@ impl Db {
         };
 
         crate::util::restrict_private_file(&path);
-        crate::util::restrict_private_file(&path.with_file_name(format!("{DB_FILE}-wal")));
-        crate::util::restrict_private_file(&path.with_file_name(format!("{DB_FILE}-shm")));
+        crate::util::restrict_private_file(&log_of(&path, "-wal"));
+        crate::util::restrict_private_file(&log_of(&path, "-shm"));
 
         if needs_migration {
             if let Some(migrated) = parse_legacy_json(&legacy) {
                 if write_all_tx(&conn, &migrated).is_ok() {
                     let backup = dir.join(LEGACY_BACKUP);
                     if !backup.exists() {
-                        let _ = std::fs::rename(&legacy, &backup);
+                        std::fs::rename(&legacy, &backup)
+                            .may_fail("it isn't read again once there is a library.db");
                     }
                     crate::util::restrict_private_file(&backup);
                 }
@@ -250,29 +263,38 @@ impl Db {
             return Self::not_used(path, t, data);
         }
 
-        let (tx, rx) = mpsc::channel::<DbOp>();
+        let work = |rx, saving: &Saving, copies| work(conn, rx, saving, copies);
+        let db = Self::saved_by(path, None, dir, &data, work);
+        (db, data)
+    }
+
+    /// Starts the thread that saves. It begins with the copy of the day.
+    fn saved_by(
+        path: PathBuf,
+        key: Option<&Key>,
+        dir: &Path,
+        data: &Data,
+        work: impl FnOnce(Receiver<DbOp>, &Saving, Copies) + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
         let saving = Arc::new(Saving::default());
         let seen = saving.clone();
-        let copies = Copies::new(dir, None);
+        let copies = Copies::new(dir, key);
         let first = data.clone();
         let worker = std::thread::spawn(move || {
             copies.daily(&first);
             drop(first);
-            work(conn, rx, &seen, copies);
+            work(rx, &seen, copies);
         });
-
-        (
-            Self {
-                path,
-                read_only: false,
-                tx: Some(tx),
-                worker: Some(worker),
-                closed: None,
-                locked: false,
-                saving,
-            },
-            data,
-        )
+        Self {
+            path,
+            read_only: false,
+            tx: Some(tx),
+            worker: Some(worker),
+            closed: None,
+            locked: key.is_some(),
+            saving,
+        }
     }
 
     fn not_used(path: PathBuf, why: Trouble, data: Data) -> (Self, Data) {
@@ -297,7 +319,7 @@ impl Db {
     fn open_vault(dir: &Path, read_only: bool, key: &Key) -> (Self, Data) {
         let path = dir.join(VAULT_FILE);
         if !read_only {
-            let _ = crate::lock::private_folder(dir);
+            crate::lock::private_folder(dir).may_fail(NO_FOLDER);
         }
         let plain = dir.join(DB_FILE);
         // Not encrypted yet, because there was no room for that so far.
@@ -315,14 +337,14 @@ impl Db {
         } else {
             Connection::open_in_memory().map_err(|e| e.to_string())
         };
-        let Ok(mut conn) = conn else {
+        let Ok(conn) = conn else {
             return Self::not_used(path, Trouble::Damaged, unknown());
         };
         let (mut data, mut trouble) = view(&conn);
         let older = is_older(&conn);
         if trouble.is_none() && !read_only {
             if older {
-                let _ = crate::backups::keep(dir, Some(key), Why::Update, &data);
+                crate::backups::keep(dir, Some(key), Why::Update, &data).may_fail(NO_COPY);
             }
             match init_schema(&conn) {
                 Ok(()) => (data, trouble) = view(&conn),
@@ -332,101 +354,16 @@ impl Db {
         if trouble.is_some() || read_only {
             return (Self::without_file(path, trouble), data);
         }
-        let (tx, rx) = mpsc::channel::<DbOp>();
-        let (to, key) = (path.clone(), key.clone());
-        let folder = dir.to_path_buf();
-        let mut copies = Copies::new(dir, Some(&key));
-        let first = data.clone();
-        let saving = Arc::new(Saving::default());
-        let seen = saving.clone();
-        let worker = std::thread::spawn(move || {
-            let unwritten = still_readable || older;
-            let mut still_readable = still_readable;
-            let mut asked = 0;
-            let mut write = |conn: &mut Connection, asked: u64| -> Result<(), String> {
-                write_vault(conn, &to, &key).inspect_err(|e| seen.set(Some(e.clone())))?;
-                seen.set(None);
-                seen.done.store(asked, Ordering::Release);
-                if std::mem::take(&mut still_readable) && read_vault(&to, &key).is_ok() {
-                    let _ = drop_readable(&folder);
-                }
-                Ok(())
-            };
-            copies.daily(&first);
-            drop(first);
-            // When the changes so far have to be in the file.
-            let mut due = unwritten.then(Instant::now);
-            loop {
-                let op = match due.into_iter().chain(copies.tidy_at()).min() {
-                    None => rx.recv().ok(),
-                    Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now()))
-                    {
-                        Ok(op) => Some(op),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            copies.tidy();
-                            if due.is_none_or(|at| at > Instant::now()) {
-                                continue;
-                            }
-                            due = write(&mut conn, asked)
-                                .err()
-                                .map(|_| Instant::now() + AGAIN);
-                            continue;
-                        }
-                    },
-                };
-                match op {
-                    None | Some(DbOp::Shutdown) => break,
-                    Some(DbOp::Flush(done)) => {
-                        if due.is_some() && write(&mut conn, asked).is_ok() {
-                            due = None;
-                        }
-                        let _ = done.send(due.is_none());
-                    }
-                    Some(DbOp::Read(ask)) => ask(&conn),
-                    Some(op) => {
-                        // Where a video is comes every few seconds; the file needn't.
-                        let wait = match op {
-                            DbOp::UpdateHistoryPos { .. } | DbOp::AddStat(_) => 60,
-                            _ => 3,
-                        };
-                        copies.follow(&op);
-                        asked += 1;
-                        if let Err(e) = apply_op(&mut conn, &op) {
-                            if is_damage(&e) {
-                                // What is in memory is spoilt; the file is not.
-                                seen.set(Some(in_words(&e)));
-                                for op in rx {
-                                    if let DbOp::Shutdown = op {
-                                        break;
-                                    }
-                                }
-                                return;
-                            }
-                            *seen.lost.lock() = Some(in_words(&e));
-                        }
-                        let at = Instant::now() + Duration::from_secs(wait);
-                        due = Some(due.map_or(at, |d| d.min(at)));
-                    }
-                }
-            }
-            if due.is_some() {
-                let _ = write(&mut conn, asked);
-            }
-            copies.tidy();
-        });
-        (
-            Self {
-                path,
-                read_only: false,
-                tx: Some(tx),
-                worker: Some(worker),
-                closed: None,
-                locked: true,
-                saving,
-            },
-            data,
-        )
+        let library = Sealed {
+            conn,
+            path: path.clone(),
+            key: key.clone(),
+            unwritten: still_readable || older,
+            still_readable: still_readable.then(|| dir.to_path_buf()),
+        };
+        let work = |rx, saving: &Saving, copies| work_sealed(library, rx, saving, copies);
+        let db = Self::saved_by(path, Some(key), dir, &data, work);
+        (db, data)
     }
 
     /// Asks the thread that owns the encrypted library, and waits for the answer.
@@ -436,7 +373,7 @@ impl Db {
     ) -> Option<T> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.send(DbOp::Read(Box::new(move |c| {
-            let _ = tx.send(f(c));
+            tx.send(f(c)).may_fail(NOBODY_WAITS);
         })));
         rx.recv().ok()
     }
@@ -513,10 +450,11 @@ impl Db {
 impl Drop for Db {
     fn drop(&mut self) {
         if let Some(tx) = self.tx.take() {
-            let _ = tx.send(DbOp::Shutdown);
+            tx.send(DbOp::Shutdown)
+                .may_fail("the thread that saves has ended already");
         }
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            worker.join().may_fail("it has ended either way");
         }
     }
 }

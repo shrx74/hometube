@@ -8,7 +8,9 @@ use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::Receiver;
 
 /// How often saving is tried again while it doesn't work.
-pub(super) const AGAIN: Duration = Duration::from_secs(5);
+const AGAIN: Duration = Duration::from_secs(5);
+
+pub(super) const NOBODY_WAITS: &str = "whoever asked isn't waiting for the answer any more";
 
 /// How the saving goes, as the app sees it.
 #[derive(Default)]
@@ -80,8 +82,9 @@ impl Copies {
     }
 
     pub(super) fn daily(&self, data: &Data) {
-        // No room for a copy is no reason to bother anybody; saving itself tells about that.
-        let _ = crate::backups::daily(&self.dir, self.key.as_ref(), data);
+        crate::backups::daily(&self.dir, self.key.as_ref(), data).may_fail(
+            "no room for a copy is no reason to bother anybody; saving itself tells about that",
+        );
     }
 
     pub(super) fn follow(&mut self, op: &DbOp) {
@@ -149,22 +152,45 @@ impl Waiting {
     }
 }
 
+/// Why there is no change or question to go on with.
+enum Pause {
+    /// It is time for what was waiting.
+    Over,
+    /// The library is being closed.
+    End,
+}
+
+/// Waits for something to do, until a moment if there is one.
+fn next(rx: &Receiver<DbOp>, until: Option<Instant>) -> Result<DbOp, Pause> {
+    let op = match until {
+        None => rx.recv().ok(),
+        Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err(Pause::Over),
+            op => op.ok(),
+        },
+    };
+    match op {
+        None | Some(DbOp::Shutdown) => Err(Pause::End),
+        Some(op) => Ok(op),
+    }
+}
+
 /// Does one change after the other. One that doesn't go through is tried until it does, and
 /// those after it wait for their turn.
 pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mut copies: Copies) {
     let mut waiting = Waiting::default();
     let mut all_done = 0;
     // Once the file turns out to be damaged nothing more goes into it.
-    let stopped = std::cell::Cell::new(false);
-    let go = |conn: &mut Connection, waiting: &mut Waiting, seen: u64| -> bool {
+    let mut stopped = false;
+    let mut go = |conn: &mut Connection, waiting: &mut Waiting, seen: u64| -> bool {
         while let Some(op) = waiting.0.front() {
-            if stopped.get() {
+            if stopped {
                 return false;
             }
             match apply_op(conn, op) {
                 Err(e) if is_damage(&e) => {
                     saving.set(Some(in_words(&e)));
-                    stopped.set(true);
+                    stopped = true;
                     return false;
                 }
                 Err(e) if may_pass(&e) => {
@@ -180,38 +206,31 @@ pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mu
         saving.done.store(seen, Ordering::Release);
         true
     };
-    let mut next = Instant::now();
+    let mut again = Instant::now();
     loop {
         let until = match waiting.0.is_empty() {
             true => copies.tidy_at(),
-            false => Some(next),
+            false => Some(again),
         };
-        let op = match until {
-            None => rx.recv().ok(),
-            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                Ok(op) => Some(op),
-                Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    copies.tidy();
-                    if !waiting.0.is_empty() {
-                        go(&mut conn, &mut waiting, all_done);
-                        next = Instant::now() + AGAIN;
-                    }
-                    continue;
+        match next(&rx, until) {
+            Err(Pause::Over) => {
+                copies.tidy();
+                if !waiting.0.is_empty() {
+                    go(&mut conn, &mut waiting, all_done);
+                    again = Instant::now() + AGAIN;
                 }
-            },
-        };
-        match op {
-            None | Some(DbOp::Shutdown) => {
+            }
+            Err(Pause::End) => {
                 go(&mut conn, &mut waiting, all_done);
                 copies.tidy();
                 return;
             }
-            Some(DbOp::Flush(done)) => {
-                let _ = done.send(go(&mut conn, &mut waiting, all_done));
+            Ok(DbOp::Flush(done)) => {
+                let saved = go(&mut conn, &mut waiting, all_done);
+                done.send(saved).may_fail(NOBODY_WAITS);
             }
-            Some(DbOp::Read(ask)) => ask(&conn),
-            Some(op) => {
+            Ok(DbOp::Read(ask)) => ask(&conn),
+            Ok(op) => {
                 copies.follow(&op);
                 all_done += 1;
                 let first = waiting.0.is_empty();
@@ -219,7 +238,7 @@ pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mu
                     // Not through `push`, which leaves out what isn't worth waiting for.
                     waiting.0.push_back(op);
                     if !go(&mut conn, &mut waiting, all_done) {
-                        next = Instant::now() + AGAIN;
+                        again = Instant::now() + AGAIN;
                         if let Some(op) = waiting.0.pop_back() {
                             waiting.push(op);
                         }
@@ -230,4 +249,93 @@ pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mu
             }
         }
     }
+}
+
+/// An encrypted library: readable in memory, and written to its file as a whole.
+pub(super) struct Sealed {
+    pub(super) conn: Connection,
+    pub(super) path: PathBuf,
+    pub(super) key: Key,
+    /// The file isn't there yet, or has the layout of an older HomeTube.
+    pub(super) unwritten: bool,
+    /// The folder the readable library is still in, because there was no room so far to encrypt it.
+    pub(super) still_readable: Option<PathBuf>,
+}
+
+impl Sealed {
+    /// Writes the file with the first `asked` changes in it. Whether that worked is in `saving`.
+    fn write(&mut self, asked: u64, saving: &Saving) -> bool {
+        if let Err(e) = write_vault(&mut self.conn, &self.path, &self.key) {
+            saving.set(Some(e));
+            return false;
+        }
+        saving.set(None);
+        saving.done.store(asked, Ordering::Release);
+        if let Some(dir) = self.still_readable.take() {
+            if read_vault(&self.path, &self.key).is_ok() {
+                drop_readable(&dir).may_fail("the next start tries it again, and says so");
+            }
+        }
+        true
+    }
+}
+
+/// Does one change after the other in memory, and writes the file a moment after them.
+pub(super) fn work_sealed(
+    mut library: Sealed,
+    rx: Receiver<DbOp>,
+    saving: &Saving,
+    mut copies: Copies,
+) {
+    let mut asked = 0;
+    // When the changes so far have to be in the file.
+    let mut due = library.unwritten.then(Instant::now);
+    loop {
+        let until = due.into_iter().chain(copies.tidy_at()).min();
+        match next(&rx, until) {
+            Err(Pause::Over) => {
+                copies.tidy();
+                if due.is_some_and(|at| at <= Instant::now()) {
+                    let written = library.write(asked, saving);
+                    due = (!written).then(|| Instant::now() + AGAIN);
+                }
+            }
+            Err(Pause::End) => break,
+            Ok(DbOp::Flush(done)) => {
+                if due.is_some() && library.write(asked, saving) {
+                    due = None;
+                }
+                done.send(due.is_none()).may_fail(NOBODY_WAITS);
+            }
+            Ok(DbOp::Read(ask)) => ask(&library.conn),
+            Ok(op) => {
+                copies.follow(&op);
+                asked += 1;
+                if let Err(e) = apply_op(&mut library.conn, &op) {
+                    if is_damage(&e) {
+                        // What is in memory is spoilt; the file is not.
+                        saving.set(Some(in_words(&e)));
+                        while !matches!(next(&rx, None), Err(Pause::End)) {}
+                        return;
+                    }
+                    *saving.lost.lock() = Some(in_words(&e));
+                }
+                let at = Instant::now() + patience(&op);
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+    }
+    if due.is_some() {
+        library.write(asked, saving);
+    }
+    copies.tidy();
+}
+
+/// How long a change may wait for the file. Where a video is comes every few seconds; the file
+/// needn't.
+fn patience(op: &DbOp) -> Duration {
+    Duration::from_secs(match op {
+        DbOp::UpdateHistoryPos { .. } | DbOp::AddStat(_) => 60,
+        _ => 3,
+    })
 }

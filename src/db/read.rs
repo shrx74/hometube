@@ -2,37 +2,128 @@
 
 use super::*;
 use crate::store::List;
+use rusqlite::Row;
 
-/// Reads rows one by one and counts those that can't be read. A table that isn't there yet has
-/// none.
-pub(super) fn rows<T>(
-    conn: &Connection,
-    bad: &mut usize,
-    sql: &str,
-    one: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> Vec<T> {
-    let mut out = Vec::new();
-    let mut read = || -> rusqlite::Result<()> {
-        let mut st = conn.prepare(sql)?;
-        let mut rows = st.query([])?;
-        while let Some(r) = rows.next()? {
-            match one(r) {
-                Ok(t) => out.push(t),
-                Err(_) => *bad += 1,
+/// Reads a library row by row, and counts what can't be read.
+struct Reader<'a> {
+    conn: &'a Connection,
+    bad: usize,
+}
+
+impl Reader<'_> {
+    /// A table that isn't there yet has no rows.
+    fn rows<T>(&mut self, sql: &str, one: impl Fn(&Row<'_>) -> rusqlite::Result<T>) -> Vec<T> {
+        let mut out = Vec::new();
+        let mut read = || -> rusqlite::Result<()> {
+            let mut st = self.conn.prepare(sql)?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                match one(r) {
+                    Ok(t) => out.push(t),
+                    Err(_) => self.bad += 1,
+                }
+            }
+            Ok(())
+        };
+        match read() {
+            Err(e) if e.to_string().starts_with("no such table") => {}
+            Err(_) => self.bad += 1,
+            Ok(()) => {}
+        }
+        out
+    }
+
+    /// The settings, and what else is written as a whole under a name.
+    fn texts(&mut self, data: &mut Data) {
+        // Whatever it is: a text that is damaged isn't a text that isn't there.
+        let rows = self.rows("SELECT key, CAST(value AS BLOB) FROM settings", |r| {
+            let text: Vec<u8> = r.get(1)?;
+            Ok((r.get(0)?, String::from_utf8_lossy(&text).into_owned()))
+        });
+        let mut kept: HashMap<String, String> = rows.into_iter().collect();
+        match kept.remove("app") {
+            Some(json) => {
+                let unread;
+                (data.settings, unread) = Settings::read(&json);
+                if !unread.is_empty() {
+                    data.unread.settings = unread;
+                    data.unread.texts.push(("app-unread", json));
+                }
+            }
+            // Perhaps there were none. Perhaps they are what is damaged.
+            None if self.bad > 0 || examine(self.conn).is_err() => {
+                data.settings = unknown().settings;
+            }
+            None => {}
+        }
+        data.tabs = kept.remove("tabs").unwrap_or_default();
+        if let Some(json) = kept.remove("alerts") {
+            let v = serde_json::from_str(&json).unwrap_or_default();
+            let unread;
+            (data.alerts, unread) = crate::careful::read(&v);
+            if !unread.is_empty() {
+                data.unread.things += unread.len();
+                data.unread.texts.push(("alerts-unread", json));
             }
         }
-        Ok(())
-    };
-    match read() {
-        Err(e) if e.to_string().starts_with("no such table") => {}
-        Err(_) => *bad += 1,
-        Ok(()) => {}
     }
-    out
+
+    /// The groups subscriptions are in, each with its channels.
+    fn groups(&mut self) -> Vec<Profile> {
+        let mut channels: HashMap<String, Vec<String>> = HashMap::new();
+        let members = self.rows(
+            "SELECT profile_id, channel_id FROM profile_subscriptions",
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        );
+        for (group, channel) in members {
+            channels.entry(group).or_default().push(channel);
+        }
+        let mut groups = self.rows(
+            "SELECT id, name, color_idx FROM profiles ORDER BY position ASC, LOWER(name) ASC",
+            |r| {
+                Ok(Profile {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    color_idx: r.get::<_, i64>(2)?.max(0) as usize,
+                    channels: Vec::new(),
+                })
+            },
+        );
+        for g in &mut groups {
+            g.channels = channels.remove(&g.id).unwrap_or_default();
+        }
+        groups
+    }
+
+    fn playlists(&mut self) -> Vec<List> {
+        let mut lists = self.rows(
+            "SELECT id, name FROM playlists ORDER BY created_at DESC",
+            |r| {
+                Ok(List {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    videos: Vec::new(),
+                })
+            },
+        );
+        let videos = self.rows(
+            "SELECT playlist_id, video_json FROM playlist_items ORDER BY playlist_id, position ASC",
+            |r| Ok((r.get::<_, String>(0)?, video_at(r, 1)?)),
+        );
+        let place: HashMap<String, usize> = (lists.iter().enumerate())
+            .map(|(i, l)| (l.id.clone(), i))
+            .collect();
+        for (list, video) in videos {
+            if let Some(l) = place.get(&list).and_then(|i| lists.get_mut(*i)) {
+                l.videos.push(video);
+            }
+        }
+        lists
+    }
 }
 
 /// The video a row holds as text.
-pub(super) fn video_at(r: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Video> {
+fn video_at(r: &Row<'_>, column: usize) -> rusqlite::Result<Video> {
     let text: String = r.get(column)?;
     serde_json::from_str(&text).map_err(|e| {
         let kind = rusqlite::types::Type::Text;
@@ -40,200 +131,98 @@ pub(super) fn video_at(r: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result
     })
 }
 
+fn sub_at(r: &Row<'_>) -> rusqlite::Result<Sub> {
+    Ok(Sub {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        avatar: r.get(2)?,
+    })
+}
+
+fn channel_at(r: &Row<'_>) -> rusqlite::Result<BlockedChannel> {
+    Ok(BlockedChannel {
+        id: r.get(0)?,
+        name: r.get(1)?,
+    })
+}
+
+fn seen_at(r: &Row<'_>) -> rusqlite::Result<Seen> {
+    Ok(Seen {
+        video: video_at(r, 0)?,
+        pos: r.get(1)?,
+        watched: r.get::<_, i64>(2)? != 0,
+        at: r.get(3)?,
+    })
+}
+
+fn note_at(r: &Row<'_>) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: r.get(0)?,
+        video: r.get(1)?,
+        at: r.get(2)?,
+        text: r.get(3)?,
+        made: r.get(4)?,
+    })
+}
+
+fn stat_at(r: &Row<'_>) -> rusqlite::Result<crate::stats::Row> {
+    Ok(crate::stats::Row {
+        day: r.get(0)?,
+        kind: r.get(1)?,
+        key: r.get(2)?,
+        name: r.get(3)?,
+        amount: r.get(4)?,
+    })
+}
+
 /// All that can be read, and how many things can't.
 pub(super) fn load_all(conn: &Connection) -> (Data, usize) {
     let mut data = Data::default();
-    let mut bad = 0;
-
-    // Whatever it is: a text that is damaged isn't a text that isn't there.
-    let mut kept: HashMap<String, String> = rows(
-        conn,
-        &mut bad,
-        "SELECT key, CAST(value AS BLOB) FROM settings",
-        |r| {
-            let text: Vec<u8> = r.get(1)?;
-            Ok((r.get(0)?, String::from_utf8_lossy(&text).into_owned()))
-        },
-    )
-    .into_iter()
-    .collect();
-    match kept.remove("app") {
-        Some(json) => {
-            let unread;
-            (data.settings, unread) = Settings::read(&json);
-            if !unread.is_empty() {
-                data.unread.settings = unread;
-                data.unread.texts.push(("app-unread", json));
-            }
-        }
-        // Perhaps there were none. Perhaps they are what is damaged.
-        None if bad > 0 || examine(conn).is_err() => data.settings = unknown().settings,
-        None => {}
-    }
-    data.tabs = kept.remove("tabs").unwrap_or_default();
-    if let Some(json) = kept.remove("alerts") {
-        let v = serde_json::from_str(&json).unwrap_or_default();
-        let unread;
-        (data.alerts, unread) = crate::careful::read(&v);
-        if !unread.is_empty() {
-            data.unread.things += unread.len();
-            data.unread.texts.push(("alerts-unread", json));
-        }
-    }
-
-    data.subs = rows(
-        conn,
-        &mut bad,
+    let mut from = Reader { conn, bad: 0 };
+    // First of all: what can't be read in there says something about the settings.
+    from.texts(&mut data);
+    data.subs = from.rows(
         "SELECT channel_id, name, avatar FROM subscriptions ORDER BY LOWER(name) ASC",
-        |r| {
-            Ok(Sub {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                avatar: r.get(2)?,
-            })
-        },
+        sub_at,
     );
-
-    let mut profile_map: HashMap<String, Vec<String>> = HashMap::new();
-    for (pid, cid) in rows(
-        conn,
-        &mut bad,
-        "SELECT profile_id, channel_id FROM profile_subscriptions",
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-    ) {
-        profile_map.entry(pid).or_default().push(cid);
-    }
-    data.profiles = rows(
-        conn,
-        &mut bad,
-        "SELECT id, name, color_idx FROM profiles ORDER BY position ASC, LOWER(name) ASC",
-        |r| {
-            Ok(Profile {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                color_idx: r.get::<_, i64>(2)?.max(0) as usize,
-                channels: Vec::new(),
-            })
-        },
-    );
-    for p in &mut data.profiles {
-        p.channels = profile_map.remove(&p.id).unwrap_or_default();
-    }
-
-    data.history = rows(
-        conn,
-        &mut bad,
+    data.profiles = from.groups();
+    data.history = from.rows(
         "SELECT video_json, pos, watched, at FROM history ORDER BY at DESC LIMIT 3000",
-        |r| {
-            Ok(Seen {
-                video: video_at(r, 0)?,
-                pos: r.get(1)?,
-                watched: r.get::<_, i64>(2)? != 0,
-                at: r.get(3)?,
-            })
-        },
+        seen_at,
     );
-    data.liked = rows(
-        conn,
-        &mut bad,
-        "SELECT video_json FROM liked ORDER BY added_at DESC",
-        |r| video_at(r, 0),
-    );
-    data.later = rows(
-        conn,
-        &mut bad,
+    data.liked = from.rows("SELECT video_json FROM liked ORDER BY added_at DESC", |r| {
+        video_at(r, 0)
+    });
+    data.later = from.rows(
         "SELECT video_json FROM watch_later ORDER BY added_at DESC",
         |r| video_at(r, 0),
     );
-
-    data.lists = rows(
-        conn,
-        &mut bad,
-        "SELECT id, name FROM playlists ORDER BY created_at DESC",
-        |r| {
-            Ok(List {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                videos: Vec::new(),
-            })
-        },
-    );
-    let place: HashMap<String, usize> = data
-        .lists
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (l.id.clone(), i))
-        .collect();
-    for (list, video) in rows(
-        conn,
-        &mut bad,
-        "SELECT playlist_id, video_json FROM playlist_items ORDER BY playlist_id, position ASC",
-        |r| Ok((r.get::<_, String>(0)?, video_at(r, 1)?)),
-    ) {
-        if let Some(i) = place.get(&list) {
-            data.lists[*i].videos.push(video);
-        }
-    }
-
-    data.searches = rows(
-        conn,
-        &mut bad,
+    data.lists = from.playlists();
+    data.searches = from.rows(
         "SELECT query FROM searches ORDER BY used_at DESC, rowid DESC LIMIT 40",
         |r| r.get(0),
     );
-    let channel = |r: &rusqlite::Row<'_>| {
-        Ok(BlockedChannel {
-            id: r.get(0)?,
-            name: r.get(1)?,
-        })
-    };
-    data.blocked_channels = rows(
-        conn,
-        &mut bad,
+    data.blocked_channels = from.rows(
         "SELECT channel_id, name FROM blocked_channels ORDER BY added_at DESC",
-        channel,
+        channel_at,
     );
-    data.blocked_keywords = rows(
-        conn,
-        &mut bad,
+    data.blocked_keywords = from.rows(
         "SELECT keyword FROM blocked_keywords ORDER BY LOWER(keyword) ASC",
         |r| r.get(0),
     );
-    data.sponsor_allowlist = rows(
-        conn,
-        &mut bad,
+    data.sponsor_allowlist = from.rows(
         "SELECT channel_id, name FROM sponsor_allowlist ORDER BY LOWER(name) ASC",
-        channel,
+        channel_at,
     );
-    data.notes = rows(
-        conn,
-        &mut bad,
+    data.notes = from.rows(
         "SELECT id, video_id, at, text, made FROM notes ORDER BY made ASC",
-        |r| {
-            Ok(Note {
-                id: r.get(0)?,
-                video: r.get(1)?,
-                at: r.get(2)?,
-                text: r.get(3)?,
-                made: r.get(4)?,
-            })
-        },
+        note_at,
     );
-    data.stats = rows(
-        conn,
-        &mut bad,
+    data.stats = from.rows(
         "SELECT day, kind, key, name, amount FROM stats ORDER BY day ASC",
-        |r| {
-            Ok(crate::stats::Row {
-                day: r.get(0)?,
-                kind: r.get(1)?,
-                key: r.get(2)?,
-                name: r.get(3)?,
-                amount: r.get(4)?,
-            })
-        },
+        stat_at,
     );
-    (data, bad)
+    (data, from.bad)
 }
 
 pub(super) fn load_feed_cache_conn(

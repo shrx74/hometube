@@ -68,8 +68,8 @@ pub fn put_aside(dir: &Path) -> Result<(), String> {
     let path = dir.join(DB_FILE);
     if path.exists() {
         let to = crate::backups::set_aside(dir, &path)?;
-        for end in ["-journal", "-wal", "-shm"] {
-            let part = path.with_file_name(format!("{DB_FILE}{end}"));
+        for end in LOGS {
+            let part = log_of(&path, end);
             let mut name = to.clone().into_os_string();
             name.push(end);
             // Named like the library it belongs to, or SQLite wouldn't find it.
@@ -85,10 +85,19 @@ pub fn put_aside(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A library's file and what belongs to it, which has to go first: without the library nobody
+/// would know whose it is.
+fn with_logs(path: &Path) -> Vec<PathBuf> {
+    let logs = LOGS.iter().map(|end| log_of(path, end));
+    logs.chain([path.to_path_buf()]).collect()
+}
+
 /// Deletes a library's file and what belongs to it.
 pub(super) fn remove_db(path: &Path) {
-    for end in ["-journal", "-wal", "-shm", ""] {
-        let _ = std::fs::remove_file(path.with_file_name(format!("{DB_FILE}{end}")));
+    for file in with_logs(path) {
+        std::fs::remove_file(file).may_fail(
+            "only some of them are there; one that stays is looked through at the next start",
+        );
     }
 }
 
@@ -117,10 +126,7 @@ pub fn seal_dir(dir: &Path, key: &Key) -> Result<(), String> {
 /// Last step of setting a password, once it counts: takes the readable library away.
 pub fn drop_readable(dir: &Path) -> Result<(), String> {
     let plain = dir.join(DB_FILE);
-    let mut files: Vec<PathBuf> = ["-journal", "-wal", "-shm", ""]
-        .iter()
-        .map(|end| plain.with_file_name(format!("{DB_FILE}{end}")))
-        .collect();
+    let mut files = with_logs(&plain);
     files.push(dir.join(LEGACY_BACKUP));
     // Half of one, if HomeTube was cut off while writing it.
     files.push(dir.join(format!("{DB_FILE}.tmp")));
@@ -155,7 +161,9 @@ pub fn finish_sealing(dir: &Path, key: &Key) -> Result<Option<&'static str>, Str
             Err(_) => {
                 let aside = crate::backups::set_aside(dir, &locked)?;
                 seal_dir(dir, key).inspect_err(|_| {
-                    let _ = std::fs::rename(&aside, &locked);
+                    std::fs::rename(&aside, &locked).may_fail(
+                        "it lies in the \"backups\" folder then, and no password opens it anyway",
+                    );
                 })?;
             }
         },
@@ -209,8 +217,8 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
             vault::unseal(key, FOR_LIBRARY, &sealed).ok_or("The library can't be decrypted.")?;
         let plain = dir.join(DB_FILE);
         // A log from an older library must not be taken for this one's.
-        for end in ["-journal", "-wal", "-shm"] {
-            let log = plain.with_file_name(format!("{DB_FILE}{end}"));
+        for end in LOGS {
+            let log = log_of(&plain, end);
             if log.exists() {
                 std::fs::remove_file(&log).map_err(|e| e.to_string())?;
             }
@@ -235,7 +243,8 @@ pub fn decrypt_dir(dir: &Path, key: &Key) -> Result<(), String> {
 pub fn forget_vault(dir: &Path) {
     for (sealed, plain) in [(VAULT_FILE, DB_FILE), (VAULT_BACKUP, LEGACY_BACKUP)] {
         if dir.join(plain).exists() {
-            let _ = std::fs::remove_file(dir.join(sealed));
+            std::fs::remove_file(dir.join(sealed))
+                .may_fail("nobody can read it, and it isn't used where there is a readable one");
         }
     }
     crate::backups::drop_sealed(dir);

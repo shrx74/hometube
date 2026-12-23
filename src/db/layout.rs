@@ -19,10 +19,10 @@ pub(super) fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
 /// Lets SQLite put back what it was changing when HomeTube was cut off. It can't do that for
 /// someone who only reads, so the library would seem to be in use by something else for ever.
 pub(super) fn finish_cut_off(path: &Path) {
-    let journal = path.with_file_name(format!("{DB_FILE}-journal"));
-    if journal.exists() {
-        let _ = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .and_then(|c| c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(())));
+    if log_of(path, "-journal").exists() {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .and_then(|c| c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(())))
+            .may_fail("the library is opened right after this, and then says what is wrong");
     }
 }
 
