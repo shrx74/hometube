@@ -933,6 +933,82 @@ fn a_damaged_library_goes_on_with_what_is_left() {
     }
 }
 
+/// Killed at any moment, or with no room on the disk: the person's words and their proxy are there
+/// at the next start, or it is said that something is wrong.
+#[test]
+fn beginning_again_can_be_cut_off_anywhere() {
+    for password in [false, true] {
+        for step in 0..5 {
+            let dir = tmp_dir("cutmend");
+            let mut s = Store::open(&dir, false, None);
+            s.data.settings.proxy = "socks5h://127.0.0.1:9050".into();
+            s.touch();
+            s.searched("a word");
+            s.new_list("Mine", None);
+            assert!(s.all_saved());
+            drop(s);
+            sql(&dir, "DROP TABLE searches;");
+            if password {
+                let new = crate::vault::prepare(&dir, "a password", &Default::default()).unwrap();
+                crate::db::seal_dir(&dir, &new.key).unwrap();
+                new.save(&dir).unwrap();
+                crate::db::drop_readable(&dir).unwrap();
+            }
+            let key = password.then(|| crate::vault::unlock(&dir, "a password").unwrap());
+            let mut s = Store::open(&dir, false, key.clone());
+            assert_eq!(s.closed(), Some(&Trouble::Damaged));
+            let file = if password {
+                "library.vault"
+            } else {
+                "library.db"
+            };
+            let beside = || crate::db::write_beside(&dir, &s.data, key.as_ref()).unwrap();
+            match step {
+                0 => {
+                    // Something is in the way of the new one, as a full disk would be.
+                    std::fs::write(dir.join("library.half"), "").unwrap();
+                    let said = s.mend(None).unwrap_err();
+                    assert!(said.contains("nothing was changed"), "{said}");
+                    std::fs::remove_file(dir.join("library.half")).unwrap();
+                }
+                1 => {
+                    beside();
+                    std::fs::rename(dir.join("library.ready"), dir.join("library.half")).unwrap();
+                }
+                2 => beside(),
+                3 => {
+                    beside();
+                    crate::db::put_aside(&dir).unwrap();
+                }
+                _ => {
+                    // Between the library and its log, which must not get into the new one.
+                    beside();
+                    std::fs::write(dir.join("library.db-wal"), "old").unwrap();
+                    std::fs::create_dir_all(dir.join("backups")).unwrap();
+                    std::fs::rename(dir.join(file), dir.join("backups/old")).unwrap();
+                }
+            }
+            drop(s);
+            let mut s = Store::open(&dir, false, key.clone());
+            assert_eq!(s.closed().is_some(), step < 3, "{step}");
+            if step < 3 {
+                s.mend(None).unwrap();
+            }
+            for _ in 0..2 {
+                assert_eq!(s.data.settings.proxy, "socks5h://127.0.0.1:9050");
+                assert_eq!(s.data.lists.len(), 1);
+                assert!(s.closed().is_none());
+                drop(s);
+                s = Store::open(&dir, false, key.clone());
+            }
+            assert!(!dir.join("library.half").exists() && !dir.join("library.ready").exists());
+            assert_eq!(dir.join("library.db").exists(), !password);
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 fn copies(dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir.join("backups"))
         .into_iter()

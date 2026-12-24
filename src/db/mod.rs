@@ -19,7 +19,8 @@ use rusqlite::Connection;
 use saving::*;
 use sealed::*;
 pub use sealed::{
-    can_be_read, decrypt_dir, drop_readable, finish_sealing, forget_vault, put_aside, seal_dir,
+    can_be_read, decrypt_dir, drop_readable, exchange, finish_sealing, forget_vault, put_aside,
+    seal_dir, write_beside,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -187,6 +188,9 @@ impl Db {
     /// When `read_only` is true, nothing on disk is created, migrated, or modified.
     /// With a `key` the library is the encrypted one.
     pub fn open(dir: &Path, read_only: bool, key: Option<&Key>) -> (Self, Data) {
+        if !read_only {
+            finish_exchange(dir);
+        }
         let exists = [DB_FILE, VAULT_FILE, LEGACY_FILE]
             .iter()
             .any(|f| dir.join(f).exists());

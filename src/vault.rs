@@ -145,7 +145,7 @@ const HALF: &str = "it may not even be there; the next try writes over it";
 
 /// Makes sure that the new name of a file is on the disk too, not only what is in it.
 #[cfg(unix)]
-fn sync_folder_of(path: &Path) {
+pub(crate) fn sync_folder_of(path: &Path) {
     if let Some(dir) = path.parent() {
         std::fs::File::open(dir)
             .and_then(|d| d.sync_all())
@@ -155,7 +155,7 @@ fn sync_folder_of(path: &Path) {
 
 /// Windows has nothing like it.
 #[cfg(not(unix))]
-fn sync_folder_of(_path: &Path) {}
+pub(crate) fn sync_folder_of(_path: &Path) {}
 
 /// Writes a file so that after a crash either the old or the new one is there, never half of it.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

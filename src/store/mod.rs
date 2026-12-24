@@ -263,20 +263,16 @@ impl Store {
                 data.settings = self.data.settings.clone();
             }
         }
-        crate::db::put_aside(&self.dir)?;
-        let (db, _) = Db::open_new(&self.dir, false, self.key.as_ref());
-        self.db = db;
+        let not_made = |e| format!("A new library couldn't be made, so nothing was changed. ({e})");
+        crate::db::write_beside(&self.dir, &data, self.key.as_ref()).map_err(not_made)?;
+        let done = crate::db::exchange(&self.dir);
+        self.db = Db::open(&self.dir, false, self.key.as_ref()).0;
         if self.unsaved() {
-            return Err("A new library couldn't be made.".into());
+            return Err(not_made(done.err().unwrap_or_default()));
         }
         self.data = data;
-        self.db.send(DbOp::ReplaceAll(Box::new(self.data.clone())));
         self.settings_dirty = false;
-        if self.db.flush() {
-            Ok(())
-        } else {
-            Err(self.why_not_saved())
-        }
+        Ok(())
     }
 
     pub fn dir(&self) -> &Path {

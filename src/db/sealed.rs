@@ -85,6 +85,79 @@ pub fn put_aside(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A new library that is still being written, and one that is ready to take the old one's place.
+const HALF_NEW: &str = "library.half";
+const READY: &str = "library.ready";
+
+/// First step of beginning again: writes the whole new library beside the one that can't be used.
+/// Whatever goes wrong, that one is still where it was.
+pub fn write_beside(dir: &Path, data: &Data, key: Option<&Key>) -> Result<(), String> {
+    let (half, ready) = (dir.join(HALF_NEW), dir.join(READY));
+    let gone = "what doesn't go is in the way below, and then it is said";
+    for old in [&half, &ready].into_iter().filter(|f| f.exists()) {
+        std::fs::remove_dir_all(old).may_fail(gone);
+    }
+    let (db, _) = Db::open_new(&half, false, key);
+    db.send(DbOp::ReplaceAll(Box::new(data.clone())));
+    let saved = db.flush();
+    let why = match db.closed() {
+        Some(Trouble::Blocked(e)) => Some(e.clone()),
+        Some(_) => Some("there is something else in its place".into()),
+        None if saved => db.lost(),
+        None => Some(db.trouble().unwrap_or("it can't be saved".into())),
+    };
+    drop(db);
+    // Closing puts the log into the library. If it is still there, there was no room for that.
+    let whole = !log_of(&half.join(DB_FILE), "-wal").exists();
+    let why = why.or_else(|| (!whole).then(|| "the disk is full".into()));
+    let done = match why {
+        Some(why) => Err(why),
+        None => std::fs::rename(&half, &ready).map_err(|e| vault::in_words(&e)),
+    };
+    if done.is_err() {
+        std::fs::remove_dir_all(&half).may_fail(gone);
+    }
+    done
+}
+
+/// Second step: moves the old library to the copies and the new one into its place. If this is
+/// cut off, the next start goes on with it.
+pub fn exchange(dir: &Path) -> Result<(), String> {
+    let aside = put_aside(dir);
+    finish_exchange(dir);
+    aside
+}
+
+/// Puts a new library in its place that an exchange left waiting. One that waits beside a library
+/// is of no use: the exchange hadn't begun, and it begins from the start.
+pub(super) fn finish_exchange(dir: &Path) {
+    let ready = dir.join(READY);
+    let still = "it is tried again at the next start";
+    if dir.join(HALF_NEW).exists() {
+        std::fs::remove_dir_all(dir.join(HALF_NEW)).may_fail(still);
+    }
+    if !ready.exists() {
+        return;
+    }
+    if ![DB_FILE, VAULT_FILE].iter().any(|f| dir.join(f).exists()) {
+        for end in LOGS {
+            // Of the old one. SQLite would take it for a part of the new one.
+            let log = log_of(&dir.join(DB_FILE), end);
+            if log.exists() && crate::backups::set_aside(dir, &log).is_err() {
+                return;
+            }
+        }
+        for f in [DB_FILE, VAULT_FILE] {
+            let from = ready.join(f);
+            if from.exists() && std::fs::rename(from, dir.join(f)).is_err() {
+                return;
+            }
+        }
+        vault::sync_folder_of(&ready);
+    }
+    std::fs::remove_dir_all(&ready).may_fail(still);
+}
+
 /// A library's file and what belongs to it, which has to go first: without the library nobody
 /// would know whose it is.
 fn with_logs(path: &Path) -> Vec<PathBuf> {
