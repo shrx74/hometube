@@ -530,6 +530,32 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_is_chosen_with_enter_and_space() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.acts.push(Act::NewTab);
+        r.frames(6);
+        for key in [Key::Enter, Key::Space] {
+            let second = r.app.tabs.all[1].id;
+            r.app.acts.push(Act::ShowTab(second));
+            r.frames(6);
+            let tab = r
+                .things
+                .iter()
+                .find(|t| t.role == Role::Tab && t.name == "History");
+            let focus = egui::accesskit::ActionRequest {
+                action: Action::Focus,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: tab.expect("the first tab").id,
+                data: None,
+            };
+            r.frame(vec![Event::AccessKitActionRequest(focus)]);
+            r.frames(3);
+            r.key(key, Modifiers::NONE);
+            assert_eq!(r.app.tabs.here, 0, "{key:?}");
+        }
+    }
+
+    #[test]
     fn a_screen_reader_gets_a_name_for_everything_that_can_be_pressed() {
         let mut r = Robot::with(Mood::Fine, library);
         let list = r.app.store.data.lists[0].id.clone();

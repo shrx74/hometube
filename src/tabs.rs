@@ -972,8 +972,8 @@ impl App {
         };
         if closed || (resp.middle_clicked() && !pinned) {
             acts.push(Act::CloseTab(id));
-        } else if resp.is_pointer_button_down_on()
-            && ctx.input(|i| i.pointer.primary_pressed())
+        } else if (resp.clicked()
+            || resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()))
             && !on
             && !on_cross
         {
