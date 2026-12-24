@@ -133,6 +133,7 @@ impl App {
         if yes && self.store.delete_account(id) {
             self.faces.others.remove(id);
             if was_active {
+                self.drop_counted();
                 self.playing.ahead.clear();
                 self.adopt_settings(ui.ctx(), &before);
                 self.tabs_of_profile(ui.ctx());

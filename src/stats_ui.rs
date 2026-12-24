@@ -490,6 +490,11 @@ impl App {
         }
     }
 
+    /// What was counted but not written down yet belongs to a profile that is gone.
+    pub fn drop_counted(&mut self) {
+        self.usage.tally.take();
+    }
+
     pub fn forget_usage(&mut self) {
         self.usage.tally.take();
         self.store.clear_stats();

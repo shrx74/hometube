@@ -1000,6 +1000,21 @@ mod tests {
     }
 
     #[test]
+    fn what_a_deleted_profile_counted_goes_with_it() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let id = r.app.store.create_account("Gone", 1, "");
+        let c = r.ctx.clone();
+        r.app.switch_account(&c, &id);
+        r.frames(3);
+        r.app.note_skip(400.0);
+        r.ask(Dialog::DeleteAccount(id));
+        r.press("Delete profile");
+        r.app.keep_usage();
+        let skipped = r.app.store.data.stats.iter().find(|s| s.kind == "skipped");
+        assert!(skipped.is_none(), "{skipped:?}");
+    }
+
+    #[test]
     fn the_buttons_of_a_playlist_stay_on_its_cover() {
         for width in [520.0, 640.0, 880.0, 1280.0] {
             let mut r = Robot::with(Mood::Fine, library);
