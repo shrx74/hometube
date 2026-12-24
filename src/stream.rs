@@ -211,6 +211,11 @@ impl Source {
         }
     }
 
+    fn no_good(&self, rule: &Rule) -> bool {
+        self.client.lock().1.rule() == rule
+            && (self.refused.load(Ordering::SeqCst) || self.state.lock().failed)
+    }
+
     fn close(&self) {
         let mut st = self.state.lock();
         st.closed = true;
@@ -405,7 +410,11 @@ impl Source {
 
 /// Begins to fetch a file, because it is about to be played.
 pub fn early(url: &str, rule: &Rule) {
-    drop(open(url, rule));
+    // This is called with every picture of the window. An address that was no good a moment ago is
+    // only asked for again if somebody really wants to play it.
+    if !last(url).is_some_and(|s| s.no_good(rule)) {
+        drop(open(url, rule));
+    }
 }
 
 fn open(url: &str, rule: &Rule) -> Arc<Source> {
@@ -1118,6 +1127,26 @@ mod tests {
         assert!(after.lock().len() >= 3);
         // SAFETY: the cookie is from `on_open`, and it is closed once.
         unsafe { f.close.unwrap()(f.cookie) };
+    }
+
+    /// The pointer rests on a video, and the window is drawn again and again.
+    #[test]
+    fn an_address_that_was_refused_is_not_fetched_with_every_picture() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        let url = odd(move |_, _, c| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = c.write_all(NO);
+        });
+        for _ in 0..100 {
+            early(&url, &anywhere());
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let before = asked.load(Ordering::SeqCst);
+        assert!((1..=3).contains(&before), "{before}");
+        // Whoever presses it gets another try.
+        let _ = engine_opens(&Order::default().name(&url, &anywhere()));
+        assert!(asked.load(Ordering::SeqCst) > before);
     }
 
     /// Resting the pointer on many videos must not make the one that plays unknown.
