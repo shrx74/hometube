@@ -4,6 +4,7 @@ use crate::app::{App, Dialog, Options};
 use crate::motion;
 use crate::mpv::GlInit;
 use crate::rows::*;
+use crate::store::Store;
 use crate::theme::{self, *};
 use crate::util::MayFail;
 use crate::vault::{self, Alone, Key, NewLock, Refused, LEAST};
@@ -76,6 +77,8 @@ struct Gate {
     wrong: Option<Instant>,
     wait: Option<Instant>,
     message: String,
+    /// Why the last changes before locking aren't saved yet.
+    unsaved: Option<String>,
     frame: u64,
     drawn: Instant,
     steps_done: usize,
@@ -114,6 +117,7 @@ impl Gate {
             wrong: None,
             wait: None,
             message: String::new(),
+            unsaved: None,
             frame: 0,
             drawn: Instant::now(),
             steps_done: 0,
@@ -266,7 +270,10 @@ impl Gate {
                 ctx.request_repaint_after(Duration::from_millis(250));
                 format!("Try again in {} s", d.as_secs() + 1)
             }
-            None => self.message.clone(),
+            None if !self.message.is_empty() => self.message.clone(),
+            None => self.unsaved.as_ref().map_or(String::new(), |why| {
+                format!("Your last changes aren't saved yet: {why}. HomeTube keeps trying, so leave it open.")
+            }),
         };
         if !line.is_empty() {
             let g = galley(
@@ -322,6 +329,14 @@ pub struct Root {
     window: Option<crate::one::Window>,
     /// What was asked for that way while the password page was up.
     asked: Vec<Option<String>>,
+    /// The library after locking, for as long as the disk doesn't take the last changes.
+    unsaved: Option<Unsaved>,
+}
+
+struct Unsaved {
+    store: Store,
+    /// No other window may open the library meanwhile.
+    alone: Option<Alone>,
 }
 
 impl Root {
@@ -368,6 +383,7 @@ impl Root {
             state,
             window,
             asked: Vec::new(),
+            unsaved: None,
         }
     }
 
@@ -379,8 +395,30 @@ impl Root {
         // Nothing the app kept in memory for drawing stays: positions, typed text, pictures.
         ctx.memory_mut(|m| m.data = Default::default());
         self.opts.open = None;
-        self.state = State::Locked(Box::new(Gate::new(ctx, self.dir.clone(), &self.opts)));
+        let gate = State::Locked(Box::new(Gate::new(ctx, self.dir.clone(), &self.opts)));
+        if let State::Open(app) = std::mem::replace(&mut self.state, gate) {
+            let App { store, lock, .. } = *app;
+            let alone = lock.alone;
+            self.unsaved = store.waiting().then_some(Unsaved { store, alone });
+        }
         ctx.request_repaint();
+    }
+
+    /// While the password page is up: tries again to save what couldn't be saved before.
+    fn save_the_rest(&mut self, ctx: &egui::Context) {
+        let State::Locked(gate) = &mut self.state else {
+            return;
+        };
+        if let Some(rest) = &mut self.unsaved {
+            rest.store.save_if_needed(false);
+            if rest.store.waiting() {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            } else {
+                self.unsaved = None;
+            }
+        }
+        let why = self.unsaved.as_ref().map(|u| u.store.trouble());
+        gate.unsaved = why.map(|w| w.unwrap_or("it takes a moment".into()));
     }
 
     /// Opens what another start of HomeTube asked for, and comes forward.
@@ -404,7 +442,8 @@ impl Root {
     }
 
     fn unlock(&mut self, ctx: &egui::Context, key: Key, frame: u64) {
-        let alone = if self.opts.read_only() {
+        let kept = self.unsaved.take();
+        let alone = if self.opts.read_only() || kept.is_some() {
             None
         } else {
             match Alone::take(&self.dir) {
@@ -422,13 +461,11 @@ impl Root {
         self.asked.retain(Option::is_some);
         ctx.memory_mut(|m| m.data = Default::default());
         let opts = self.opts.after(frame);
-        self.state = State::Open(Box::new(App::new(
-            ctx,
-            self.gl.clone(),
-            opts,
-            Some(key),
-            alone,
-        )));
+        let gl = self.gl.clone();
+        self.state = State::Open(Box::new(match kept {
+            Some(u) => App::with(ctx, gl, opts, u.store, u.alone),
+            None => App::new(ctx, gl, opts, Some(key), alone),
+        }));
         ctx.request_repaint();
     }
 }
@@ -454,6 +491,7 @@ impl eframe::App for Root {
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.listen(ctx);
+        self.save_the_rest(ctx);
         match &mut self.state {
             State::Open(app) => {
                 app.logic(ctx, frame);
@@ -502,6 +540,9 @@ impl eframe::App for Root {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         if let State::Open(app) = &mut self.state {
             app.on_exit(gl);
+        }
+        if let Some(rest) = &mut self.unsaved {
+            rest.store.save_if_needed(true);
         }
     }
 }
@@ -1012,6 +1053,87 @@ mod tests {
         assert_eq!(mode(&old.join("profiles")), 0o700);
         drop(s);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The disk is full while the person is away. Locking comes first, but it loses nothing.
+    #[test]
+    fn locking_keeps_what_could_not_be_saved_yet() {
+        use eframe::App as _;
+        for room_before_the_password in [true, false] {
+            let name = format!("hometube-unsaved-{}", crate::util::now_ms());
+            let dir = std::env::temp_dir().join(name);
+            let mut s = Store::open(&dir, false, None);
+            s.new_list("Before", None);
+            let new = vault::prepare(&dir, "a password", &Default::default()).unwrap();
+            s.set_password(new).unwrap();
+            drop(s);
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            let opts = Options {
+                screenshot: Some(dir.join("never.png")),
+                frames: u64::MAX,
+                writes: true,
+                silent: true,
+                server: Some("http://127.0.0.1:9".into()),
+                data_dir: Some(dir.clone()),
+                download_dir: Some(dir.join("downloads")),
+                ..Default::default()
+            };
+            let key = || vault::unlock(&dir, "a password").unwrap();
+            let app = App::new(&ctx, None, opts.clone(), Some(key()), Alone::take(&dir));
+            let mut root = Root {
+                opts,
+                gl: None,
+                dir: dir.clone(),
+                state: State::Open(Box::new(app)),
+                window: None,
+                asked: Vec::new(),
+                unsaved: None,
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            // In the way of the file, as a full disk would be.
+            let block = dir.join("library.vault.tmp");
+            std::fs::create_dir(&block).unwrap();
+            let State::Open(app) = &mut root.state else {
+                panic!("it is open");
+            };
+            app.store.new_list("While the disk was full", None);
+            app.lock.now = true;
+            root.logic(&ctx, &mut frame);
+            root.logic(&ctx, &mut frame);
+            let State::Locked(gate) = &root.state else {
+                panic!("it stays open");
+            };
+            assert!(gate.unsaved.is_some(), "it is said");
+            assert!(Alone::take(&dir).is_none(), "no other window gets in");
+            let free = || std::fs::remove_dir(&block).unwrap();
+            if room_before_the_password {
+                free();
+                for _ in 0..400 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    root.logic(&ctx, &mut frame);
+                    if root.unsaved.is_none() {
+                        break;
+                    }
+                }
+                assert!(root.unsaved.is_none(), "nothing stays in memory any longer");
+            }
+            root.unlock(&ctx, key(), 0);
+            let State::Open(app) = &mut root.state else {
+                panic!("the password was right");
+            };
+            assert_eq!(app.store.data.lists.len(), 2);
+            if !room_before_the_password {
+                assert!(app.store.waiting());
+                free();
+            }
+            assert!(app.store.flushed());
+            app.close(&ctx);
+            drop(root);
+            let s = Store::open(&dir, true, Some(key()));
+            assert_eq!(s.data.lists.len(), 2);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

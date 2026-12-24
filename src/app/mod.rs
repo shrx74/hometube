@@ -489,6 +489,20 @@ impl App {
         key: Option<crate::vault::Key>,
         alone: Option<crate::vault::Alone>,
     ) -> Self {
+        let dir = opts.data_dir.clone();
+        let dir = dir.unwrap_or_else(crate::store::default_dir);
+        let store = Store::open(&dir, opts.read_only(), key);
+        Self::with(ctx, gl_init, opts, store, alone)
+    }
+
+    /// With a library that is already open.
+    pub fn with(
+        ctx: &egui::Context,
+        gl_init: Option<GlInit>,
+        opts: Options,
+        mut store: Store,
+        alone: Option<crate::vault::Alone>,
+    ) -> Self {
         // Handle Ctrl/Cmd + / - / 0 ourselves so the chosen scale is remembered.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         // A hidden check window may get one frame a second; its rehearsed press and release
@@ -502,8 +516,7 @@ impl App {
             .clone()
             .unwrap_or_else(crate::store::default_dir);
         let read_only = opts.read_only();
-        let locked = key.is_some();
-        let mut store = Store::open(&dir, read_only, key);
+        let locked = store.has_password();
         if locked {
             crate::lock::make_private(&crate::vault::private_cache());
         }
