@@ -277,9 +277,18 @@ mod tests {
             // Only the job that publishes may write, and it runs only for a version's tag.
             let (before, publish) = text.split_once("\n  publish:").unwrap_or((&text, ""));
             assert!(!before.contains(": write"), "{f:?}");
+            // The release itself, and the two that a signed proof of where it was built needs.
+            let may: Vec<&str> = (publish.lines().map(str::trim))
+                .filter(|l| l.ends_with(": write"))
+                .collect();
+            let all = ["contents: write", "id-token: write", "attestations: write"];
             assert_eq!(
-                publish.matches(": write").count(),
-                usize::from(!publish.is_empty())
+                may,
+                if publish.is_empty() {
+                    &[][..]
+                } else {
+                    &all[..]
+                }
             );
             assert!(publish.is_empty() || publish.contains("if: github.ref_type == 'tag'"));
             assert!(text.contains("\npermissions:"), "{f:?}");
