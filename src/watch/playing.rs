@@ -508,11 +508,20 @@ impl App {
             );
             if let Aid::GiveUp(why) = &aid {
                 w.problem = Some(why.clone());
+                if cut {
+                    // "Try again" goes on from here.
+                    w.start = goes_on_at(s, w.start);
+                    // It would play on behind the message for as far as it was loaded.
+                    if let Some(e) = &self.playing.engine {
+                        e.stop();
+                    }
+                }
             }
         }
-        if s.loaded && s.pos > 1.0 && !w.video.live {
-            let pos = if s.ended { 0.0 } else { s.pos };
-            self.store.set_pos(&w.video.id, pos);
+        if let Some(pos) = place_to_keep(s, cut || w.problem.is_some()) {
+            if !w.video.live {
+                self.store.set_pos(&w.video.id, pos);
+            }
         }
         let halted = self.playing.screen.looping || cut;
         let over = w.over_for(now, s.ended, halted, self.store.data.settings.autoplay);
@@ -804,6 +813,17 @@ fn broke_off(s: &crate::mpv::Status, lost: impl Fn() -> bool) -> bool {
     s.loaded && s.dur - s.pos > 3.0 && lost()
 }
 
+/// Where the video goes on another time. At the end that is the start, but not if it only looks
+/// like the end because the rest didn't come.
+fn place_to_keep(s: &crate::mpv::Status, broken: bool) -> Option<f64> {
+    let begun = s.loaded && s.pos > 1.0;
+    match (begun, s.ended) {
+        (true, false) => Some(s.pos),
+        (true, true) if !broken => Some(0.0),
+        _ => None,
+    }
+}
+
 /// The chosen speed, or a fast one while the picture is held. Never slower for being held.
 fn speed_of(chosen: f32, held: bool) -> f32 {
     let usual = chosen.max(0.1);
@@ -817,6 +837,22 @@ fn speed_of(chosen: f32, held: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_that_broke_off_keeps_its_place() {
+        let at = |pos, ended| crate::mpv::Status {
+            loaded: true,
+            dur: 100.0,
+            pos,
+            ended,
+            ..Default::default()
+        };
+        assert_eq!(place_to_keep(&at(0.5, false), false), None);
+        assert_eq!(place_to_keep(&at(40.0, false), false), Some(40.0));
+        assert_eq!(place_to_keep(&at(40.0, false), true), Some(40.0));
+        assert_eq!(place_to_keep(&at(100.0, true), false), Some(0.0));
+        assert_eq!(place_to_keep(&at(51.0, true), true), None);
+    }
 
     #[test]
     fn a_picture_that_broke_off_is_noticed_while_the_sound_goes_on() {
