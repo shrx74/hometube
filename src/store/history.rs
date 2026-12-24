@@ -25,14 +25,8 @@ impl Store {
         if !self.data.settings.keep_history || video.id.is_empty() {
             return;
         }
-        let prev_watched = self
-            .data
-            .history
-            .iter()
-            .find(|h| h.video.id == video.id)
-            .is_some_and(|h| h.watched);
+        let prev_watched = self.data.history.find(&video.id).is_some_and(|h| h.watched);
         let watched = prev_watched || (video.length > 0 && pos >= video.length as f64 * 0.9);
-        self.data.history.retain(|h| h.video.id != video.id);
         let mut video = video.clone();
         video.desc = video.desc.chars().take(200).collect();
         let entry = Seen {
@@ -42,12 +36,12 @@ impl Store {
             watched,
         };
         self.db.send(DbOp::UpsertHistory(entry.clone()));
-        self.data.history.insert(0, entry);
+        self.data.history.put(entry);
     }
 
     /// Cheap O(1) SQLite row update for playback position; never rewrites the whole library.
     pub fn set_pos(&mut self, id: &str, pos: f64) {
-        if let Some(h) = self.data.history.iter_mut().find(|h| h.video.id == id) {
+        if let Some(h) = self.data.history.find_mut(id) {
             if (h.pos - pos).abs() > 4.0 {
                 h.pos = pos;
                 let reached_end = h.video.length > 0 && pos >= h.video.length as f64 * 0.9;
@@ -64,10 +58,7 @@ impl Store {
     }
 
     pub fn is_watched(&self, id: &str) -> bool {
-        self.data
-            .history
-            .iter()
-            .any(|h| h.video.id == id && was_watched(h))
+        self.data.history.find(id).is_some_and(was_watched)
     }
 
     /// The ids of everything that was watched, for asking about many videos in one go.
@@ -86,7 +77,6 @@ impl Store {
             } else {
                 1.0
             };
-            self.data.history.retain(|h| h.video.id != video.id);
             let mut v = video.clone();
             v.desc = v.desc.chars().take(200).collect();
             let entry = Seen {
@@ -96,13 +86,8 @@ impl Store {
                 watched: true,
             };
             self.db.send(DbOp::UpsertHistory(entry.clone()));
-            self.data.history.insert(0, entry);
-        } else if let Some(h) = self
-            .data
-            .history
-            .iter_mut()
-            .find(|h| h.video.id == video.id)
-        {
+            self.data.history.put(entry);
+        } else if let Some(h) = self.data.history.find_mut(&video.id) {
             h.watched = false;
             h.pos = 0.0;
             self.db.send(DbOp::UpsertHistory(h.clone()));
@@ -110,7 +95,7 @@ impl Store {
     }
 
     pub fn forget_seen(&mut self, id: &str) {
-        self.data.history.retain(|h| h.video.id != id);
+        self.data.history.remove(id);
         self.db.send(DbOp::DeleteHistory(id.into()));
     }
 
@@ -124,7 +109,7 @@ impl Store {
 
     /// How far into the video the person got, 0 to 1.
     pub fn progress(&self, v: &Video) -> Option<f32> {
-        let h = self.data.history.iter().find(|h| h.video.id == v.id)?;
+        let h = self.data.history.find(&v.id)?;
         if h.watched {
             return Some(1.0);
         }
@@ -135,7 +120,7 @@ impl Store {
     }
 
     pub fn resume_at(&self, v: &Video) -> f64 {
-        let Some(h) = self.data.history.iter().find(|h| h.video.id == v.id) else {
+        let Some(h) = self.data.history.find(&v.id) else {
             return 0.0;
         };
         let len = v.length.max(h.video.length) as f64;

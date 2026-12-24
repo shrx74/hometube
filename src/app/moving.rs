@@ -161,13 +161,7 @@ impl App {
     pub fn arrived(&mut self, ctx: &egui::Context) {
         if let Some(Route::Watch(id)) = self.tabs.now.route.clone() {
             if self.playing.watch.as_ref().is_none_or(|w| w.video.id != id) {
-                let known = self
-                    .store
-                    .data
-                    .history
-                    .iter()
-                    .find(|h| h.video.id == id)
-                    .map(|h| h.video.clone());
+                let known = self.store.data.history.find(&id).map(|h| h.video.clone());
                 let v = known.unwrap_or(Video {
                     id,
                     ..Default::default()

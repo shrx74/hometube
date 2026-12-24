@@ -73,7 +73,7 @@ pub struct Data {
     pub settings: Settings,
     pub profiles: Vec<Profile>,
     pub subs: Vec<Sub>,
-    pub history: Vec<Seen>,
+    pub history: super::History,
     pub liked: Vec<Video>,
     pub later: Vec<Video>,
     pub lists: Vec<List>,

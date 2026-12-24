@@ -467,12 +467,13 @@ fn filled(dir: &Path) -> Data {
         });
         data.later.push(video(i));
         data.liked.push(video(i));
-        data.history.push(Seen {
-            video: video(i),
-            at: i as i64,
-            ..Default::default()
-        });
     }
+    let seen = |i| Seen {
+        video: video(i),
+        at: i as i64,
+        ..Default::default()
+    };
+    data.history = (0..150).map(seen).collect();
     let (db, _) = Db::open(dir, false, None);
     db.send(DbOp::ReplaceAll(Box::new(data.clone())));
     assert!(db.flush());
@@ -710,7 +711,7 @@ fn a_copy_that_still_knows_the_history_is_not_passed_over_in_silence() {
         at: 1,
     };
     let data = Data {
-        history: vec![seen],
+        history: vec![seen].into(),
         ..Default::default()
     };
     let copy = crate::backups::keep(&dir, None, Why::Update, &data).unwrap();

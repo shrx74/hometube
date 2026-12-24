@@ -5,6 +5,7 @@ mod channels;
 mod data;
 mod history;
 mod saved;
+mod seen;
 mod settings;
 
 use crate::api::Video;
@@ -15,6 +16,7 @@ pub use accounts::AccountMeta;
 use accounts::*;
 pub use channels::Blocked;
 pub use data::{BlockedChannel, Data, List, Note, Profile, Removed, Seen, Sub, NOTE_LETTERS};
+pub use seen::History;
 use settings::UNREADABLE;
 pub use settings::{zoom_step, Settings, LANDINGS, ZOOM_MAX, ZOOM_MIN};
 use std::path::{Path, PathBuf};

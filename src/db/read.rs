@@ -186,10 +186,11 @@ pub(super) fn load_all(conn: &Connection) -> (Data, usize) {
         sub_at,
     );
     data.profiles = from.groups();
-    data.history = from.rows(
+    let seen = from.rows(
         "SELECT video_json, pos, watched, at FROM history ORDER BY at DESC",
         seen_at,
     );
+    data.history = seen.into();
     data.liked = from.rows("SELECT video_json FROM liked ORDER BY added_at DESC", |r| {
         video_at(r, 0)
     });

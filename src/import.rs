@@ -447,8 +447,8 @@ pub fn sanitize_backup(
     for sub in &mut incoming.subs {
         clear_bad_avatar(&mut sub.avatar);
     }
-    for h in &mut incoming.history {
-        clear_bad_avatar(&mut h.video.avatar);
+    for avatar in incoming.history.avatars() {
+        clear_bad_avatar(avatar);
     }
     for v in &mut incoming.liked {
         clear_bad_avatar(&mut v.avatar);
@@ -783,7 +783,8 @@ mod tests {
                 video: v.clone(),
                 ..Default::default()
             })
-            .to_vec();
+            .into_iter()
+            .collect();
         let text = export_backup_json(&data).unwrap();
         let mut back = parse_backup_json(&text).unwrap();
         let sifted = sanitize_backup(&mut back, &Default::default(), &root);
@@ -918,7 +919,8 @@ mod tests {
                 pos: 1.0,
                 watched: false,
             },
-        ];
+        ]
+        .into();
         incoming.lists.push(List {
             id: "L1".into(),
             name: "List".into(),
