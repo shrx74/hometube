@@ -381,7 +381,7 @@ fn lang_match_rank(candidate: &str, target: &str) -> Option<u8> {
 fn write_atomic(dest: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
+            crate::lock::private_folder(parent)
                 .map_err(|e| format!("Couldn't create subtitle cache folder: {e}"))?;
         }
     }
@@ -395,7 +395,7 @@ fn write_atomic(dest: &Path, content: &str) -> Result<(), String> {
         std::process::id(),
         crate::util::now_ms()
     ));
-    fs::write(&tmp, content.as_bytes()).map_err(|e| {
+    crate::util::write_private_file(&tmp, content).map_err(|e| {
         fs::remove_file(&tmp)
             .may_fail("what went wrong first is told, and clearing takes this along");
         format!("Couldn't write subtitle cache file: {e}")
@@ -1003,6 +1003,15 @@ Hello world &amp; &lt;friends&gt; &quot;ok&quot; &#39;hi&#39;&nbsp;!\n\n\
         )
         .unwrap();
         assert_eq!(cached_path(&dir, id, "en"), Some(dest.clone()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dest), 0o600);
+            let dest = dir.join("new").join("a.srt");
+            write_atomic(&dest, "x").unwrap();
+            assert_eq!(mode(&dir.join("new")), 0o700);
+        }
 
         write_atomic(&dest, "WEBVTT\n\n").unwrap();
         assert!(cached_path(&dir, id, "en").is_none());
