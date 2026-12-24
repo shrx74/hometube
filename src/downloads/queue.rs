@@ -4,7 +4,9 @@ use super::answers::{
     ffmpeg_tries_again, first_text, friendly, last_error, left_out, parse_ytdlp_details,
     read_probe, stage_name, Probe, PIECE_MISSING,
 };
-use super::files::{as_asked, clean_name, clear_work, finish, hide, in_pieces, work_dir};
+use super::files::{
+    as_asked, clean_name, clear_half_made, clear_work, finish, hide, in_pieces, work_dir,
+};
 use super::library::{is_kind, Library};
 use super::options::{arguments, way_out, DlOptions, Rules};
 use super::tools::{has_ffmpeg, stop, Tools};
@@ -776,6 +778,7 @@ impl Downloads {
                 job.root.display()
             ))
         })?;
+        clear_half_made(job).map_err(|e| friendly(&e.to_string()))?;
         hide(&job.root.join(HIDDEN));
         let mut c = tool.command();
         c.args([

@@ -1,7 +1,7 @@
 //! Files: moving a finished download to its place, naming and deleting.
 
 use super::answers::{chapters_of, first_text, friendly, lines_of, whole};
-use super::library::{is_kind, is_media, measure, record_name, short_path, Record};
+use super::library::{is_audio, is_kind, is_media, measure, record_name, short_path, Record};
 use super::options::DlOptions;
 use super::queue::Job;
 use super::tools::quiet;
@@ -35,24 +35,52 @@ pub(super) fn clear_work(j: &Job) {
     fs::remove_dir_all(work_dir(j)).may_fail("often there is nothing; what stays is hidden");
 }
 
+/// Every file in the work folder of a download, also in folders within it.
+fn left_over(j: &Job) -> Vec<PathBuf> {
+    let (mut files, mut dirs) = (Vec::new(), vec![work_dir(j)]);
+    while let Some(dir) = dirs.pop() {
+        for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let into = if f.file_type().is_ok_and(|t| t.is_dir()) {
+                &mut dirs
+            } else {
+                &mut files
+            };
+            into.push(f.path());
+        }
+    }
+    files
+}
+
+/// Clears away what was being converted when a download was stopped. It has its final name from the
+/// start, so yt-dlp would take half a song for a finished one. What it is made from stays until it
+/// is whole, and that is how to tell.
+pub(super) fn clear_half_made(j: &Job) -> std::io::Result<()> {
+    let media: Vec<PathBuf> = left_over(j).into_iter().filter(|f| is_media(f)).collect();
+    let o = &j.opts;
+    let made = |f: &Path| match (o.audio_only, o.audio_format.as_str()) {
+        (true, "original") => is_audio(f),
+        (true, format) => is_kind(f, &[format]),
+        (false, _) => is_kind(f, &[&o.container]),
+    };
+    for f in &media {
+        let other = |g: &&PathBuf| *g != f && g.with_extension("") == f.with_extension("");
+        let mut others = media.iter().filter(other).peekable();
+        // If it can't be told which one is the source, none of them stays.
+        if others.peek().is_some() && (made(f) || others.all(|g| !made(g))) {
+            fs::remove_file(f)?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether what is left of a download is a video that comes in pieces. When yt-dlp gives one up
 /// halfway, its notes and the pieces don't fit any more: going on from there gives a video with
 /// holes. After a pause they do fit.
 pub(super) fn in_pieces(j: &Job) -> bool {
-    let mut dirs = vec![work_dir(j)];
-    while let Some(dir) = dirs.pop() {
-        for f in fs::read_dir(dir).into_iter().flatten().flatten() {
-            if f.file_type().is_ok_and(|t| t.is_dir()) {
-                dirs.push(f.path());
-            } else {
-                let name = f.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".ytdl") || name.contains(".part-Frag") {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    left_over(j).iter().any(|f| {
+        let name = f.file_name().unwrap_or_default().to_string_lossy();
+        name.ends_with(".ytdl") || name.contains(".part-Frag")
+    })
 }
 
 #[cfg(windows)]

@@ -738,6 +738,42 @@ echo 'ERROR: fragment 6 not found, unable to continue' >&2; exit 1"#
     let _ = fs::remove_dir_all(&base);
 }
 
+/// Like the real one: the result has its final name while it is still being made, and is taken for
+/// finished when it is found.
+#[cfg(unix)]
+#[test]
+fn what_was_half_converted_is_made_again() {
+    let base = empty("half-made");
+    let song = |format: &str| DlOptions {
+        audio_only: true,
+        audio_format: format.into(),
+        ..Default::default()
+    };
+    for (name, o, from, to) in [
+        ("mp3", song("mp3"), "webm", "mp3"),
+        ("m4a", song("mp3"), "m4a", "mp3"),
+        ("original", song("original"), "webm", "opus"),
+        ("film", DlOptions::default(), "mkv", "mp4"),
+    ] {
+        let base = base.join(name);
+        let root = base.join("downloads");
+        let script = format!(
+            r#"from="$dir/Talk.{from}"; to="$dir/Talk.{to}"
+[ -e "$to" ] && {{ says "$to"; exit; }}
+[ -e "$from" ] || {{ echo source > "$from"; echo half > "$to"; echo 'ERROR: stopped' >&2; exit 1; }}
+echo whole > "$to"; rm "$from"; says "$to""#
+        );
+        let d = download_with(&base, &root, o, &script);
+        assert_eq!(d.jobs()[0].state, State::Failed, "{name}");
+        d.resume(d.jobs()[0].id);
+        wait(&d);
+        let made = scan(&root, &HashMap::new()).0;
+        let text = fs::read_to_string(&made[0].path).unwrap();
+        assert_eq!(text, "whole\n", "{name}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[cfg(unix)]
 #[test]
 fn odd_words_from_yt_dlp_do_not_stop_a_download() {
