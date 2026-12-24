@@ -774,6 +774,29 @@ echo whole > "$to"; rm "$from"; says "$to""#
     let _ = fs::remove_dir_all(&base);
 }
 
+/// The real one says so where others tell their errors.
+#[cfg(unix)]
+#[test]
+fn converting_is_shown_as_such() {
+    let base = empty("stages");
+    let script = r#"printf '\001FExtractAudio\n' >&2
+while [ ! -e "$dir/go" ]; do sleep 0.02; done
+echo 'ERROR: No space left on device' >&2; exit 1"#;
+    let d = with_stand_in(&base, "", script);
+    let root = base.join("downloads");
+    d.add(some_videos(1).remove(0), DlOptions::default(), root, "")
+        .unwrap();
+    let since = Instant::now();
+    while d.jobs()[0].stage != "Converting the audio…" {
+        assert!(since.elapsed() < Duration::from_secs(10), "{:?}", d.jobs());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fs::write(work_dir(&d.jobs()[0]).join("go"), "").unwrap();
+    wait(&d);
+    assert!(d.jobs()[0].error.contains("disk is full"));
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[cfg(unix)]
 #[test]
 fn odd_words_from_yt_dlp_do_not_stop_a_download() {

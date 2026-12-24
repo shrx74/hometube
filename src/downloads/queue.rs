@@ -852,15 +852,45 @@ impl Downloads {
 
     /// Reads what the program says until it ends.
     fn follow(&self, id: u64, child: &mut Child) -> (Option<Value>, String) {
-        let mut errors = child.stderr.take();
-        let heard = std::thread::spawn(move || {
-            let mut s = Vec::new();
-            if let Some(e) = &mut errors {
-                e.read_to_end(&mut s)
-                    .may_fail("what came until then says enough");
+        let errors = child.stderr.take();
+        std::thread::scope(|threads| {
+            let heard = threads.spawn(|| self.listen(id, errors));
+            let info = self.read(id, child);
+            (info, heard.join().unwrap_or_default())
+        })
+    }
+
+    /// Collects what goes wrong. The real yt-dlp also says here what it does with a file that it
+    /// has fetched.
+    fn listen(&self, id: u64, errors: Option<impl Read>) -> String {
+        let mut all = String::new();
+        let Some(errors) = errors else {
+            return all;
+        };
+        for line in BufReader::new(errors).split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line);
+            match line
+                .trim()
+                .strip_prefix(MARK)
+                .and_then(|l| l.strip_prefix('F'))
+            {
+                Some(said) => self.now_does(id, said),
+                None => all.extend([&*line, "\n"]),
             }
-            String::from_utf8_lossy(&s).into_owned()
+        }
+        all
+    }
+
+    /// Shows that a file is being joined or converted, which can take a while.
+    fn now_does(&self, id: u64, said: &str) {
+        let stage = stage_name(said.split(' ').next().unwrap_or_default());
+        self.change(id, |j| {
+            j.stage = stage.into();
+            j.speed = 0.0;
         });
+    }
+
+    fn read(&self, id: u64, child: &mut Child) -> Option<Value> {
         let mut info = None;
         let mut meter = Meter::default();
         if let Some(out) = child.stdout.take() {
@@ -887,13 +917,7 @@ impl Downloads {
                         });
                     }
                     Some('M') => info = serde_json::from_str(rest).ok(),
-                    Some('F') => {
-                        let stage = stage_name(rest);
-                        self.change(id, |j| {
-                            j.stage = stage.into();
-                            j.speed = 0.0;
-                        });
-                    }
+                    Some('F') => self.now_does(id, rest),
                     Some('P') => {
                         let now = meter.read(rest);
                         // Subtitles and covers report too, but are over at once.
@@ -907,7 +931,7 @@ impl Downloads {
                 }
             }
         }
-        (info, heard.join().unwrap_or_default())
+        info
     }
 }
 
