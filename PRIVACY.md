@@ -98,4 +98,6 @@ the stats goes from them too.
 - With a **password** (Settings › Privacy) the library, its cache and its automatic copies are
   encrypted. Not encrypted: downloaded videos, the list of downloads, the names and pictures of
   profiles, and backups you export.
-- While HomeTube is unlocked, the library is open in the computer's memory.
+- While HomeTube is unlocked, the library is open in the computer's memory, and after locking for as long
+  as your last changes can't be saved, for example because the disk is full. The page that asks for
+  the password says so then.
