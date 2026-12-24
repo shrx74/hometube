@@ -23,6 +23,9 @@ use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
 pub use find::Find;
 
+/// The part of Settings with the shortcuts.
+pub const SHORTCUTS: usize = 10;
+
 struct TabDef {
     id: usize,
     label: &'static str,
@@ -248,7 +251,7 @@ impl App {
             6 => self.tab_privacy(ui, s),
             8 => self.tab_sponsor_dearrow(ui, s),
             9 => self.tab_downloads(ui, s),
-            10 => self.tab_shortcuts(ui, s),
+            SHORTCUTS => self.tab_shortcuts(ui, s),
             _ => self.tab_general(ui, s),
         }
     }

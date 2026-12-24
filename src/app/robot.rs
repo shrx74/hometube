@@ -615,6 +615,24 @@ mod tests {
     }
 
     #[test]
+    fn a_new_key_is_only_waited_for_where_it_is_asked_for() {
+        let mut r = Robot::with(Mood::Fine, |_| {});
+        r.app.prefs.tab = crate::settings_ui::SHORTCUTS;
+        r.go(Route::Settings);
+        let of_pause =
+            |t: &&Thing| t.press && t.name.starts_with("Play") && t.name.contains(": Space");
+        let pause = r.things.iter().find(of_pause).expect("its key").clone();
+        r.click(pause.rect.center());
+        assert!(r.app.prefs.recording.is_some());
+        let general = r.find("General").expect("another part").clone();
+        r.click(general.rect.center());
+        r.go(Route::Home);
+        r.key(Key::T, Modifiers::COMMAND);
+        assert_eq!(r.app.tabs.all.len(), 2);
+        assert!(r.app.store.data.settings.keys.is_empty());
+    }
+
+    #[test]
     fn shortcuts_leave_the_page_behind_an_open_window_alone() {
         let mut r = Robot::with(Mood::Fine, library);
         r.go(Route::Later);

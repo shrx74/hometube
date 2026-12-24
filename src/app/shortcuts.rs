@@ -2,6 +2,7 @@
 
 use super::App;
 use crate::keys;
+use crate::settings_ui::SHORTCUTS;
 use crate::widgets::*;
 use eframe::egui::{self, vec2, Key, Ui};
 
@@ -43,6 +44,10 @@ impl App {
                 })
                 .collect()
         });
+        // Settings only listens for a new key while it shows the shortcuts.
+        if self.route() != Route::Settings || self.prefs.tab != SHORTCUTS {
+            self.prefs.recording = None;
+        }
         if self.prefs.recording.is_some() {
             if let Some((key, m)) = recorded(&pressed) {
                 self.record_key(key, m);
