@@ -4,10 +4,12 @@
 //! (Argon2id, slow and memory-hungry on purpose, so guessing is expensive). The password is never
 //! stored, and there is no way around it: without it the files can't be read.
 
+use crate::locks::Mutex;
 use crate::util::{hex, MayFail};
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,6 +41,10 @@ struct Lock {
     rounds: u32,
     lanes: u32,
     key: String,
+    /// A sum over the lines above, to tell a damaged file from a wrong password. Older ones have
+    /// none.
+    #[serde(default)]
+    check: String,
     /// So the password page looks like the rest of the app.
     #[serde(default)]
     theme: String,
@@ -193,11 +199,36 @@ pub fn write_sealed(path: &Path, key: &Key, what: &[u8], plain: &[u8]) -> Result
     Ok(())
 }
 
+impl Lock {
+    /// What `check` has to be. How the page looks isn't in it: that shuts nobody out.
+    fn sum(&self) -> String {
+        let work = (self.version, self.memory, self.rounds, self.lanes);
+        let all = format!("{work:?} {} {}", self.salt, self.key);
+        hex(&Sha256::digest(all.as_bytes())[..8])
+    }
+
+    fn is_whole(&self) -> bool {
+        self.check == self.sum()
+    }
+}
+
+/// Only one at a time reads the files and writes them again. Otherwise closing HomeTube while the
+/// password is being changed could bring the old one back.
+static BUSY: Mutex<()> = Mutex::new(());
+
+/// Both files, as far as they can be read. The main one is first.
+fn read_all(dir: &Path) -> Vec<Lock> {
+    let read = |f| serde_json::from_slice(&std::fs::read(dir.join(f)).ok()?).ok();
+    let all = FILES.iter().filter_map(read);
+    all.filter(|l: &Lock| l.version == 1 && !l.key.is_empty())
+        .collect()
+}
+
+/// The one that counts.
 fn read(dir: &Path) -> Option<Lock> {
-    FILES.iter().find_map(|f| {
-        let l: Lock = serde_json::from_slice(&std::fs::read(dir.join(f)).ok()?).ok()?;
-        (l.version == 1 && !l.key.is_empty()).then_some(l)
-    })
+    let mut all = read_all(dir);
+    let whole = all.iter().position(Lock::is_whole).unwrap_or(0);
+    (!all.is_empty()).then(|| all.swap_remove(whole))
 }
 
 /// Both files or neither: a password counts from the moment one of them is in its place, so
@@ -244,6 +275,7 @@ pub fn look(dir: &Path) -> Look {
 }
 
 pub fn set_look(dir: &Path, look: &Look) {
+    let _busy = BUSY.lock();
     if let Some(mut l) = read(dir) {
         if l.theme != look.theme || l.accent != look.accent || l.zoom != look.zoom {
             l.theme = look.theme.clone();
@@ -263,12 +295,14 @@ fn wrap(password: &str, key: &[u8; 32], look: &Look) -> Result<Lock, String> {
         rounds: if cfg!(test) { 1 } else { 3 },
         lanes: 1,
         key: String::new(),
+        check: String::new(),
         theme: look.theme.clone(),
         accent: look.accent,
         zoom: look.zoom,
     };
     let outer = from_password(password, &l).ok_or("There isn't enough free memory to do this.")?;
     l.key = hex(seal(&outer, FOR_KEY, key));
+    l.check = l.sum();
     Ok(l)
 }
 
@@ -299,9 +333,41 @@ pub fn prepare(dir: &Path, password: &str, look: &Look) -> Result<NewLock, Strin
 }
 
 pub fn unlock(dir: &Path, password: &str) -> Result<Key, Refused> {
-    let broken = || Refused::Broken("The lock file in HomeTube's folder can't be read.".into());
-    let l = read(dir).ok_or_else(broken)?;
-    let outer = from_password(password, &l).ok_or_else(broken)?;
+    which(dir, password).map(|(key, _)| key)
+}
+
+/// The same for the password page, which also puts a damaged lock file right again.
+pub fn open(dir: &Path, password: &str) -> Result<Key, Refused> {
+    let _busy = BUSY.lock();
+    let (key, mut l) = which(dir, password)?;
+    let all = read_all(dir);
+    if all.len() < FILES.len() || all.iter().any(|a| !a.is_whole() || a.key != l.key) {
+        l.check = l.sum();
+        write(dir, &l).may_fail("this one was good enough, and the next start tries it again");
+    }
+    Ok(key)
+}
+
+fn which(dir: &Path, password: &str) -> Result<(Key, Lock), Refused> {
+    let mut all = read_all(dir);
+    // One that is whole is asked alone. During a change the other can have another password.
+    if let Some(whole) = all.iter().position(Lock::is_whole) {
+        all = vec![all.swap_remove(whole)];
+    }
+    let mut why = Refused::Broken("The lock file in HomeTube's folder can't be read.".into());
+    for l in all {
+        match open_one(&l, password) {
+            Ok(key) => return Ok((key, l)),
+            Err(Refused::Wrong) => why = Refused::Wrong,
+            Err(Refused::Broken(_)) => {}
+        }
+    }
+    Err(why)
+}
+
+fn open_one(l: &Lock, password: &str) -> Result<Key, Refused> {
+    let broken = || Refused::Broken(String::new());
+    let outer = from_password(password, l).ok_or_else(broken)?;
     let sealed = unhex(&l.key).ok_or_else(broken)?;
     let plain = unseal(&outer, FOR_KEY, &sealed).ok_or(Refused::Wrong)?;
     let key: [u8; 32] = plain.as_slice().try_into().map_err(|_| broken())?;
@@ -310,6 +376,7 @@ pub fn unlock(dir: &Path, password: &str) -> Result<Key, Refused> {
 
 /// Another password for the same key, so the library itself doesn't have to be written again.
 pub fn change(dir: &Path, old: &str, new: &str) -> Result<(), Refused> {
+    let _busy = BUSY.lock();
     let key = unlock(dir, old)?;
     let l = wrap(new, &key, &look(dir)).map_err(Refused::Broken)?;
     write(dir, &l).map_err(Refused::Broken)
@@ -441,6 +508,92 @@ mod tests {
         assert!(unlock(&d, "second one").is_err());
         std::fs::remove_file(d.join(FILES[0])).unwrap();
         assert!(unlock(&d, "first one").is_ok(), "with the spare too");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Changes a letter of what `name` says in one of the two files.
+    fn damage(d: &Path, file: &str, name: &str) {
+        let text = std::fs::read_to_string(d.join(file)).unwrap();
+        let at = text.find(&format!("\"{name}\": \"")).unwrap() + name.len() + 5 + 14;
+        let other = if &text[at..=at] == "0" { "1" } else { "0" };
+        let text = format!("{}{other}{}", &text[..at], &text[at + 1..]);
+        std::fs::write(d.join(file), text).unwrap();
+    }
+
+    #[test]
+    fn one_damaged_letter_does_not_shut_the_person_out() {
+        for name in ["key", "salt"] {
+            for file in FILES {
+                for older in [false, true] {
+                    let d = dir("letter");
+                    let key = create(&d, "first one", &Look::default()).unwrap();
+                    if older {
+                        // As files are that an older HomeTube wrote.
+                        for f in FILES {
+                            let mut l: Lock =
+                                serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap();
+                            l.check.clear();
+                            std::fs::write(d.join(f), serde_json::to_vec_pretty(&l).unwrap())
+                                .unwrap();
+                        }
+                    }
+                    damage(&d, file, name);
+                    assert_eq!(unlock(&d, "wrong one").unwrap_err(), Refused::Wrong);
+                    let got = open(&d, "first one").unwrap();
+                    assert_eq!(got.as_slice(), key.as_slice());
+                    // How the page looks is saved when HomeTube closes. The damage mustn't spread.
+                    let look = Look {
+                        accent: 3,
+                        ..Default::default()
+                    };
+                    set_look(&d, &look);
+                    for f in FILES {
+                        let e = dir("alone-again");
+                        std::fs::copy(d.join(f), e.join(FILES[0])).unwrap();
+                        assert!(unlock(&e, "first one").is_ok(), "{name} {file} {older} {f}");
+                        let _ = std::fs::remove_dir_all(&e);
+                    }
+                    let _ = std::fs::remove_dir_all(&d);
+                }
+            }
+        }
+    }
+
+    /// For a moment the two files belong to different passwords.
+    #[test]
+    fn a_cut_off_change_leaves_one_password_that_counts() {
+        let (d, e) = (dir("cutchange"), dir("cutchange-new"));
+        create(&d, "first one", &Look::default()).unwrap();
+        for f in FILES {
+            std::fs::copy(d.join(f), e.join(f)).unwrap();
+        }
+        change(&e, "first one", "second one").unwrap();
+        std::fs::copy(e.join(FILES[1]), d.join(FILES[1])).unwrap();
+        assert_eq!(unlock(&d, "second one").unwrap_err(), Refused::Wrong);
+        assert!(unlock(&d, "first one").is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&e);
+    }
+
+    /// HomeTube is closed, or locked, while the new password is being worked out.
+    #[test]
+    fn closing_does_not_bring_the_old_password_back() {
+        let d = dir("race");
+        create(&d, "password 0", &Look::default()).unwrap();
+        for i in 0..200 {
+            let (old, new) = (format!("password {i}"), format!("password {}", i + 1));
+            std::thread::scope(|s| {
+                s.spawn(|| change(&d, &old, &new).unwrap());
+                for n in 0..4 {
+                    let look = Look {
+                        accent: i * 4 + n,
+                        ..Default::default()
+                    };
+                    set_look(&d, &look);
+                }
+            });
+            assert!(unlock(&d, &new).is_ok(), "{i}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

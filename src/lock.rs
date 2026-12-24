@@ -121,7 +121,7 @@ impl Gate {
         }
     }
 
-    fn try_it(&mut self, ctx: &egui::Context) {
+    fn try_it(&mut self, ctx: &egui::Context, read_only: bool) {
         if self.job.is_some() || self.password.is_empty() || self.wait.is_some() {
             return;
         }
@@ -129,7 +129,11 @@ impl Gate {
         let (ctx, dir) = (ctx.clone(), self.dir.clone());
         let mut password = std::mem::take(&mut self.password);
         std::thread::spawn(move || {
-            let r = vault::unlock(&dir, &password);
+            let r = if read_only {
+                vault::unlock(&dir, &password)
+            } else {
+                vault::open(&dir, &password)
+            };
             password.zeroize();
             tx.send(r)
                 .may_fail("nobody waits for it once the window is closed");
@@ -254,7 +258,7 @@ impl Gate {
             );
         }
         if enter || go.clicked() {
-            self.try_it(&ctx);
+            self.try_it(&ctx, opts.read_only());
         }
 
         let line = match left {
