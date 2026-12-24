@@ -701,6 +701,9 @@ fn settle(
 ) -> Result<Details, String> {
     let question = |live: bool, why: &str| {
         let who = if proxy { "your proxy's" } else { "your" };
+        if why == GETTING_READY {
+            return format!("{why}\nOr get it from YouTube directly. YouTube then sees {who} address and what you watch.");
+        }
         let what = if live { "livestream" } else { "video" };
         format!(
             "Your server can't give this {what}{}\nIt can come from YouTube directly. YouTube then sees {who} address and what you watch.",
@@ -756,7 +759,8 @@ fn settle(
         }
         Err(e) => match beyond {
             Beyond::Fetch => fetch().map_err(|yt| {
-                if e.contains("no answer") {
+                // Not as the server says it: that would ask YouTube over and over.
+                if e.contains("no answer") || e == GETTING_READY {
                     format!("Couldn't load this video from your server or yt-dlp: {yt}")
                 } else {
                     e
@@ -872,6 +876,19 @@ mod tests {
         );
         assert!(said.contains("your proxy's address"), "{said}");
     }
+
+    #[test]
+    fn a_server_that_is_getting_ready_is_not_one_that_says_no() {
+        let not_yet = || Err(GETTING_READY.to_string());
+        let d = settle(not_yet(), Beyond::Ask, false, false, || with(1, false)).unwrap();
+        let said = d.problem.unwrap();
+        assert!(d.ask && said.starts_with(GETTING_READY), "{said}");
+        assert!(said.contains("your address"), "{said}");
+        // Whoever goes to YouTube anyway isn't kept waiting for the server, and doesn't ask twice.
+        let e = settle(not_yet(), Beyond::Fetch, false, false, || Err("no".into())).unwrap_err();
+        assert!(!e.starts_with(GETTING_READY), "{e}");
+    }
+
     /// 1080 and 360 lines without sound, 720 with it, and two sounds.
     fn choice() -> Details {
         let quality = |url: &str, height, has_audio| {

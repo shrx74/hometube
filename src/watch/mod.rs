@@ -126,6 +126,8 @@ pub struct Watch {
     /// from, and when that last happened.
     renewal: Option<(Fetch<Details>, f64)>,
     renewed: Option<f64>,
+    /// While the server is getting ready: when to ask it again, and its answer on the way.
+    ask_again: Option<(f64, Load<Details>)>,
     /// When a video that broke off was last seen moving, and where.
     moved: Option<(f64, f64)>,
     /// Subtitles to fetch once the video itself has begun: (language, may use yt-dlp).

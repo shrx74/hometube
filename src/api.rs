@@ -548,7 +548,15 @@ fn answered(status: u16) -> String {
 }
 
 /// The server's own words, with a full stop like all others.
+/// Said when the server is there, but the part of it that gets videos isn't ready yet.
+pub const GETTING_READY: &str = "Your server is still getting ready, which can take a few minutes. The video then starts by itself.";
+
+/// What a server says is wrong, for a person to read.
 fn sentence(mut words: String) -> String {
+    // Its own words are about things nobody has heard of.
+    if words.starts_with("Companion is starting") {
+        return GETTING_READY.into();
+    }
     if words.ends_with(|c: char| c.is_alphanumeric()) {
         words.push('.');
     }

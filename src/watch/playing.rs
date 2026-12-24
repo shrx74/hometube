@@ -328,6 +328,7 @@ impl App {
     /// Everything about the current video that moves on by itself.
     pub fn tick_video(&mut self, ctx: &egui::Context) {
         self.ask_the_long_way(ctx);
+        self.ask_until_ready(ctx);
         self.take_renewal(ctx);
         let begin = self.meet_details();
         let subtitles = self.take_subtitles();
@@ -393,6 +394,49 @@ impl App {
         let again = self.look_up(ctx, &id, on_air, false);
         if let Some(w) = &mut self.playing.watch {
             w.details = again;
+        }
+    }
+
+    /// A server that was just started can't give videos yet. Asks it again now and then, and takes
+    /// its answer as soon as it is another one.
+    fn ask_until_ready(&mut self, ctx: &egui::Context) {
+        let now = self.clock();
+        let Some(w) = &mut self.playing.watch else {
+            return;
+        };
+        let waits = w.problem.as_deref().is_some_and(not_ready);
+        if !waits {
+            w.ask_again = None;
+            return;
+        }
+        let (due, answer) = w
+            .ask_again
+            .get_or_insert_with(|| (now + ASK_AGAIN, Load::Idle));
+        if answer.poll() {
+            let same = match answer {
+                Load::Ready(d) => d.problem.as_deref().is_some_and(not_ready),
+                Load::Failed(e) => not_ready(e),
+                Load::Idle | Load::Busy(_) => true,
+            };
+            if !same {
+                w.details = std::mem::take(answer);
+                (w.problem, w.met, w.guessed, w.ask_again) = (None, false, false, None);
+                w.asked_at = crate::util::now();
+                return;
+            }
+            (*due, *answer) = (now + ASK_AGAIN, Load::Idle);
+        }
+        if matches!(answer, Load::Busy(_)) {
+            return;
+        }
+        if now < *due {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(*due - now));
+            return;
+        }
+        let (id, on_air, agreed) = (w.video.id.clone(), w.video.live, w.agreed);
+        let again = self.look_up(ctx, &id, on_air, agreed);
+        if let Some(w) = &mut self.playing.watch {
+            w.ask_again = Some((now, again));
         }
     }
 
@@ -695,6 +739,13 @@ impl Sleep {
             Self::EndOfVideo => Due::Later(None),
         }
     }
+}
+
+/// How many seconds a server that is getting ready is left alone before it is asked again.
+const ASK_AGAIN: f64 = if cfg!(test) { 0.1 } else { 5.0 };
+
+fn not_ready(problem: &str) -> bool {
+    problem.starts_with(crate::api::GETTING_READY)
 }
 
 /// What a stream needs.

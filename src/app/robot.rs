@@ -22,6 +22,8 @@ pub enum Mood {
     Failing,
     /// Never answers a question about videos.
     Silent,
+    /// Was started a moment ago: the part that gets videos says no the first few times.
+    Starting,
 }
 
 pub fn video(n: usize) -> Value {
@@ -103,9 +105,10 @@ fn serve(mood: Mood) -> String {
     let at = format!("http://{}", l.local_addr().unwrap());
     // The second part of the replies to a comment fails the first time.
     let refused = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicU32::new(0));
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
-            let refused = refused.clone();
+            let (refused, asked) = (refused.clone(), asked.clone());
             std::thread::spawn(move || {
                 let mut c = c;
                 let lines = BufReader::new(c.try_clone().unwrap()).lines();
@@ -124,6 +127,12 @@ fn serve(mood: Mood) -> String {
                     (status, body) = (500, json!({"error": "Something broke on the server"}));
                 } else if mood == Mood::Empty && !path.contains("/videos/") {
                     body = json!([]);
+                } else if mood == Mood::Starting
+                    && path.contains("/videos/")
+                    && asked.fetch_add(1, Ordering::Relaxed) < 3
+                {
+                    let said = "Companion is starting. Please wait until a valid potoken is found. If this process takes too long, please consult: https://docs.invidious.io/youtube-errors-explained/#po-token-initialization-taking-too-much-time-to-complete";
+                    (status, body) = (500, json!({"error": said}));
                 } else if mood == Mood::Silent {
                     std::thread::sleep(Duration::from_secs(60));
                 }
@@ -999,6 +1008,17 @@ mod tests {
             );
         }
         assert!(!r.says("?"));
+    }
+
+    #[test]
+    fn a_video_begins_by_itself_once_a_new_server_is_ready() {
+        let mut r = Robot::new(Mood::Starting);
+        r.go(Route::Watch("demo0000001".into()));
+        r.until("it says what goes on", |r| r.find("Try again").is_some());
+        assert!(r.says("still getting ready"), "{:?}", r.words);
+        assert!(!r.says("potoken"), "nobody knows what that is");
+        r.until("the video is there", |r| r.says("Invented video 1"));
+        assert!(!r.says("still getting ready"));
     }
 
     #[test]
