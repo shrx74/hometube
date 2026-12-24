@@ -232,9 +232,17 @@ struct Shared {
     pass: Result<Pass, String>,
     ctx: Context,
     quit: AtomicBool,
+    /// How often something new was to be played, or nothing any more.
+    loads: AtomicU64,
 }
 
 impl Shared {
+    /// Whether what the engine says now is about the last video it was given. To be asked while
+    /// `status` is held.
+    fn is_newest(&self, begun: u64) -> bool {
+        self.loads.load(Ordering::SeqCst) == begun
+    }
+
     fn poke(&self) {
         *self.wake.lock() = true;
         self.wake_cv.notify_one();
@@ -340,6 +348,8 @@ enum Ask {
     Set(CString, CString),
     /// A command, and whether to wait until it is done.
     Run(Vec<CString>, bool),
+    /// Something new to play. The engine answers with the number once it knows about it.
+    Load(CString, u64),
     /// The engine knows by now that this one is over.
     Ended(Order),
 }
@@ -373,6 +383,16 @@ fn pass_on(fns: Fns, handle: Handle, ask: Ask) {
                     (fns.command_async)(handle, 0, list.as_ptr());
                 }
             }
+        }
+        Ask::Load(url, number) => {
+            let list = [
+                c"loadfile".as_ptr(),
+                url.as_ptr(),
+                c"replace".as_ptr(),
+                std::ptr::null(),
+            ];
+            // SAFETY: as above.
+            unsafe { (fns.command_async)(handle, number, list.as_ptr()) };
         }
         Ask::Ended(order) => order.give_up(),
     }
@@ -503,6 +523,7 @@ impl Player {
             pass,
             ctx: ctx.clone(),
             quit: AtomicBool::new(false),
+            loads: AtomicU64::new(0),
         });
 
         // Try zero-copy OpenGL render context first when running on Glow.
@@ -701,7 +722,7 @@ impl Player {
         audio_only: bool,
         order: Order,
     ) {
-        *self.shared.status.lock() = Status::default();
+        let number = self.begin_anew(Status::default());
         self.set("vid", if audio_only { "no" } else { "auto" });
         self.run(&["change-list", "audio-files", "clr", ""], true);
         if let Some(audio) = audio {
@@ -718,8 +739,15 @@ impl Player {
         // Captions are chosen here; a file's own must not turn up by themselves.
         self.set("sid", "no");
         self.set("pause", "no");
-        self.run(&["loadfile", url, "replace"], false);
+        self.ask(Ask::Load(c(url), number));
         self.now_playing(order);
+    }
+
+    /// From here on, what the engine still says about the video before counts for nothing.
+    fn begin_anew(&self, status: Status) -> u64 {
+        let mut s = self.shared.status.lock();
+        *s = status;
+        self.shared.loads.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Ends what is still waiting for the video before. Only after the engine was told about the
@@ -788,7 +816,7 @@ impl Player {
     pub fn stop(&self) {
         self.run(&["stop"], false);
         self.now_playing(Order::default());
-        *self.shared.status.lock() = Status::default();
+        self.begin_anew(Status::default());
         *self.shared.frame.lock() = None;
         self.shared.frame_no.fetch_add(1, Ordering::SeqCst);
     }
@@ -1329,6 +1357,11 @@ fn ranges(state: &str) -> Option<Vec<(f64, f64)>> {
 }
 
 fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
+    // The number of the video the engine knows about, and of the one it has begun. In between it
+    // may still have something to say about the one before.
+    let (mut known, mut begun) = (0, 0);
+    // The size it told last. It isn't told again if the next video has the same.
+    let mut size = (16.0, 9.0);
     while !shared.quit.load(Ordering::SeqCst) {
         // SAFETY: the engine runs until this thread has ended, and only this thread waits for its
         // events. mpv never gives null, and what it gives stays until the next wait, so `ev` and all
@@ -1339,19 +1372,27 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
         match ev.id {
             0 => repaint = false,
             1 => break,
+            5 if ev.userdata != 0 => known = ev.userdata,
+            6 => begun = known,
             7 if !ev.data.is_null() => {
                 // SAFETY: it isn't null, and that is what this kind of event brings.
                 let end = unsafe { &*(ev.data as *const EventEndFile) };
-                if end.reason == 4 {
+                let mut s = shared.status.lock();
+                if end.reason == 4 && shared.is_newest(begun) {
                     // SAFETY: mpv has a fixed text for every number, also for unknown ones.
                     let msg = unsafe { CStr::from_ptr((fns.error_string)(end.error)) };
                     let why = shared.pass.as_ref().ok().and_then(Pass::refusal);
-                    let mut s = shared.status.lock();
                     s.refused = why.is_some();
                     s.error = Some(why.unwrap_or_else(|| msg.to_string_lossy().into_owned()));
                 }
             }
-            8 => shared.status.lock().loaded = true,
+            8 => {
+                let mut s = shared.status.lock();
+                if shared.is_newest(begun) {
+                    s.loaded = true;
+                    (s.width, s.height) = size;
+                }
+            }
             22 if !ev.data.is_null() => {
                 // SAFETY: it isn't null, and that is what this kind of event brings. The name always
                 // ends with a zero.
@@ -1368,8 +1409,14 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
                     // SAFETY: with this one it leads to the address of a text that ends with a zero.
                     .then(|| unsafe { CStr::from_ptr(*(p.data as *const *const c_char)) })
                     .and_then(|t| ranges(&t.to_string_lossy()));
+                match name {
+                    "dwidth" => size.0 = num.unwrap_or(16.0),
+                    "dheight" => size.1 = num.unwrap_or(9.0),
+                    _ => {}
+                }
                 let mut s = shared.status.lock();
                 match name {
+                    _ if !shared.is_newest(begun) => repaint = false,
                     "demuxer-cache-state" => {
                         repaint = false;
                         if let Some(all) = from {
@@ -1396,8 +1443,7 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
                         repaint = false;
                     }
                     "eof-reached" => s.ended = s.loaded && flag.unwrap_or(false),
-                    "dwidth" => s.width = num.unwrap_or(16.0),
-                    "dheight" => s.height = num.unwrap_or(9.0),
+                    "dwidth" | "dheight" => (s.width, s.height) = size,
                     _ => {}
                 }
             }
@@ -1535,13 +1581,14 @@ fn nobody_waits_for_a_busy_engine() {
                 there.lock().push(match ask {
                     Ask::Set(name, _) => name.into_string().unwrap(),
                     Ask::Run(args, _) => args[0].to_string_lossy().into_owned(),
+                    Ask::Load(..) => "loadfile".into(),
                     Ask::Ended(_) => "ended".into(),
                 });
             },
         )
     });
     asks.send(Ask::Set(c("start"), c("5"))).unwrap();
-    asks.send(Ask::Run(vec![c("loadfile")], false)).unwrap();
+    asks.send(Ask::Load(c("video"), 1)).unwrap();
     asks.send(Ask::Ended(Order::default())).unwrap();
     assert!(done.lock().is_empty(), "the engine is still busy");
     drop((busy, asks));
@@ -1636,6 +1683,42 @@ fn a_silent_server_holds_up_neither_the_next_video_nor_the_end() {
     let end = began.elapsed();
     println!("next video after {next:?}, end after {end:?}, error {error:?}");
     assert!(next.as_secs_f32() < 2.0 && end.as_secs_f32() < 2.0 && error.is_none());
+}
+
+/// Somebody goes on to the next video while the last one is just starting.
+#[test]
+#[ignore = "Requires libmpv"]
+fn nothing_of_the_last_video_is_said_of_the_next() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("http://{}/videoplayback", l.local_addr().unwrap());
+    std::thread::spawn(move || l.incoming().collect::<Vec<_>>());
+    let p = Player::new(&Context::default(), true, None, Path::new("")).unwrap();
+    let video = "av://lavfi:testsrc=size=320x180:rate=30:duration=100";
+    let mut wrong = 0;
+    for i in 0..150 {
+        p.load_raw(video, None, 60.0, false);
+        std::thread::sleep(Duration::from_micros(i * 467));
+        p.stop();
+        p.load(&format!("{silent}?{i}"), None, 0.0, false);
+        let mut said = false;
+        for _ in 0..100 {
+            let s = p.status();
+            said |= s.loaded || s.pos > 0.0 || s.dur > 0.0 || s.error.is_some();
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        wrong += u32::from(said);
+    }
+    assert_eq!(wrong, 0);
+    // What is started again has the size it had, though the engine doesn't say so twice.
+    for _ in 0..20 {
+        p.load_raw(video, None, 0.0, false);
+        let began = std::time::Instant::now();
+        while !p.status().loaded && began.elapsed().as_secs() < 5 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!((p.status().width, p.status().height), (320.0, 180.0));
+    }
 }
 
 /// A list names addresses of kinds that know no proxy. The engine must not go there by itself.
