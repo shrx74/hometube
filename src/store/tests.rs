@@ -163,6 +163,23 @@ fn blocking_keywords_channels_and_profiles_work() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// It opens under the same password, so it has to lock as soon as the one it was made from.
+#[test]
+fn a_new_profile_gives_away_no_more_than_the_one_before() {
+    let dir = std::env::temp_dir().join(format!("hometube-careful-{}", crate::util::now_ms()));
+    let mut s = Store::open(&dir, false, None);
+    s.data.settings.lock_after = 5;
+    s.data.settings.keep_history = false;
+    s.data.settings.sponsor_block = false;
+    let id = s.create_account("Work", 1, "");
+    assert!(s.switch_account(&id));
+    let new = &s.data.settings;
+    assert_eq!(new.lock_after, 5);
+    assert!(!new.keep_history && !new.sponsor_block);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn isolated_multi_profile_accounts_switch_and_persist() {
     let dir = tmp_dir("accounts");

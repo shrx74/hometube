@@ -87,6 +87,8 @@ impl Store {
         init.settings.theme = self.data.settings.theme.clone();
         init.settings.accent = self.data.settings.accent;
         init.settings.zoom = self.data.settings.zoom;
+        // What was turned off for privacy stays off, and it locks by itself just as soon.
+        init.settings.no_less_private_than(&self.data.settings);
         init.settings.name = name.into();
         init.settings.tint = tint;
         let (db, _) = Db::open(&dir, false, self.key.as_ref());
