@@ -105,10 +105,10 @@ class Install(unittest.TestCase):
         text = text.replace("/usr/local", f"{d}/usr")
         (d / "install.sh").write_text(text)
 
-    def start(self, *options, slow=""):
+    def start(self, *options, slow="", path=None):
         """Runs the script the way the README says, piped into bash, at a terminal."""
         env = {
-            "PATH": f"{self.dir}/bin:/usr/bin:/bin",
+            "PATH": path or f"{self.dir}/bin:/usr/bin:/bin",
             "HOME": str(self.dir / "home"),
             "LANG": "C.UTF-8",
             "TERM": "xterm",
@@ -245,6 +245,33 @@ class Install(unittest.TestCase):
                 self.assertIn("usermod -aG docker kim", self.calls())
                 self.assertTrue((self.dir / "usr/bin/hometube").exists())
                 self.assertEqual(self.left(), [])
+
+    def test_nobody_is_told_of_a_group_they_are_not_in(self):
+        sudo = self.dir / "bin/sudo"
+        fails = '#!/bin/bash\n[ "$1" = usermod ] && exit 10\n'
+        sudo.write_text(sudo.read_text().replace("#!/bin/bash\n", fails, 1))
+        self.start()
+        self.assertEqual(self.end(), 0, self.screen)
+        self.assertNotIn("You were added", self.screen)
+        self.assertIn("couldn't be added to the 'docker' group", self.screen)
+
+    def test_uninstalling_stops_a_server_run_by_podman(self):
+        file = self.dir / "home/.local/share/hometube/invidious/docker-compose.yml"
+        file.parent.mkdir(parents=True)
+        file.write_text("services: {}\n")
+        # A computer without Docker, whatever this one has.
+        few = self.dir / "few"
+        few.mkdir()
+        for tool in Path("/usr/bin").iterdir():
+            if not re.match("docker|podman", tool.name):
+                (few / tool.name).symlink_to(tool)
+        (self.dir / "bin/docker").unlink()
+        podman = self.dir / "bin/podman"
+        podman.write_text('#!/bin/bash\necho "podman $*" >>"$FAKE/calls"\n')
+        podman.chmod(0o755)
+        self.start("--uninstall", path=f"{self.dir}/bin:{few}")
+        self.assertEqual(self.end(), 0, self.screen)
+        self.assertIn(f"podman compose -f {file} down", self.calls())
 
     def dead_source(self):
         (self.dir / "update").write_text(

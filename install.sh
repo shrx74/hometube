@@ -413,8 +413,11 @@ install_docker() {
             # These two belong together: nobody is added without hearing about it. The script itself
             # still notices Ctrl-C, and stops after this step.
             trap '' INT TERM HUP
-            sudo usermod -aG docker "$me" </dev/null
-            note "You were added to the 'docker' group so HomeTube can start and stop its server. Log out and in once for it to count everywhere."
+            if sudo usermod -aG docker "$me" </dev/null; then
+                note "You were added to the 'docker' group so HomeTube can start and stop its server. Log out and in once for it to count everywhere."
+            else
+                note "You couldn't be added to the 'docker' group, so HomeTube may not be able to start and stop its server."
+            fi
             ;;
     esac
 }
@@ -491,8 +494,12 @@ start_server() {
 
 stop_server_if_present() {
     local file="${XDG_DATA_HOME:-$HOME/.local/share}/hometube/invidious/docker-compose.yml"
-    if [ -f "$file" ] && have docker; then
+    [ -f "$file" ] || return 0
+    if have docker; then
         sudo docker compose -f "$file" down </dev/null || note "The server couldn't be stopped."
+    elif have podman; then
+        # Without sudo, as HomeTube starts it.
+        podman compose -f "$file" down </dev/null || note "The server couldn't be stopped."
     fi
 }
 
@@ -512,7 +519,7 @@ print_notes() {
 uninstall() {
     local file="${XDG_DATA_HOME:-$HOME/.local/share}/hometube/invidious/docker-compose.yml"
     local total=1 idx=1
-    if [ -f "$file" ] && have docker; then
+    if [ -f "$file" ] && { have docker || have podman; }; then
         total=2
         run_step "$idx" "$total" "Stopping the Invidious server" stop_server_if_present
         idx=$((idx + 1))
