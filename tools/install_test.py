@@ -41,10 +41,12 @@ esac
 CURL = r"""#!/bin/bash
 out=""
 while [ $# -gt 0 ]; do
-    case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; esac
+    case "$1" in -o) out="$2"; shift ;; --max-time) limit="$2"; shift ;; http*) url="$1" ;; esac
     shift
 done
 echo "curl $url" >>"$FAKE/calls"
+# A slow connection: the app would take ten minutes.
+if [ -e "$FAKE/slow-line" ] && [[ "$url" = *.tar.gz ]] && [ "${limit:-600}" -lt 600 ]; then exit 28; fi
 if [ -n "$SLOW" ] && [[ "curl $url" =~ $SLOW ]]; then sleep 5; fi
 case "$url" in
     */api/v1/stats) ;;
@@ -247,6 +249,12 @@ class Install(unittest.TestCase):
                 self.assertIn("usermod -aG docker kim", self.calls())
                 self.assertTrue((self.dir / "usr/bin/hometube").exists())
                 self.assertEqual(self.left(), [])
+
+    def test_a_slow_connection_still_gets_the_ready_made_app(self):
+        (self.dir / "slow-line").touch()
+        self.start("--no-server")
+        self.assertEqual(self.end(), 0, self.screen)
+        self.assertFalse([c for c in self.calls() if c.startswith("cargo")], "it was built instead")
 
     def test_nobody_is_told_of_a_group_they_are_not_in(self):
         sudo = self.dir / "bin/sudo"

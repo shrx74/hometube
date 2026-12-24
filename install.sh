@@ -343,7 +343,9 @@ try_prebuilt() {
     rm -rf -- "$dir"
     mkdir -p "$dir"
 
-    if ! curl -fsSL --retry 2 --max-time 60 -o "$dir/$archive" "$base/$archive" </dev/null; then
+    # However long it takes, as building takes far longer. It only gives up when hardly anything comes.
+    if ! curl -fsSL --retry 2 --connect-timeout 30 --speed-limit 10000 --speed-time 60 \
+        -o "$dir/$archive" "$base/$archive" </dev/null; then
         echo "Could not download $archive; falling back to source build."
         return 1
     fi
