@@ -494,6 +494,8 @@ impl Drop for Images {
 }
 
 const MOST_PIXELS: u32 = 16_384;
+/// Of the whole picture. Those of YouTube have 4 million at most.
+const MOST_IN_ALL: u64 = 32_000_000;
 /// The least that every graphics chip in use can take.
 const MOST_HIGH: u64 = 4096;
 const MOST_TIMES_AS_HIGH: u32 = 5;
@@ -501,9 +503,13 @@ const MOST_TIMES_AS_HIGH: u32 = 5;
 fn decode(bytes: &[u8], max: u32) -> Option<ColorImage> {
     // A broken picture must not take its worker thread down with it.
     let mut img = std::panic::catch_unwind(|| {
-        let mut r = image::ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?;
+        let read = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
+        // Eight are read at once, and making one smaller takes several times its size again.
+        let (w, h) = read().ok()?.into_dimensions().ok()?;
+        if u64::from(w) * u64::from(h) > MOST_IN_ALL {
+            return None;
+        }
+        let mut r = read().ok()?;
         // A small file can hold a picture that fills all memory.
         let mut most = image::Limits::default();
         most.max_image_width = Some(MOST_PIXELS);
@@ -581,6 +587,8 @@ mod tests {
         };
         assert!(decode(&png(200, 40_000), 640).is_none());
         assert!(decode(&png(20_000, 200), 640).is_none());
+        // Eight of these at once would need more memory than many computers have.
+        assert!(decode(&png(8000, 8000), 640).is_none());
         for (w, h) in [(1280, 720), (720, 1280), (3000, 9000), (88, 88)] {
             let p = decode(&png(w, h), 4000).unwrap();
             let [pw, ph] = p.resolution();
