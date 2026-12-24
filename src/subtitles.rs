@@ -163,7 +163,10 @@ fn strip_vtt_tags(line: &str) -> String {
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
-        if let Some(close) = after.find('>').filter(|end| is_tag(&after[..*end])) {
+        // Up to the next bracket of either kind, so that no letter is looked at twice.
+        let end = after.find(['<', '>']);
+        let close = end.filter(|e| after[*e..].starts_with('>') && is_tag(&after[..*e]));
+        if let Some(close) = close {
             rest = &after[close + 1..];
         } else {
             out.push('<');
@@ -625,8 +628,8 @@ fn strip_codes(line: &str) -> String {
 fn split_text(text: &str, room: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text.trim();
+    let mut width = text_width(rest);
     loop {
-        let width = text_width(rest);
         if width <= room {
             if !rest.is_empty() {
                 out.push(rest.to_string());
@@ -638,10 +641,13 @@ fn split_text(text: &str, room: usize) -> Vec<String> {
         let mut at = 0usize;
         let mut before: Option<char> = None;
         for (i, c) in rest.char_indices() {
+            if at > room {
+                break;
+            }
             if let Some(b) = before {
                 let gap = c.is_whitespace();
                 let wide = is_wide(b) && is_wide(c) && !"、。，．！？」』）".contains(c);
-                if (gap || wide) && at <= room {
+                if gap || wide {
                     // Ending on punctuation reads better than ending in the middle of a phrase.
                     let bonus = match b {
                         '.' | '!' | '?' | '。' | '！' | '？' | '…' => 0.35,
@@ -663,7 +669,9 @@ fn split_text(text: &str, room: usize) -> Vec<String> {
             return out;
         };
         out.push(rest[..i].trim_end().to_string());
-        rest = rest[i..].trim_start();
+        let next = rest[i..].trim_start();
+        width -= text_width(&rest[..rest.len() - next.len()]);
+        rest = next;
     }
 }
 
@@ -716,7 +724,8 @@ pub fn one_line(srt: &str, room: usize) -> String {
         match cues.last_mut() {
             // Two that begin (almost) together belong together, such as two people talking.
             Some(p) if start < p.start + 300 => {
-                p.text = format!("{} {text}", p.text);
+                p.text.push(' ');
+                p.text.push_str(&text);
                 p.end = p.end.max(end);
             }
             _ => cues.push(Line { start, end, text }),
@@ -1072,6 +1081,28 @@ Hello world &amp; &lt;friends&gt; &quot;ok&quot; &#39;hi&#39;&nbsp;!\n\n\
         // Missing directory is ignored safely.
         prune_cache(&dir.join("missing"), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// It is read on the thread that draws, so the window would stand still.
+    #[test]
+    fn a_line_full_of_brackets_is_read_quickly() {
+        let began = std::time::Instant::now();
+        for line in ["<".repeat(400_000), "<:".repeat(200_000)] {
+            assert_eq!(strip_vtt_tags(&line), line);
+        }
+        assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn long_lines_are_cut_up_quickly() {
+        let words = "word ".repeat(120_000);
+        let one = format!("1\n00:00:01,000 --> 00:00:09,000\n{words}\n");
+        let many = "1\n00:00:01,000 --> 00:00:09,000\nsome words\n\n".repeat(40_000);
+        for srt in [one, many] {
+            let began = std::time::Instant::now();
+            assert!(one_line(&srt, 40).contains("word"));
+            assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
+        }
     }
 
     #[test]
