@@ -1278,6 +1278,31 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_is_hidden_is_not_counted_as_in_front() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.store.data.settings.stats = true;
+        r.frames(3);
+        let open = |r: &mut Robot| {
+            r.app.keep_usage();
+            let rows = r.app.store.data.stats.iter().filter(|s| s.kind == "open");
+            rows.map(|s| s.amount).sum::<f64>()
+        };
+        let before = open(&mut r);
+        std::thread::sleep(Duration::from_millis(500));
+        let mut window = eframe::Frame::_new_kittest();
+        let app = &mut r.app;
+        let elsewhere = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        let _ = r
+            .ctx
+            .run_logic(&elsewhere, |ctx| app.logic(ctx, &mut window));
+        let after = open(&mut r);
+        assert!(after - before < 0.2, "{before} {after}");
+    }
+
+    #[test]
     fn every_line_of_a_menu_can_be_reached_in_a_low_window() {
         let mut r = Robot::with(Mood::Fine, library);
         r.go(Route::Later);

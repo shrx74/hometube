@@ -432,7 +432,8 @@ impl App {
         let local = crate::util::local(crate::util::now());
         let day = stats::day_of(local);
         let u = &mut self.usage;
-        if on && ctx.input(|i| i.focused) {
+        // `raw`: while the window can't be seen, only that is up to date.
+        if on && ctx.input(|i| i.raw.focused) {
             u.tally.add(day, stats::OPEN, "", "", dt);
             // Reading without touching anything counts as well.
             ctx.request_repaint_after(Duration::from_secs(10));
@@ -557,7 +558,7 @@ impl App {
             self.toggle_pause();
         }
         self.ask.dialog = Some(dialog);
-        if !ctx.input(|i| i.focused) && self.opts.screenshot.is_none() {
+        if !ctx.input(|i| i.raw.focused) && self.opts.screenshot.is_none() {
             crate::updates::notify(summary, "Open HomeTube to go on watching.");
         }
         ctx.request_repaint();
