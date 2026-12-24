@@ -759,6 +759,17 @@ mod tests {
     }
 
     #[test]
+    fn back_brings_the_words_searched_for_too() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Search("cats".into()));
+        r.go(Route::Search("dogs".into()));
+        let c = r.ctx.clone();
+        r.app.step(&c, true);
+        r.frames(5);
+        assert_eq!(r.app.search.query, "cats");
+    }
+
+    #[test]
     fn tab_gets_from_an_empty_field_to_the_next_one() {
         let mut r = Robot::with(Mood::Fine, library);
         r.ask(Dialog::Password(crate::lock::PassDo::Set));

@@ -122,6 +122,10 @@ impl App {
         } else {
             self.tabs.past.push(entry);
         }
+        if let Route::Search(q) = self.route() {
+            self.search.asked = q.clone();
+            self.search.query = q;
+        }
         self.arrived(ctx);
     }
 
