@@ -10,6 +10,15 @@ fn tmp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// Only the videos of channels that are followed are kept.
+fn follow(db: &Db, id: &str) {
+    let sub = Sub {
+        id: id.into(),
+        ..Default::default()
+    };
+    db.send(DbOp::UpsertSub(sub, 1));
+}
+
 #[test]
 fn migrates_legacy_json_losslessly_and_backs_up() {
     let dir = tmp_dir("mig");
@@ -101,7 +110,9 @@ fn a_quiet_channel_is_found_behind_busy_ones() {
         published,
         ..Default::default()
     };
+    follow(&db, "quiet");
     for c in 0..20 {
+        follow(&db, &format!("busy{c}"));
         db.send(DbOp::SaveFeedCache {
             channel_id: format!("busy{c}"),
             videos: (0..25)
@@ -173,6 +184,7 @@ fn updates_pos_and_feed_cache_and_playlists_incrementally() {
         pos: 96.0,
         watched: true,
     });
+    follow(&db, "UC1");
     db.send(DbOp::SaveFeedCache {
         channel_id: "UC1".into(),
         videos: vec![v1.clone(), v2.clone()],
@@ -221,6 +233,7 @@ fn the_library_can_be_locked_and_unlocked_again() {
     };
     let (db, _) = Db::open(&dir, false, None);
     db.send(DbOp::UpsertLater(video("v1"), 5));
+    follow(&db, "c");
     db.send(DbOp::SaveFeedCache {
         channel_id: "c".into(),
         videos: vec![video("f1")],

@@ -162,6 +162,10 @@ impl Store {
             self.touch();
         }
         self.db.send(DbOp::DeleteProfile(id.into()));
+        // Those behind it have moved up.
+        for (pos, p) in self.data.profiles.iter().enumerate() {
+            self.db.send(DbOp::UpsertProfile(p.clone(), pos as i64));
+        }
     }
 
     pub fn sub_in_profile(&self, profile_id: &str, channel_id: &str) -> bool {

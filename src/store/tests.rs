@@ -1263,3 +1263,117 @@ fn a_damaged_list_of_profiles_stays_until_there_is_a_copy() {
     assert_ne!(std::fs::read_to_string(&list).unwrap(), "{ half a list");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_library_of_nothing_but_choices_gets_a_copy() {
+    let dir = tmp_dir("choices");
+    let mut s = Store::open(&dir, false, None);
+    s.data.settings.proxy = "socks5h://127.0.0.1:9050".into();
+    s.touch();
+    assert!(s.flushed());
+    drop(s);
+    drop(Store::open(&dir, false, None));
+    assert_eq!(copies(&dir).len(), 1);
+    std::fs::remove_file(dir.join("library.db")).unwrap();
+    // It doesn't begin anew without the proxy.
+    assert_eq!(
+        Store::open(&dir, false, None).closed(),
+        Some(&Trouble::Missing)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_clock_that_was_ahead_does_not_spoil_the_copies() {
+    let dir = tmp_dir("clock");
+    let mut s = Store::open(&dir, false, None);
+    s.new_list("Old", None);
+    let old = crate::import::export_backup_json(&s.data).unwrap();
+    std::fs::create_dir_all(dir.join("backups")).unwrap();
+    for name in ["library-2091-01-01", "before-restore-2091-01"] {
+        for n in 1..=5 {
+            let file = dir.join(format!("backups/{name}-0{n}-101010-1.json"));
+            std::fs::write(file, &old).unwrap();
+        }
+    }
+    s.new_list("New", None);
+    assert!(s.flushed());
+    s.replace_all(Data::default()).unwrap();
+    let (newest, _) = s.newest_copy().unwrap();
+    assert!(std::fs::read_to_string(newest).unwrap().contains("New"));
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn groups_keep_their_order_after_one_was_deleted() {
+    let dir = tmp_dir("group-order");
+    let mut s = Store::open(&dir, false, None);
+    let make = |s: &mut Store, name| {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        s.create_profile(name, 0)
+    };
+    let first = make(&mut s, "One");
+    make(&mut s, "Two");
+    make(&mut s, "Zebra");
+    s.delete_profile(&first);
+    make(&mut s, "Alpha");
+    drop(s);
+    let s = Store::open(&dir, false, None);
+    let names: Vec<_> = s.data.profiles.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Two", "Zebra", "Alpha"]);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nothing_stays_of_channels_that_were_given_up() {
+    let rows = |dir: &Path| {
+        let c = rusqlite::Connection::open(dir.join("library.db")).unwrap();
+        let both = "SELECT (SELECT count(*) FROM feed_cache) + (SELECT count(*) FROM feed_meta)";
+        c.query_row(both, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    let sub = || Sub {
+        id: "UCa".into(),
+        ..Default::default()
+    };
+    let video = || Video {
+        id: "a".into(),
+        ..Default::default()
+    };
+    let dir = tmp_dir("given-up");
+    let mut s = Store::open(&dir, false, None);
+    let feed = |s: &mut Store| {
+        s.save_feed_cache("UCa".into(), vec![video()], Some(FeedMeta::default()));
+        assert!(s.flushed());
+        rows(&dir)
+    };
+    s.toggle_sub(sub());
+    assert_eq!(feed(&mut s), 2);
+    s.replace_all(Data::default()).unwrap();
+    assert!(s.flushed());
+    assert_eq!(rows(&dir), 0, "after a restore");
+    assert_eq!(feed(&mut s), 0, "videos that came late");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_library_put_aside_can_be_read_without_the_password_again() {
+    let dir = tmp_dir("aside");
+    let mut s = Store::open(&dir, false, None);
+    s.new_list("Mine", None);
+    set_password(&mut s, &dir).unwrap();
+    assert!(s.flushed());
+    drop(s);
+    let key = crate::vault::unlock(&dir, "a password").unwrap();
+    crate::backups::set_aside(&dir, &dir.join("library.vault")).unwrap();
+    crate::backups::open_all(&dir, &key).unwrap();
+    crate::backups::drop_sealed(&dir);
+    let names = copies(&dir);
+    let left = names.iter().find(|n| n.starts_with("unread-")).unwrap();
+    assert!(left.ends_with("library"), "{names:?}");
+    let raw = std::fs::read(dir.join("backups").join(left)).unwrap();
+    assert!(raw.starts_with(b"SQLite format 3"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -99,13 +99,18 @@ fn name_of(path: &Path) -> &str {
     path.file_name().and_then(|n| n.to_str()).unwrap_or("")
 }
 
+/// By when a copy was made. A day that hasn't come yet is from a clock that was wrong, so nobody
+/// knows how old that one is.
+fn when(path: &Path) -> (bool, String) {
+    let name = name_of(path);
+    let at = name.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+    let day = name[at..].to_string();
+    let tomorrow = stamp(crate::util::now() + 86_400);
+    (day <= tomorrow, day)
+}
+
 /// The copies that can take the library's place, newest first.
 fn usable(dir: &Path) -> Vec<PathBuf> {
-    let when = |p: &PathBuf| {
-        let name = name_of(p);
-        let at = name.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
-        name[at..].to_string()
-    };
     let mut out = all(dir);
     out.retain(|p| {
         [Why::Daily, Why::Update, Why::Restore]
@@ -135,11 +140,8 @@ pub fn newest(dir: &Path, key: Option<&Key>) -> Option<(PathBuf, String)> {
 
 /// Keeps a copy of the library as it is when HomeTube starts for the first time in a day.
 pub fn daily(dir: &Path, key: Option<&Key>, data: &Data) -> Result<(), String> {
-    let nothing = data.subs.is_empty()
-        && data.history.is_empty()
-        && data.liked.is_empty()
-        && data.later.is_empty()
-        && data.lists.is_empty();
+    let new = Data::default();
+    let nothing = serde_json::to_value(data).ok() == serde_json::to_value(new).ok();
     let now = stamp(crate::util::now());
     let today = format!("{}-{}", Why::Daily.name(), &now[..10]);
     if nothing || all(dir).iter().any(|p| name_of(p).starts_with(&today)) {
@@ -234,6 +236,7 @@ pub fn keep(dir: &Path, key: Option<&Key>, why: Why, data: &Data) -> Result<Path
     write(&path, key, &text)?;
     let mut same = all(dir);
     same.retain(|p| name_of(p).starts_with(why.name()));
+    same.sort_by_key(|p| when(p));
     let extra = same.len().saturating_sub(why.most());
     for old in same.iter().take(extra) {
         std::fs::remove_file(old).may_fail("one that stays goes when the next copy is made");
@@ -283,7 +286,10 @@ pub fn drop_readable(dir: &Path) -> Result<(), String> {
 pub fn open_all(dir: &Path, key: &Key) -> Result<(), String> {
     for path in all(dir).iter().filter(|p| is_sealed(p)) {
         let sealed = std::fs::read(path).map_err(|e| e.to_string())?;
-        if let Some(plain) = vault::unseal(key, FOR_COPY, &sealed) {
+        // A damaged library that was put aside is still encrypted as one.
+        let plain = vault::unseal(key, FOR_COPY, &sealed)
+            .or_else(|| vault::unseal(key, crate::db::FOR_LIBRARY, &sealed));
+        if let Some(plain) = plain {
             vault::write_whole(&path.with_extension(""), &plain).map_err(|e| e.to_string())?;
         }
     }

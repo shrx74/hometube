@@ -294,6 +294,11 @@ fn put_feed(
     meta: Option<&FeedMeta>,
 ) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
+    // They may come after the channel was given up.
+    let followed = "SELECT EXISTS (SELECT 1 FROM subscriptions WHERE channel_id = ?1)";
+    if !tx.query_row(followed, [channel], |r| r.get::<_, bool>(0))? {
+        return Ok(());
+    }
     for v in videos.iter().take(60) {
         run(
             &tx,
@@ -388,6 +393,11 @@ pub(super) fn write_all_tx(conn: &Connection, data: &Data) -> rusqlite::Result<(
     write_videos(&tx, data, now)?;
     write_lists(&tx, data, now)?;
     write_choices(&tx, data, now)?;
+    // The newest videos of channels that aren't followed any more.
+    tx.execute_batch(
+        "DELETE FROM feed_cache WHERE channel_id NOT IN (SELECT channel_id FROM subscriptions);
+         DELETE FROM feed_meta WHERE channel_id NOT IN (SELECT channel_id FROM subscriptions);",
+    )?;
     tx.commit()
 }
 

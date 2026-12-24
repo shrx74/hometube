@@ -44,7 +44,7 @@ const LEGACY_BACKUP: &str = "library.json.bak";
 const VAULT_FILE: &str = "library.vault";
 
 const VAULT_BACKUP: &str = "library.json.bak.vault";
-const FOR_LIBRARY: &[u8] = b"hometube library";
+pub(crate) const FOR_LIBRARY: &[u8] = b"hometube library";
 const FOR_BACKUP: &[u8] = b"hometube backup";
 
 /// How the tables are laid out, counted up with every change to them. Up to 0.2.0 there was no
