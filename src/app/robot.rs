@@ -391,6 +391,29 @@ mod tests {
     }
 
     #[test]
+    fn an_import_waits_for_the_window_that_is_open() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.acts.push(Act::Note(crate::api::Video {
+            id: "demo0000009".into(),
+            title: "Invented video 9".into(),
+            length: 60,
+            ..Default::default()
+        }));
+        r.frames(4);
+        r.write("a long thought");
+        r.app.import_job = Some(crate::api::Fetch::run(&r.ctx, || {
+            Ok(super::super::ImportOutcome::Subs(vec![]))
+        }));
+        std::thread::sleep(Duration::from_millis(300));
+        r.frames(5);
+        assert_eq!(r.app.ask.text, "a long thought");
+        r.app.ask.dialog = None;
+        r.until("import", |r| {
+            matches!(r.app.ask.dialog, Some(Dialog::ImportSubs(_)))
+        });
+    }
+
+    #[test]
     fn one_press_moves_a_video_one_place() {
         let mut r = Robot::with(Mood::Fine, |app| {
             let id = app.store.new_list("Long", None);

@@ -269,7 +269,14 @@ impl eframe::App for App {
         self.dearrow.tick();
         self.poll_sub_feed();
         self.tick_downloads();
-        if let Some(r) = self.import_job.as_ref().and_then(|j| j.take()) {
+        // It can bring a window of its own: not over one that is being written in.
+        let free = self.ask.dialog.is_none();
+        if let Some(r) = self
+            .import_job
+            .as_ref()
+            .filter(|_| free)
+            .and_then(|j| j.take())
+        {
             self.import_job = None;
             match r {
                 Ok(ImportOutcome::Subs(subs)) => {
