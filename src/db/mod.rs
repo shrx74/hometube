@@ -17,10 +17,12 @@ pub use read::read_json;
 use read::*;
 use rusqlite::Connection;
 use saving::*;
+#[cfg(test)]
+pub use sealed::put_aside;
 use sealed::*;
 pub use sealed::{
-    can_be_read, decrypt_dir, drop_readable, exchange, finish_sealing, forget_vault, put_aside,
-    seal_dir, write_beside,
+    can_be_read, decrypt_dir, drop_readable, exchange, finish_sealing, forget_vault, seal_dir,
+    write_beside,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
