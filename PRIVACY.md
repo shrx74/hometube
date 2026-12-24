@@ -92,7 +92,8 @@ Pictures and subtitles you have seen are kept in a cache.
 
 HomeTube also keeps a few copies of the library in the `backups` folder there: from each of the last
 five days it was used, and from before an update or a restore. What you delete from the history or
-the stats goes from them too.
+the stats goes from them too. A damaged library that was put aside there keeps what it knew
+until you clear the whole history.
 
 - **Save watch and search history** (Settings › Privacy) and **Stats** (Settings › Focus) can be
   turned off.
