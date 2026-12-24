@@ -1051,6 +1051,18 @@ mod tests {
     }
 
     #[test]
+    fn extra_time_is_for_the_profile_that_took_it() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.store.data.settings.limit_day = 60;
+        r.app.allow_more(false);
+        assert!(r.app.extra_time()[0] > 0.0);
+        let id = r.app.store.create_account("Kid", 1, "");
+        let c = r.ctx.clone();
+        r.app.switch_account(&c, &id);
+        assert_eq!(r.app.extra_time(), [0.0; 2]);
+    }
+
+    #[test]
     fn nothing_the_settings_say_is_cut_off_in_a_small_window() {
         let mut r = Robot::with(Mood::Fine, library);
         r.size = vec2(400.0, 9000.0);

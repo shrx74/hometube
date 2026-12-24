@@ -563,6 +563,11 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Extra time was given in one profile and is not for the next.
+    pub fn forget_extra_time(&mut self) {
+        self.usage.more = Default::default();
+    }
+
     /// A quarter of an hour on top of what was watched so far today.
     pub fn allow_more(&mut self, shorts: bool) {
         let st = &self.store.data.settings;
@@ -575,6 +580,11 @@ impl App {
         let used = self.watched_today(shorts);
         self.usage.more.0 = stats::today();
         self.usage.more.1[usize::from(shorts)] = (used - limit).max(0.0) + MORE;
+    }
+
+    #[cfg(test)]
+    pub fn extra_time(&self) -> [f64; 2] {
+        self.usage.more.1
     }
 
     pub fn limit_words(&self, shorts: bool) -> String {

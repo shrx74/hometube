@@ -256,6 +256,7 @@ impl App {
     /// After another profile was opened: its own tabs, or only the one on screen.
     pub fn tabs_of_profile(&mut self, ctx: &egui::Context) {
         crate::notes::forget_typing(ctx);
+        self.forget_extra_time();
         self.keeper = Keeper::default();
         self.only_this_tab();
         if !self.store.data.settings.keep_tabs || Kept::read(&self.store.data.tabs).is_none() {
