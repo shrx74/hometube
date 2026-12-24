@@ -1,0 +1,44 @@
+# Good to know
+
+Small things that are easy to miss.
+
+## Finding your way
+
+- **Tabs** work as in a browser: middle-click, Ctrl+click or "Open in new tab" opens a video,
+  channel or playlist in the background. One video plays at a time, and it goes on while you look
+  at other pages. `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+Tab` and `Ctrl+1` to `9` do what you
+  expect. Right-click a tab to refresh or pin it. Your tabs come back the next time you open
+  HomeTube, each profile with its own (Settings › General), and links open in the window that is
+  already there.
+- **Shortcuts**, jump lengths and the entries of the side menu can be changed in Settings.
+- **Shorts**: turn on **Block Shorts** (Settings › General) to remove them from the whole app,
+  subscriptions included.
+- **Notifications** only tell about videos that came out after you subscribed. In the bell you can
+  clear them and choose which channels tell you; the **Subscribed** button does the same.
+
+## Watching
+
+- **Livestreams** play close to live. You can go back in a stream and return with the **Live** button.
+- Hold `Space` to watch at double speed until you let go; a short press plays or pauses.
+- **Watch later** keeps notes, as many as you like per video. Write them in the **Save** menu, under
+  the video, or press `B`. The time beside a note is the moment you are at; click it to make the
+  note about the whole video instead. Click a saved time to jump there.
+- **Stats** count watch time, channels, Shorts and scrolling, on your computer only. Turn them off,
+  delete them, or set daily limits and break reminders in Settings › Focus.
+- **Sharing** gives an Invidious or a YouTube link, also starting where you are. Invidious links go
+  through `redirect.invidious.io`, where friends pick a public server, since yours is only at home.
+
+## Privacy and safety
+
+- **Password** (Settings › Privacy): HomeTube asks for it when it opens and keeps your library
+  encrypted (XChaCha20-Poly1305, with a key made from your password by Argon2id). Nobody can open
+  the library without it, so don't lose it. Downloaded videos, the list of downloads, and the names
+  and pictures of profiles are not encrypted, and neither are backups you export.
+- **Proxy** (Settings › Advanced): covers HomeTube itself, **not the Invidious server on your own
+  computer**. That one runs in Docker and asks YouTube for everything from your own address, also
+  when a proxy is set.
+- **Discord** (Settings › General, off by default): your profile shows what you watch, also through
+  Vesktop: the title, and if you like the thumbnail, the channel, the time and a button that opens
+  the video on Invidious.
+- **Privacy**: [PRIVACY.md](../PRIVACY.md) lists who is contacted, when, what they learn, and how to turn
+  it off.
