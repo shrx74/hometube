@@ -144,10 +144,15 @@ impl Watch {
     /// Whether a video whose rest isn't coming still plays what was loaded before.
     fn goes_on(&mut self, now: f64, s: &Status) -> bool {
         let (since, at) = self.moved.unwrap_or((now, s.pos));
-        let since = if s.paused || s.pos > at { now } else { since };
-        // Beyond what is here of the picture, only the sound goes on.
+        // Beyond what is here of the picture, only the sound goes on. The engine tells a little
+        // late what has come, so that has to stay so for a moment.
         let past = s.cached_to > 0.0 && s.pos > s.cached_to + 0.5;
-        let on = !s.ended && !past && now - since < 3.0;
+        let since = if s.paused || (s.pos > at && !past) {
+            now
+        } else {
+            since
+        };
+        let on = !s.ended && now - since < 3.0;
         self.moved = on.then_some((since, s.pos));
         on
     }
@@ -325,7 +330,9 @@ mod tests {
         assert!(w.goes_on(901.0, &here(59.0)));
         assert!(!w.goes_on(904.0, &here(59.0)));
         // Only the sound has more, or the engine has stopped by itself.
-        assert!(!playing(0.0).goes_on(0.0, &here(61.0)));
+        let mut w = playing(0.0);
+        assert!(w.goes_on(0.0, &here(61.0)));
+        assert!(!w.goes_on(3.0, &here(64.0)));
         let ended = Status {
             ended: true,
             ..here(59.0)

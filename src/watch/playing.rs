@@ -494,6 +494,9 @@ impl App {
         let lost = |url: &String| order.as_ref().is_some_and(|o| o.lost(url));
         let turned_away = |url: &String| order.as_ref().is_some_and(|o| o.refused(url));
         let cut = !w.video.live && broke_off(s, || w.playing.iter().any(lost));
+        if !cut {
+            w.moved = None;
+        }
         let mut aid = Aid::None;
         if w.renewal.is_none() && w.started && w.problem.is_none() {
             aid = aid_for(
