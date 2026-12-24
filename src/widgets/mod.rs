@@ -282,6 +282,26 @@ struct Twin {
     nth: usize,
 }
 
+/// All of them, by name. Pages get new names at each visit, so those of pages that were left are
+/// thrown away now and then.
+#[derive(Clone, Default)]
+struct Twins {
+    all: egui::IdMap<Vec<Twin>>,
+    /// Look for old ones once there are this many.
+    many: usize,
+}
+
+impl Twins {
+    fn of(&mut self, name: Id, pass: u64) -> &mut Vec<Twin> {
+        if self.all.len() > self.many {
+            self.all
+                .retain(|_, twins| twins.iter().any(|t| t.pass + 1 >= pass));
+            self.many = 200 + 2 * self.all.len();
+        }
+        self.all.entry(name).or_default()
+    }
+}
+
 /// Like `hit`, for things that can be on a page more than once. They are told apart by their place
 /// on the page. The place on screen changes while the page glides: a click begun on one thing
 /// would end on another, and be lost.
@@ -290,7 +310,8 @@ fn hit_one_of(ui: &Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug)
     let at = rect.min - ui.max_rect().min.to_vec2();
     let pass = ui.ctx().cumulative_pass_nr();
     let nth = ui.ctx().data_mut(|d| {
-        let all: &mut Vec<Twin> = d.get_temp_mut_or_default(name);
+        let twins: &mut Twins = d.get_temp_mut_or_default(Id::NULL);
+        let all = twins.of(name, pass);
         all.retain(|t| t.pass + 1 >= pass);
         // Places are rounded a little, so the same one is only nearly the same.
         let same = all

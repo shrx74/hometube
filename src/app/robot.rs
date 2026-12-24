@@ -390,6 +390,32 @@ mod tests {
         app.store.create_profile("Tech", 0);
     }
 
+    /// Every visit makes the page anew. What was kept in mind for the one before must go, or the
+    /// memory in use grows for as long as the app is open.
+    #[test]
+    fn pages_that_were_left_are_forgotten() {
+        let mut r = Robot::with(Mood::Fine, |app| {
+            library(app);
+            for n in 10..60 {
+                app.store.toggle_later(&crate::api::Video {
+                    id: format!("demo{n:07}"),
+                    title: format!("Invented video {n}"),
+                    ..Default::default()
+                });
+            }
+        });
+        let mut kept = Vec::new();
+        for visit in 0..60 {
+            r.go(Route::Later);
+            r.go(Route::Playlists);
+            if visit % 20 == 19 {
+                kept.push(r.ctx.data(|d| d.len()));
+            }
+        }
+        // egui itself remembers how far each page was scrolled.
+        assert!(kept[2] < kept[1] + 20 * 10, "{kept:?}");
+    }
+
     /// Everything that can be pressed but doesn't say what it is.
     fn nameless(r: &Robot) -> Vec<String> {
         let unnamed = |t: &&Thing| t.press && (t.name.trim().is_empty() || t.role == Role::Unknown);
