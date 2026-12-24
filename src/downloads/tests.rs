@@ -337,6 +337,33 @@ pub(super) fn made(job: &Job, others: &[&str]) -> Value {
         "filepath": video.to_str().unwrap()})
 }
 
+/// The folder of a playlist can be a link to another disk, where nothing can simply be renamed to.
+#[cfg(target_os = "linux")]
+#[test]
+fn everything_of_a_video_gets_to_another_disk() {
+    use std::os::unix::fs::MetadataExt;
+    let root = empty("two-disks");
+    let there = Path::new("/dev/shm").join(root.file_name().unwrap());
+    let disk = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+    if fs::create_dir_all(&there).is_err() || disk(&there) == disk(&root) {
+        return;
+    }
+    std::os::unix::fs::symlink(&there, root.join("List")).unwrap();
+    let mut j = job(&root, 1, "Trip");
+    j.folder = "List".into();
+    let info = made(&j, &["cover/a.jpg", "Trip.fr.srt"]);
+    finish(&j, &info, &work_dir(&j)).unwrap();
+    let mut names: Vec<String> = fs::read_dir(there.join("Trip"))
+        .unwrap()
+        .flatten()
+        .map(|f| f.file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Trip.fr.srt", "Trip.mp4", "cover.jpg"]);
+    let _ = fs::remove_dir_all(&there);
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_download_never_replaces_or_claims_the_persons_own_files() {
     let root = empty("own-cover");

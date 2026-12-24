@@ -167,8 +167,20 @@ fn is_free(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err()
 }
 
+/// Moves a file, also to another disk. There it only gets its name once all of it is there.
+fn move_file(job: &Job, from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to).or_else(|_| {
+        let half = to.with_file_name(format!(".hometube-{}.part", job.id));
+        let moved = fs::copy(from, &half).and_then(|_| fs::rename(&half, to));
+        if moved.is_err() {
+            fs::remove_file(&half).may_fail("it is hidden, and the next try writes over it");
+        }
+        moved
+    })
+}
+
 /// Moves the subtitles of `made` beside the video called `name`, and says what they are called.
-fn bring_subtitles(from: &Path, made: &str, to: &Path, name: &str) -> Vec<String> {
+fn bring_subtitles(job: &Job, from: &Path, made: &str, to: &Path, name: &str) -> Vec<String> {
     let mut brought = Vec::new();
     for f in fs::read_dir(from).into_iter().flatten().flatten() {
         let old = f.file_name().to_string_lossy().into_owned();
@@ -189,7 +201,7 @@ fn bring_subtitles(from: &Path, made: &str, to: &Path, name: &str) -> Vec<String
         let moved = is_free(&there)
             && match text {
                 Some(t) => fs::write(&there, crate::subtitles::vtt_to_srt(&t)).is_ok(),
-                None => fs::rename(f.path(), &there).is_ok(),
+                None => move_file(job, &f.path(), &there).is_ok(),
             };
         if moved {
             brought.push(new);
@@ -198,7 +210,7 @@ fn bring_subtitles(from: &Path, made: &str, to: &Path, name: &str) -> Vec<String
     brought
 }
 
-fn bring_cover(from: &Path, to: &Path) -> Vec<String> {
+fn bring_cover(job: &Job, from: &Path, to: &Path) -> Vec<String> {
     let mut brought = Vec::new();
     for f in fs::read_dir(from).into_iter().flatten().flatten() {
         let p = f.path();
@@ -208,7 +220,7 @@ fn bring_cover(from: &Path, to: &Path) -> Vec<String> {
         };
         let name = format!("cover.{}", kind.to_lowercase());
         let there = to.join(&name);
-        if p.is_file() && is_free(&there) && fs::rename(&p, there).is_ok() {
+        if p.is_file() && is_free(&there) && move_file(job, &p, &there).is_ok() {
             brought.push(name);
         }
     }
@@ -272,21 +284,19 @@ pub(super) fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, Str
     // Everything else first: the video appearing means that all of it is there. What goes beside
     // the video is written down, so that deleting it takes these files along and no others.
     let from = made.parent().unwrap_or(work);
-    let mut beside = bring_subtitles(from, &made_name, &dir, &name);
-    beside.extend(bring_cover(&work.join("cover"), &dir));
+    let mut beside = bring_subtitles(job, from, &made_name, &dir, &name);
+    beside.extend(bring_cover(job, &work.join("cover"), &dir));
     let mut record = about(job, info, &made);
     let at = target.strip_prefix(&job.root).unwrap_or(&target);
     record.file = at.to_string_lossy().replace('\\', "/");
     record.beside = Some(beside);
     record.save(&job.root);
-    fs::rename(&made, &target)
-        .or_else(|_| fs::copy(&made, &target).map(|_| ()))
-        .map_err(|e| {
-            for f in record.beside.iter().flatten() {
-                fs::remove_file(dir.join(f)).may_fail("the next try makes these again");
-            }
-            friendly(&e.to_string())
-        })?;
+    move_file(job, &made, &target).map_err(|e| {
+        for f in record.beside.iter().flatten() {
+            fs::remove_file(dir.join(f)).may_fail("the next try makes these again");
+        }
+        friendly(&e.to_string())
+    })?;
     Ok(record.video.title)
 }
 
