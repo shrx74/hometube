@@ -757,13 +757,13 @@ impl Player {
         self.shared.loads.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Ends what is still waiting for the video before. Only after the engine was told about the
-    /// new one, or it would take that for a fault of the new one.
     /// What this player was last told to play, to ask how its files are doing.
     pub fn order(&self) -> Order {
         self.order.lock().clone()
     }
 
+    /// Ends what is still waiting for the video before. Only after the engine was told about the
+    /// new one, or it would take that for a fault of the new one.
     fn now_playing(&self, order: Order) {
         let before = std::mem::replace(&mut *self.order.lock(), order);
         self.ask(Ask::Ended(before));

@@ -520,6 +520,8 @@ mod tests {
         }
         // egui itself remembers how far each page was scrolled.
         assert!(kept[2] < kept[1] + 20 * 10, "{kept:?}");
+        let rows = crate::widgets::rows_in_mind(&r.ctx);
+        assert!(rows < 800, "{rows}");
     }
 
     /// Everything that can be pressed but doesn't say what it is.

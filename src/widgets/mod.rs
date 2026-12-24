@@ -302,6 +302,11 @@ impl Twins {
     }
 }
 
+#[cfg(test)]
+pub fn rows_in_mind(ctx: &egui::Context) -> usize {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Twins>(Id::NULL).all.len())
+}
+
 /// Like `hit`, for things that can be on a page more than once. They are told apart by their place
 /// on the page. The place on screen changes while the page glides: a click begun on one thing
 /// would end on another, and be lost.
