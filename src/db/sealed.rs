@@ -123,6 +123,10 @@ pub fn write_beside(dir: &Path, data: &Data, key: Option<&Key>) -> Result<(), St
 /// Second step: moves the old library to the copies and the new one into its place. If this is
 /// cut off, the next start goes on with it.
 pub fn exchange(dir: &Path) -> Result<(), String> {
+    // Another start may have cleared it away. The old one stays then.
+    if !dir.join(READY).exists() {
+        return Err("The new library is gone.".into());
+    }
     let aside = put_aside(dir);
     finish_exchange(dir);
     aside

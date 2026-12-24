@@ -933,6 +933,18 @@ fn a_damaged_library_goes_on_with_what_is_left() {
     }
 }
 
+#[test]
+fn the_old_library_stays_when_the_new_one_is_gone() {
+    let dir = tmp_dir("goneready");
+    let mut s = Store::open(&dir, false, None);
+    s.new_list("Mine", None);
+    assert!(s.all_saved());
+    drop(s);
+    assert!(crate::db::exchange(&dir).is_err());
+    let s = Store::open(&dir, false, None);
+    assert!(s.data.lists.iter().any(|l| l.name == "Mine"));
+}
+
 /// Killed at any moment, or with no room on the disk: the person's words and their proxy are there
 /// at the next start, or it is said that something is wrong.
 #[test]
