@@ -816,6 +816,24 @@ mod tests {
     }
 
     #[test]
+    fn the_size_from_last_time_is_known_from_the_start() {
+        let r = Robot::new(Mood::Fine);
+        let last = crate::window::Geometry {
+            w: 900.0,
+            h: 600.0,
+            maximized: true,
+        };
+        crate::window::save(&r.dir, last);
+        let opts = Options {
+            screenshot: Some(r.dir.join("never.png")),
+            data_dir: Some(r.dir.clone()),
+            ..Default::default()
+        };
+        let app = App::new(&egui::Context::default(), None, opts, None, None);
+        assert_eq!(app.geometry, Some(last));
+    }
+
+    #[test]
     fn a_shortcut_is_taken_away_with_the_keyboard() {
         let mut r = Robot::with(Mood::Fine, library);
         r.go(Route::Settings);

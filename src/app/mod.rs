@@ -609,10 +609,11 @@ impl App {
             api,
             store,
             acts: Vec::new(),
-            data_dir: dir,
+            data_dir: dir.clone(),
             custom_dir,
             started: Instant::now(),
-            geometry: None,
+            // Or a window that starts maximized takes the screen's size for its ordinary one.
+            geometry: crate::window::load(&dir),
             media,
             update_job,
             new_version: None,
