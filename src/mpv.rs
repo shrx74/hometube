@@ -216,6 +216,9 @@ impl Default for Status {
     }
 }
 
+/// The only addresses that a video or a list of its pieces may lead to: they all use the proxy.
+const KINDS_OF_ADDRESSES: &str = "protocol_whitelist=[http,https,tcp,tls,httpproxy,crypto,data]";
+
 struct Shared {
     status: Mutex<Status>,
     frame: Mutex<Option<ColorImage>>,
@@ -488,7 +491,11 @@ impl Player {
         // A server can send a plain list of addresses instead of a video. The engine would follow
         // it to kinds of addresses that know no proxy. FFmpeg's own reader takes videos and live
         // streams, but no such lists.
-        let one_reader = [("demuxer", "lavf"), ("audio-demuxer", "lavf")];
+        let one_reader = [
+            ("demuxer", "lavf"),
+            ("audio-demuxer", "lavf"),
+            ("demuxer-lavf-o", KINDS_OF_ADDRESSES),
+        ];
         for (k, v) in options.into_iter().chain(one_reader) {
             // SAFETY: `handle` is the engine from above. mpv copies both texts, which live until the
             // end of this line.
@@ -843,8 +850,9 @@ impl Player {
     /// that pausing and going back work: YouTube itself only offers the last half minute.
     pub fn set_live(&self, live: bool) {
         self.shared.live.store(live, Ordering::SeqCst);
+        let from_the_end = format!("{KINDS_OF_ADDRESSES},live_start_index=-2");
         for (name, normal, on_air) in [
-            ("demuxer-lavf-o", "", "live_start_index=-2"),
+            ("demuxer-lavf-o", KINDS_OF_ADDRESSES, &*from_the_end),
             ("demuxer-readahead-secs", "25", "3600"),
             ("demuxer-max-bytes", "48MiB", "96MiB"),
             ("demuxer-max-back-bytes", "16MiB", "64MiB"),
@@ -1247,6 +1255,16 @@ pub fn build_external_args(
         }
     }
     if mpv {
+        // What comes from a server has to be a video, not a list of other addresses. For a page of
+        // YouTube, mpv makes such a list itself.
+        if !is_local_file && !crate::net::is_youtube(&final_target) {
+            args.extend([
+                "--demuxer=lavf".into(),
+                "--audio-demuxer=lavf".into(),
+                format!("--demuxer-lavf-o={KINDS_OF_ADDRESSES}"),
+                "--ytdl=no".into(),
+            ]);
+        }
         if !title.is_empty() {
             args.push(format!("--force-media-title={title}"));
         }
@@ -1743,12 +1761,16 @@ fn a_list_leads_nobody_around_the_proxy() {
     };
     let (outside, asked) = serve(String::new());
     let mut players = Vec::new();
+    // This one makes a reader listen for a broadcast.
+    let sdp = "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\nm=video 5004 RTP/AVP 96\na=rtpmap:96 H264/90000\n";
+    let mut lists = vec![("videoplayback", sdp.to_string())];
     for kind in ["rtsp", "rtmp", "gopher", "mmsh"] {
-        for (path, starts) in [
-            ("list.m3u8", "#EXTM3U\n#EXTINF:5,x\n"),
-            ("videoplayback", ""),
-        ] {
-            let list = format!("{starts}{kind}://{outside}/a/b\n");
+        let list = format!("{kind}://{outside}/a/b\n");
+        lists.push(("list.m3u8", format!("#EXTM3U\n#EXTINF:5,x\n{list}")));
+        lists.push(("videoplayback", list));
+    }
+    for (path, list) in lists {
+        for live in [false, true] {
             let (own, got) = serve(format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list}",
                 list.len()
@@ -1764,12 +1786,17 @@ fn a_list_leads_nobody_around_the_proxy() {
                     proxy: "socks5h://127.0.0.1:9".into(),
                     youtube: false,
                 });
+                p.set_live(live);
                 p.load(&format!("http://{own}/{path}"), None, 0.0, false);
                 players.push((p, got.clone()));
             }
         }
     }
-    std::thread::sleep(Duration::from_secs(4));
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(100));
+        let open = std::fs::read_to_string("/proc/self/net/udp").unwrap_or_default();
+        assert!(!open.contains(":138C "), "{open}");
+    }
     assert!(players
         .iter()
         .all(|(_, got)| got.load(Ordering::SeqCst) > 0));
@@ -1889,6 +1916,25 @@ mod tests {
         assert_eq!(engine_volume(1.0), 100.0);
         // Louder than this would be cut off by the engine's limit.
         assert!(engine_volume(2.0) < 200.0);
+    }
+
+    #[test]
+    fn another_player_follows_no_lists_of_a_server() {
+        let own = "http://127.0.0.1:3000/videoplayback?id=x";
+        let of = |target| external("mpv", "", target, "", 0.0, None, "").unwrap().1;
+        for option in [
+            "--demuxer=lavf",
+            "--audio-demuxer=lavf",
+            "--demuxer-lavf-o=protocol_whitelist=[http,https,tcp,tls,httpproxy,crypto,data]",
+            "--ytdl=no",
+        ] {
+            assert!(of(own).iter().any(|a| a == option), "{option}");
+        }
+        // It couldn't play these any more.
+        let page = of("https://youtu.be/dQw4w9WgXcQ");
+        assert!(!page
+            .iter()
+            .any(|a| a.contains("demuxer") || a.contains("ytdl=")));
     }
 
     #[test]
