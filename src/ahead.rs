@@ -156,13 +156,17 @@ mod tests {
         let ctx = Context::default();
         let api = Api::with_servers(vec!["http://127.0.0.1:9".into()], "");
         let mut a = Ahead::default();
-        let mut asked = 0;
-        for _ in 0..200 {
+        let (mut asked, mut after) = (0, 0);
+        // Windows takes about two seconds to say that nobody is there.
+        let since = Instant::now();
+        while after < 50 {
+            assert!(since.elapsed() < Duration::from_secs(60), "no answer");
             let before = a.busy.len();
             a.ask(&ctx, &api, "aaaaaaaaaaa", true);
             asked += a.busy.len() - before;
             std::thread::sleep(Duration::from_millis(2));
             a.poll();
+            after += usize::from(a.busy.is_empty());
         }
         assert_eq!(asked, 1);
         a.ask(&ctx, &api, "bbbbbbbbbbb", true);
