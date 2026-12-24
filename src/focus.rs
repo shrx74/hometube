@@ -60,8 +60,21 @@ pub fn steps(ui: &Ui, r: &egui::Response, way: Way) -> i32 {
         Way::Sideways => (Key::ArrowRight, Key::ArrowLeft),
         Way::UpAndDown => (Key::ArrowDown, Key::ArrowUp),
     };
-    let presses = |key| ui.input(|i| i.num_presses(key)) as i32;
-    presses(more) - presses(less)
+    // Each press counts once: what is moved hands the keyboard to its next row, which is drawn a
+    // moment later and would count it again.
+    let mut steps = 0;
+    ui.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key, pressed: true, ..
+            } if *key == more || *key == less => {
+                steps += if *key == more { 1 } else { -1 };
+                false
+            }
+            _ => true,
+        });
+    });
+    steps
 }
 
 /// Whether this key is for what the keyboard has chosen, and no shortcut now.

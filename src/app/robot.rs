@@ -390,6 +390,47 @@ mod tests {
         app.store.create_profile("Tech", 0);
     }
 
+    #[test]
+    fn one_press_moves_a_video_one_place() {
+        let mut r = Robot::with(Mood::Fine, |app| {
+            let id = app.store.new_list("Long", None);
+            for n in 0..40 {
+                let v = crate::api::Video {
+                    id: format!("demo{n:07}"),
+                    title: format!("Invented video {n}"),
+                    ..Default::default()
+                };
+                app.store.toggle_in_list(&id, &v);
+            }
+        });
+        let id = r.app.store.data.lists[0].id.clone();
+        r.go(Route::List(id));
+        let place = |r: &Robot| {
+            let all = &r.app.store.data.lists[0].videos;
+            all.iter().position(|v| v.title == "Invented video 0")
+        };
+        let from = place(&r).unwrap() as i32;
+        for _ in 0..200 {
+            if r.focused()
+                .is_some_and(|t| t.name == "Move Invented video 0")
+            {
+                break;
+            }
+            r.key(Key::Tab, Modifiers::NONE);
+        }
+        let (there, back) = if from == 0 {
+            ([1, 2, 1], [Key::ArrowDown, Key::ArrowDown, Key::ArrowUp])
+        } else {
+            ([-1, -2, -1], [Key::ArrowUp, Key::ArrowUp, Key::ArrowDown])
+        };
+        for (key, to) in back.into_iter().zip(there) {
+            r.key(key, Modifiers::NONE);
+            r.frames(5);
+            assert_eq!(place(&r), Some((from + to) as usize));
+            assert_eq!(r.focused().unwrap().name, "Move Invented video 0");
+        }
+    }
+
     /// Each profile has a server of its own. One must never get the searches of the other.
     #[test]
     fn each_profile_talks_to_its_own_server() {
