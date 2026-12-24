@@ -89,7 +89,9 @@ impl App {
                 Act::Browser(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Act::Resolve(u) => {
                     let api = self.api.clone();
-                    self.search.resolving = Some(Fetch::run(ctx, move || api.resolve_channel(&u)));
+                    let tab = self.tabs.all[self.tabs.here].id;
+                    let job = Fetch::run(ctx, move || api.resolve_channel(&u));
+                    self.search.resolving = Some((tab, job));
                 }
                 Act::ForgetSeen(id) => {
                     self.store.forget_seen(&id);

@@ -476,6 +476,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_channel_address_opens_in_the_tab_that_asked() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Later);
+        let job = crate::api::Fetch::run(&r.ctx, || {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(format!("UC{:022}", 1))
+        });
+        r.app.search.resolving = Some((r.app.tabs.all[0].id, job));
+        r.app.acts.push(Act::NewTab);
+        r.frames(3);
+        r.go(Route::History);
+        r.until("resolved", |r| r.app.search.resolving.is_none());
+        r.frames(3);
+        assert_eq!(r.app.route(), Route::History);
+        r.app.acts.push(Act::ShowTab(r.app.tabs.all[0].id));
+        r.frames(3);
+        assert_eq!(r.app.route(), Route::Channel(format!("UC{:022}", 1)));
+    }
+
     /// Every visit makes the page anew. What was kept in mind for the one before must go, or the
     /// memory in use grows for as long as the app is open.
     #[test]

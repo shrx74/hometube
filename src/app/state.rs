@@ -98,7 +98,8 @@ pub struct SearchBox {
     pub open: bool,
     pub picked: Option<usize>,
     pub focus: bool,
-    pub resolving: Option<Fetch<String>>,
+    /// The channel asked for, and the tab that asked.
+    pub resolving: Option<(u64, Fetch<String>)>,
 }
 
 /// The window that asks something, and what is typed into it.

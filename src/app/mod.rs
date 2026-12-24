@@ -296,11 +296,17 @@ impl eframe::App for App {
                 Err(_) => {}
             }
         }
-        if let Some(r) = self.search.resolving.as_ref().and_then(|r| r.take()) {
+        let resolving = self.search.resolving.as_ref();
+        if let Some((tab, r)) = resolving.and_then(|(tab, r)| Some((*tab, r.take()?))) {
             self.search.resolving = None;
-            match r {
-                Ok(id) => self.acts.push(Act::Go(Route::Channel(id))),
-                Err(e) => self.toast(&e),
+            // In the tab that asked, if it is still there.
+            let at = self.tabs.all.iter().position(|t| t.id == tab);
+            match (r, at) {
+                (Ok(id), Some(i)) => {
+                    self.in_tab(ctx, i, |app| app.acts.push(Act::Go(Route::Channel(id))))
+                }
+                (Err(e), _) => self.toast(&e),
+                (Ok(_), None) => {}
             }
         }
         if let Some(r) = self.prefs.dearrow_test.as_ref().and_then(|t| t.take()) {
