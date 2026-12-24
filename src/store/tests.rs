@@ -290,6 +290,50 @@ fn searched_respects_keep_history_and_clear_history_clears_searches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Years of videos: all of them show, also after a restart, and all of them are in a backup.
+#[test]
+fn a_long_history_is_kept_whole() {
+    const MANY: usize = 3500;
+    let dir = tmp_dir("long-history");
+    let video = |n: usize| Video {
+        id: format!("long{n:07}"),
+        length: 100,
+        ..Default::default()
+    };
+    let mut s = Store::open(&dir, false, None);
+    let history = (0..MANY).rev().map(|n| Seen {
+        video: video(n),
+        at: n as i64 + 1,
+        pos: 50.0,
+        watched: false,
+    });
+    let data = Data {
+        history: history.collect(),
+        ..s.data.clone()
+    };
+    s.replace_all(data).unwrap();
+    s.saw(&video(MANY), 20.0);
+    s.set_watched(&video(MANY + 1), true);
+    assert_eq!(s.data.history.len(), MANY + 2);
+    s.save_if_needed(true);
+    drop(s);
+
+    let mut s = Store::open(&dir, false, None);
+    assert_eq!(s.data.history.len(), MANY + 2);
+    assert_eq!(s.data.history[MANY + 1].video.id, "long0000000");
+    assert_eq!(s.resume_at(&video(0)), 50.0);
+    let copy = serde_json::to_string(&s.data).unwrap();
+    let copy = crate::import::parse_backup_json(&copy).unwrap();
+    assert_eq!(copy.history.len(), MANY + 2);
+    s.forget_seen("long0000000");
+    s.save_if_needed(true);
+    drop(s);
+    let s = Store::open(&dir, false, None);
+    assert_eq!(s.data.history.len(), MANY + 1);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn reorder_in_list_moves_validates_and_persists() {
     let dir = tmp_dir("reorder");

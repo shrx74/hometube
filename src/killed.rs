@@ -63,7 +63,6 @@ fn big(dir: &Path, key: Option<Key>) {
     let list = s.new_list("Long", None);
     for n in 0..3000 {
         let v = video(format!("old{n:08}"));
-        // It holds 3000 at most, and what is added has to fit in.
         if n < 2000 {
             s.saw(&v, 5.0);
         }

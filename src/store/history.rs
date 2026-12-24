@@ -43,7 +43,6 @@ impl Store {
         };
         self.db.send(DbOp::UpsertHistory(entry.clone()));
         self.data.history.insert(0, entry);
-        self.data.history.truncate(3000);
     }
 
     /// Cheap O(1) SQLite row update for playback position; never rewrites the whole library.
@@ -98,7 +97,6 @@ impl Store {
             };
             self.db.send(DbOp::UpsertHistory(entry.clone()));
             self.data.history.insert(0, entry);
-            self.data.history.truncate(3000);
         } else if let Some(h) = self
             .data
             .history

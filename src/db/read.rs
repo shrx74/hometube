@@ -187,7 +187,7 @@ pub(super) fn load_all(conn: &Connection) -> (Data, usize) {
     );
     data.profiles = from.groups();
     data.history = from.rows(
-        "SELECT video_json, pos, watched, at FROM history ORDER BY at DESC LIMIT 3000",
+        "SELECT video_json, pos, watched, at FROM history ORDER BY at DESC",
         seen_at,
     );
     data.liked = from.rows("SELECT video_json FROM liked ORDER BY added_at DESC", |r| {
