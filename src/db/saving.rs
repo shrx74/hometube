@@ -185,10 +185,10 @@ pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mu
     // Once the file turns out to be damaged nothing more goes into it.
     let mut stopped = false;
     let mut go = |conn: &mut Connection, waiting: &mut Waiting, seen: u64| -> bool {
+        if stopped {
+            return false;
+        }
         while let Some(op) = waiting.0.front() {
-            if stopped {
-                return false;
-            }
             match apply_op(conn, op) {
                 Err(e) if is_damage(&e) => {
                     saving.set(Some(in_words(&e)));
@@ -243,6 +243,10 @@ pub(super) fn work(mut conn: Connection, rx: Receiver<DbOp>, saving: &Saving, mu
                         again = Instant::now() + AGAIN;
                         if let Some(op) = waiting.0.pop_back() {
                             waiting.push(op);
+                        }
+                        if waiting.0.is_empty() {
+                            // It wasn't worth waiting for, so there is nothing to tell either.
+                            go(&mut conn, &mut waiting, all_done);
                         }
                     }
                 } else {

@@ -383,6 +383,31 @@ fn what_a_full_disk_refused_is_saved_later() {
 }
 
 #[test]
+fn new_videos_that_could_not_be_saved_are_no_lasting_trouble() {
+    let dir = tmp_dir("feedbusy");
+    let (db, _) = Db::open(&dir, false, None);
+    follow(&db, "c");
+    assert!(db.flush());
+    let other = Connection::open(dir.join(DB_FILE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db.send(DbOp::SaveFeedCache {
+        channel_id: "c".into(),
+        videos: Vec::new(),
+        fetched_at: 1,
+        meta: None,
+    });
+    let since = std::time::Instant::now();
+    while db.saving() && since.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // They are simply fetched again.
+    assert!(db.trouble().is_none() && !db.saving());
+    drop(other);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_encrypted_library_that_cannot_be_written_is_no_secret() {
     let dir = tmp_dir("fullvault");
     let key: Key = std::sync::Arc::new(zeroize::Zeroizing::new([7; 32]));
