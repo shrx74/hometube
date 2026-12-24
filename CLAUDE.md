@@ -50,7 +50,7 @@ before (`--app`).
 | | |
 |---|---|
 | Start | `main.rs`, `options.rs` (reads the options), `lock.rs` (password page, then the app), `one.rs` (one window) |
-| The app | `app/` (`state.rs` what it keeps in mind, `actions.rs`, bars, `dialogs/`), `tabs.rs`, `kept.rs` (tabs that come back) |
+| The app | `app/` (`state.rs` what it keeps in mind, `actions.rs`, bars, `dialogs/`), `tabs.rs`, `kept.rs` (tabs that come back), `wayland.rs` (reads what the desktop says and nobody else reads) |
 | Shared | `util.rs` (times, numbers, links, private files), `locks.rs` (locks that survive a failure), `keys.rs` (shortcuts), `focus.rs` (what the keyboard has chosen), `bidi.rs` (Hebrew and Arabic) |
 | Pages | `pages/`, `watch/`, `settings_ui/`, `downloads_ui/`, `stats_ui.rs` |
 | Pieces of pages | `widgets/`, `rows.rs`, `theme.rs`, `motion.rs`, `scroll.rs`, `notes.rs`, `chat.rs`, `alerts.rs` |

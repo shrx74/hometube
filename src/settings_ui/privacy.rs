@@ -38,7 +38,7 @@ impl App {
             toggle_row(
                 ui,
                 "Never contact YouTube directly",
-                "What your server can't give doesn't play, and you aren't asked. Downloads and other players still go to YouTube.",
+                "What your server can't give doesn't play, and you aren't asked. Downloads still go to YouTube.",
                 &mut s.strict_server_only,
                 &pal,
             );

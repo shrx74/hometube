@@ -41,7 +41,7 @@ your address, **also when a proxy is set in HomeTube**.
 | All videos, straight from Google | Only if you turned **Stream through your server** off | Your address, the videos | Leave that switch on |
 | Downloads, and the list of qualities as soon as the download window opens | When you download | Your address, the video. With **Browser sign-in** also your YouTube account, off unless you choose a browser | Don't download |
 | Subtitles your server can't give | Only for a video you got from YouTube as above, or with **Stream through your server** off | Your address, the video | **Never contact YouTube directly** |
-| A video opened in another player from its card | When you choose that | Your address, the video, and whatever that player sends | Don't use it |
+| A video opened in another player from its card | When you choose that | Your address, the video, and whatever that player sends | **Never contact YouTube directly**, or don't use it |
 
 ### Others
 
@@ -60,7 +60,8 @@ You can enter other servers for SponsorBlock and DeArrow in Settings › Advance
 
 The installer gets HomeTube from GitHub, missing programs from your system's own package servers,
 and the server's three parts from `quay.io` and `docker.io`. They see your address and what is
-fetched. Updating the server, or starting it for the first time from the app, asks the last two again.
+fetched. If it has to compile HomeTube itself, it also asks `crates.io`, and `sh.rustup.rs` when there is
+no Rust that is new enough. Updating the server, or starting it for the first time from the app, asks the last two again.
 The proxy set in HomeTube doesn't cover this.
 
 ## With a proxy
@@ -96,8 +97,8 @@ the stats goes from them too.
 - **Save watch and search history** (Settings › Privacy) and **Stats** (Settings › Focus) can be
   turned off.
 - With a **password** (Settings › Privacy) the library, its cache and its automatic copies are
-  encrypted. Not encrypted: downloaded videos, the list of downloads, the names and pictures of
-  profiles, and backups you export.
+  encrypted. Not encrypted: downloaded videos, the list of downloads, the names, pictures
+  and descriptions of profiles, screenshots you save, and backups you export.
 - While HomeTube is unlocked, the library is open in the computer's memory, and after locking for as long
   as your last changes can't be saved, for example because the disk is full. The page that asks for
   the password says so then.

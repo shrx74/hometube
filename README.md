@@ -76,7 +76,7 @@ The Windows version is new and has had little testing on real computers. Please
 - GitHub builds both from the code in this repository, and you can follow that under
   [Actions](https://github.com/shrx74/hometube/actions). Releases after 0.2.0 come with a signed proof of
   it, which can't be made by just replacing a file. To check it, get the file from the release page and
-  use [GitHub's own tool](https://cli.github.com):
+  use [GitHub's own tool](https://cli.github.com), which wants you to sign in to GitHub first:
 
   ```bash
   gh attestation verify hometube-linux-x86_64.tar.gz --repo shrx74/hometube
