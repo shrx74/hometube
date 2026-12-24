@@ -195,3 +195,18 @@ fn a_short_list_or_none_is_drawn_whole() {
         assert_eq!(drawn.len(), n);
     }
 }
+
+/// Parts of a key are tried one after the other. An imported file must not add one of its own.
+#[test]
+fn a_channels_picture_is_asked_for_in_one_place_only() {
+    let id = "UCaaaaaaaaaaaaaaaaaaaaaa";
+    let own = "https://yt3.ggpht.com/a";
+    assert_eq!(face_key(own, id), format!("{own}|@{id}"));
+    assert_eq!(face_key("", id), format!("@{id}"));
+    assert_eq!(face_key(own, ""), own);
+    assert_eq!(face_key("", &format!("{id}|http://stranger.invalid/a")), "");
+    let two = format!("{own}|http://stranger.invalid/a");
+    assert_eq!(face_key(&two, id), format!("@{id}"));
+    let dearrow = format!("{}?videoID=aaaaaaaaaaa", crate::dearrow::THUMB_CDN);
+    assert_eq!(face_key(&dearrow, id), format!("@{id}"));
+}

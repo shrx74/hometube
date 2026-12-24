@@ -109,6 +109,12 @@ fn letter_color(name: &str) -> Color32 {
 
 /// What to load for a channel's picture; falls back on asking for the channel itself.
 pub fn face_key(avatar: &str, channel: &str) -> String {
+    // The parts of a key are divided by "|". An imported file must not add one, nor name DeArrow,
+    // which is asked only for thumbnails and only if that is turned on.
+    let id = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let channel = if channel.chars().all(id) { channel } else { "" };
+    let other = avatar.contains('|') || avatar.starts_with(crate::dearrow::THUMB_CDN);
+    let avatar = if other { "" } else { avatar };
     match (avatar.is_empty(), channel.is_empty()) {
         (_, true) => avatar.into(),
         (true, _) => format!("@{channel}"),

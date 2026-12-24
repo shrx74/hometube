@@ -694,12 +694,13 @@ impl Api {
 
     pub fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
         // Addresses out of other apps' files lead to Google; the server has the same pictures.
-        let base = self.base();
-        // DeArrow's look like the server's own, but only DeArrow has them.
+        // DeArrow's look like the server's own, but only DeArrow has them. Nobody else is asked:
+        // an imported file can name any address.
         let target = if url.starts_with(crate::dearrow::THUMB_CDN) {
             url.into()
         } else {
-            fix_url(&base, &moved_url(&base, url))
+            self.at_home(url)
+                .ok_or("This isn't on your video server.")?
         };
         let mut resp = self
             .client()
@@ -1808,6 +1809,9 @@ mod tests {
             assert_eq!(api.at_home(url), Some(format!("{own}/ggpht/abc=s88")));
         }
         assert_eq!(api.at_home("http://elsewhere.invalid/a.jpg"), None);
+        let (stranger, told) = server(|_| (200, "hi"));
+        assert!(api.bytes(&format!("{stranger}/you.png")).is_err());
+        assert!(told.lock().is_empty(), "nobody else is asked");
         assert_eq!(api.at_home(&format!("{own}0/a.jpg")), None);
     }
 
