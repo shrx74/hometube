@@ -122,6 +122,21 @@ fn known() -> &'static Mutex<VecDeque<Arc<Source>>> {
     KNOWN.get_or_init(Default::default)
 }
 
+/// What a player still has to do with stays, or nobody could tell it about a new proxy, nor the
+/// player that it broke off.
+fn forget_the_oldest(all: &mut VecDeque<Arc<Source>>) {
+    let plays = |s: &Arc<Source>| s.order.get().is_some_and(|o| !o.given_up());
+    while all.len() > KEPT {
+        let oldest = all.iter().position(|s| !plays(s));
+        let Some(old) = oldest.and_then(|at| all.remove(at)) else {
+            return;
+        };
+        if !old.taken.load(Ordering::SeqCst) {
+            old.close();
+        }
+    }
+}
+
 /// The same one for the same rule, so that its connections are used again.
 fn client(rule: &Rule) -> Client {
     static LAST: Mutex<Vec<Client>> = Mutex::new(Vec::new());
@@ -154,9 +169,9 @@ enum Trouble {
 }
 
 impl Source {
-    fn new(url: &str, rule: &Rule) -> Arc<Self> {
+    fn unknown(url: &str, rule: &Rule) -> Arc<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let s = Arc::new(Self {
+        Arc::new(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             url: url.into(),
             client: Mutex::new((0, client(rule))),
@@ -167,16 +182,14 @@ impl Source {
             taken: AtomicBool::new(false),
             in_use: AtomicBool::new(false),
             order: OnceLock::new(),
-        });
+        })
+    }
+
+    fn new(url: &str, rule: &Rule) -> Arc<Self> {
+        let s = Self::unknown(url, rule);
         let mut all = known().lock();
         all.push_back(s.clone());
-        while all.len() > KEPT {
-            if let Some(old) = all.pop_front() {
-                if !old.taken.load(Ordering::SeqCst) {
-                    old.close();
-                }
-            }
-        }
+        forget_the_oldest(&mut all);
         // Opened early, but something else was played.
         let early: Vec<_> = all
             .iter()
@@ -1105,6 +1118,29 @@ mod tests {
         assert!(after.lock().len() >= 3);
         // SAFETY: the cookie is from `on_open`, and it is closed once.
         unsafe { f.close.unwrap()(f.cookie) };
+    }
+
+    /// Resting the pointer on many videos must not make the one that plays unknown.
+    #[test]
+    fn what_plays_is_not_forgotten() {
+        let some = |n: usize| (0..n).map(|_| Source::unknown("http://127.0.0.1:9/x", &anywhere()));
+        let mut all: VecDeque<_> = some(3).collect();
+        let (plays, over) = (Order::default(), Order::default());
+        for (s, order) in all.iter().zip([&plays, &over]) {
+            assert!(s.order.set(order.clone()).is_ok());
+            s.taken.store(true, Ordering::SeqCst);
+        }
+        let first = all[0].id;
+        over.0.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            all.extend(some(KEPT / 2));
+            forget_the_oldest(&mut all);
+        }
+        assert_eq!((all.len(), all[0].id), (KEPT, first));
+        plays.0.store(true, Ordering::SeqCst);
+        all.extend(some(1));
+        forget_the_oldest(&mut all);
+        assert!(all.iter().all(|s| s.id != first));
     }
 
     #[test]
