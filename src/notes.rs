@@ -119,6 +119,11 @@ impl Typing {
     }
 }
 
+/// What was half typed under a video is for the profile it was typed in.
+pub fn forget_typing(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_by_type::<Typing>());
+}
+
 /// How tall the line to write a note in is.
 pub const LINE: f32 = 40.0;
 

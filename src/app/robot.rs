@@ -931,6 +931,35 @@ mod tests {
     }
 
     #[test]
+    fn a_half_typed_note_stays_out_of_other_profiles() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.size.y = 2500.0;
+        let video = crate::api::Video {
+            id: "demo0000000".into(),
+            title: "Invented video 0".into(),
+            length: 60,
+            ..Default::default()
+        };
+        r.app.acts.push(crate::widgets::play(&video));
+        r.until("notes", |r| r.says("Your notes"));
+        let line = r
+            .things
+            .iter()
+            .find(|t| t.name == "Add a note")
+            .expect("a line");
+        r.click(line.rect.center());
+        r.write("secret of mine");
+        let id = r.app.store.create_account("Kid", 1, "");
+        let c = r.ctx.clone();
+        r.app.switch_account(&c, &id);
+        r.app.store.toggle_later(&video);
+        r.app.acts.push(crate::widgets::play(&video));
+        r.until("notes there", |r| r.says("Your notes"));
+        r.frames(5);
+        assert!(!r.says("secret of mine"));
+    }
+
+    #[test]
     fn an_empty_page_says_what_to_do_next_and_offers_nothing_useless() {
         let mut r = Robot::new(Mood::Empty);
         for (page, words) in [
