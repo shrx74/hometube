@@ -12,12 +12,15 @@ const REST: Duration = Duration::from_millis(100);
 const FRESH: Duration = Duration::from_secs(3600);
 const KEPT: usize = 24;
 const AT_ONCE: usize = 4;
+/// A video that the server had nothing for isn't asked about again for this long.
+const AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct Ahead {
     busy: Vec<(String, Fetch<Details>)>,
     known: Vec<(String, Instant, Details)>,
     over: Option<(String, Instant)>,
+    nothing: Vec<(String, Instant)>,
 }
 
 fn playable(d: &Details) -> bool {
@@ -31,6 +34,10 @@ impl Ahead {
             || crate::downloads::local_path(id).is_some()
             || self.busy.iter().any(|b| b.0 == id)
             || self.known(id).is_some()
+            || self
+                .nothing
+                .iter()
+                .any(|n| n.0 == id && n.1.elapsed() < AGAIN)
         {
             return;
         }
@@ -69,6 +76,9 @@ impl Ahead {
                     let (id, _) = self.busy.remove(i);
                     if let Some(d) = r.ok().filter(playable) {
                         self.note(id, d);
+                    } else {
+                        self.nothing.retain(|n| n.0 != id && n.1.elapsed() < AGAIN);
+                        self.nothing.push((id, Instant::now()));
                     }
                 }
                 None => i += 1,
@@ -138,6 +148,25 @@ mod tests {
             matches!(a.take("vid00000005"), Some(Load::Ready(d)) if d.video.id == "vid00000005")
         );
         assert!(a.take("vid99999999").is_none());
+    }
+
+    /// The pointer rests on a private video, and the window is drawn again and again.
+    #[test]
+    fn a_video_the_server_has_nothing_for_is_asked_about_once() {
+        let ctx = Context::default();
+        let api = Api::with_servers(vec!["http://127.0.0.1:9".into()], "");
+        let mut a = Ahead::default();
+        let mut asked = 0;
+        for _ in 0..200 {
+            let before = a.busy.len();
+            a.ask(&ctx, &api, "aaaaaaaaaaa", true);
+            asked += a.busy.len() - before;
+            std::thread::sleep(Duration::from_millis(2));
+            a.poll();
+        }
+        assert_eq!(asked, 1);
+        a.ask(&ctx, &api, "bbbbbbbbbbb", true);
+        assert_eq!(a.busy.len(), 1, "another one is");
     }
 
     #[test]
