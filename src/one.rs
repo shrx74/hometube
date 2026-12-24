@@ -20,7 +20,7 @@ const FILE: &str = "window";
 const LOCK: &str = "window.lock";
 const HELLO: &str = "hometube";
 const WAIT: Duration = Duration::from_millis(700);
-const LONGEST: u64 = 4096;
+const LONGEST: u64 = 1 << 16;
 /// How long a start waits for an earlier one that has no window yet. After that it opens its own:
 /// one that hangs must not keep the person from getting any window at all.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -282,6 +282,9 @@ mod tests {
             Some("https://youtu.be/abcdefghijk")
         );
         assert_eq!(w.asked.recv_timeout(LONG).unwrap(), None);
+        let long = format!("https://youtu.be/abcdefghijk?{}", "x".repeat(20_000));
+        assert!(hand_over(&d, Some(&long)));
+        assert_eq!(w.asked.recv_timeout(LONG).unwrap(), Some(long));
         // Somebody who only guesses.
         let port = w.text.split(' ').next().unwrap().to_string();
         std::fs::write(d.join(FILE), format!("{port} {}", "0".repeat(48))).unwrap();
