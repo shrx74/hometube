@@ -455,10 +455,7 @@ pub fn fetch_subtitle(
     candidates.sort_by_key(|(is_auto, rank, _)| (*is_auto, *rank));
 
     for (_, _, c) in candidates {
-        if !crate::api::is_http_url(&c.url) {
-            continue;
-        }
-        if let Ok(text) = api.outside(&c.url) {
+        if let Ok(text) = api.own_text(&c.url) {
             if is_valid_subtitle_text(&text) {
                 let srt = vtt_to_srt(&text);
                 let dest = cache_file(cache, id, &norm_lang)

@@ -632,6 +632,14 @@ impl Api {
         resp.body_mut().read_to_string().map_err(|e| e.to_string())
     }
 
+    /// Text from the person's own server, wherever the server says it is.
+    pub fn own_text(&self, url: &str) -> Result<String, String> {
+        let url = self
+            .at_home(url)
+            .ok_or("This isn't on your video server.")?;
+        self.outside(&url)
+    }
+
     /// Conditional GET with `If-None-Match` / `If-Modified-Since` for RSS feeds.
     pub fn get_conditional(
         &self,
@@ -1811,6 +1819,8 @@ mod tests {
         assert_eq!(api.at_home("http://elsewhere.invalid/a.jpg"), None);
         let (stranger, told) = server(|_| (200, "hi"));
         assert!(api.bytes(&format!("{stranger}/you.png")).is_err());
+        assert!(api.own_text(&format!("{stranger}/words.vtt")).is_err());
+        assert!(api.own_text(&format!("{own}/words.vtt")).is_ok());
         assert!(told.lock().is_empty(), "nobody else is asked");
         assert_eq!(api.at_home(&format!("{own}0/a.jpg")), None);
     }
