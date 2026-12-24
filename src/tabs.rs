@@ -440,6 +440,9 @@ impl App {
         self.tabs.uses += 1;
         self.tabs.all[to].used = self.tabs.uses;
         self.search.asked = self.search.query.clone();
+        // Those were for the words of the tab that is left.
+        self.search.suggestions.clear();
+        self.search.suggesting = None;
         if let Some(e) = &self.playing.engine {
             e.set_shown(true);
         }

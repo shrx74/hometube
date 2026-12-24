@@ -1181,6 +1181,15 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_stay_in_their_tab() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.search.suggestions = vec!["cats sleeping".into()];
+        r.app.acts.push(Act::NewTab);
+        r.frames(2);
+        assert_eq!(r.app.search.suggestions, Vec::<String>::new());
+    }
+
+    #[test]
     fn a_note_takes_no_more_than_is_kept() {
         let mut r = Robot::with(Mood::Fine, library);
         r.app.acts.push(Act::Note(crate::api::Video {
