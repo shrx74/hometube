@@ -779,7 +779,10 @@ impl Api {
             .get(&url, &[], Some(Duration::from_secs(seconds)))
             .map_err(|_| (NOT_THERE.to_string(), Fault::Down))?;
         let status = resp.status().as_u16();
-        let broken = if status >= 500 {
+        // What is said about one video says nothing about the server.
+        let broken = if status >= 500 && path.starts_with("videos/") {
+            Fault::Refused
+        } else if status >= 500 {
             Fault::Down
         } else {
             Fault::Final
@@ -1745,7 +1748,9 @@ mod tests {
     }
 
     /// Answers each address by `what` and notes what was asked.
-    fn server(what: fn(&str) -> (u16, &'static str)) -> (String, Arc<Mutex<Vec<String>>>) {
+    fn server(
+        what: impl Fn(&str) -> (u16, &'static str) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", l.local_addr().unwrap());
@@ -1774,19 +1779,27 @@ mod tests {
 
     #[test]
     fn one_refused_video_does_not_hand_everything_to_the_backup_server() {
-        let (own, _) = server(|p| {
-            if p.contains("/videos/") {
-                (500, r#"{"error": "Sign in to confirm you're not a bot"}"#)
-            } else {
-                (200, "[]")
-            }
-        });
         let (backup, asked) = server(|_| (200, r#"{"videoId": "aaaaaaaaaaa"}"#));
-        let api = Api::with_servers(vec![own.clone(), backup.clone()], "");
-        assert!(api.details("aaaaaaaaaaa", true).is_ok());
-        assert_eq!(api.active_server(), (own, false));
-        api.search("private words", "", 1).unwrap();
-        assert_eq!(asked.lock().len(), 1, "only the video");
+        for answer in [
+            r#"{"error": "Sign in to confirm you're not a bot"}"#,
+            // From something in front of the server.
+            "<html>Bad gateway</html>",
+            "",
+        ] {
+            asked.lock().clear();
+            let (own, _) = server(move |p| {
+                if p.contains("/videos/") {
+                    (500, answer)
+                } else {
+                    (200, "[]")
+                }
+            });
+            let api = Api::with_servers(vec![own.clone(), backup.clone()], "");
+            assert!(api.details("aaaaaaaaaaa", true).is_ok());
+            assert_eq!(api.active_server(), (own, false), "{answer}");
+            api.search("private words", "", 1).unwrap();
+            assert_eq!(asked.lock().len(), 1, "only the video");
+        }
         // One that is gone is still replaced.
         let api = Api::with_servers(vec!["http://127.0.0.1:9".into(), backup.clone()], "");
         let _ = api.details("aaaaaaaaaaa", true);
