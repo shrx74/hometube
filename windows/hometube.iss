@@ -349,6 +349,9 @@ begin
   if WizardIsTaskSelected('ffmpeg') then
   begin
     Fetch('ffmpeg', 'Gyan.FFmpeg.Essentials');
+    { The small package was broken once: then the whole one, which is larger. }
+    if not HasFfmpeg then
+      Fetch('ffmpeg', 'Gyan.FFmpeg');
     if not HasFfmpeg then
       Missed('ffmpeg', 'https://ffmpeg.org/download.html');
   end;
