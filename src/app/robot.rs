@@ -1085,4 +1085,26 @@ mod tests {
             drawn.1
         );
     }
+
+    #[test]
+    fn media_keys_and_news_go_on_while_the_window_is_hidden() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let (keys, media) = crate::media::Media::fed(&r.ctx);
+        r.app.media = media;
+        r.app.forget_bell();
+        r.app.feed.videos = crate::api::Load::Idle;
+        r.app.feed.refresh = None;
+        keys.send(crate::media::Cmd::Pause).unwrap();
+        // While the window is minimized or covered, eframe calls `logic` and never `ui`.
+        let mut window = eframe::Frame::_new_kittest();
+        let app = &mut r.app;
+        let _ = r
+            .ctx
+            .run_logic(&Default::default(), |ctx| app.logic(ctx, &mut window));
+        assert!(app.media.commands().is_empty(), "the key still waits");
+        assert!(
+            app.feed.refresh.is_some() || !matches!(app.feed.videos, crate::api::Load::Idle),
+            "no look for new videos"
+        );
+    }
 }

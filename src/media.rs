@@ -64,6 +64,14 @@ impl Media {
         }
     }
 
+    /// One whose keys a test presses.
+    #[cfg(test)]
+    pub fn fed(ctx: &egui::Context) -> (Sender<Cmd>, Self) {
+        let (tx, rx) = channel();
+        let media = Self::new(ctx, false);
+        (tx, Self { rx, ..media })
+    }
+
     pub fn commands(&self) -> Vec<Cmd> {
         self.rx.try_iter().collect()
     }

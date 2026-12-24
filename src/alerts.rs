@@ -278,7 +278,7 @@ impl App {
     /// Only for uploads that came while HomeTube was open, and only when it's in the background.
     fn tell_desktop(&self, ctx: &egui::Context, mut new: Vec<Video>) {
         new.retain(|v| v.published > self.bell.from);
-        if new.is_empty() || ctx.input(|i| i.focused) || self.opts.screenshot.is_some() {
+        if new.is_empty() || ctx.input(|i| i.raw.focused) || self.opts.screenshot.is_some() {
             return;
         }
         new.sort_by_key(|v| std::cmp::Reverse(v.published));

@@ -119,8 +119,8 @@ impl App {
         matches!(self.server.conn, Conn::Up(_))
     }
 
-    /// A newer HomeTube, and new uploads from subscriptions.
-    pub(super) fn watch_for_news(&mut self, ctx: &egui::Context) {
+    /// A newer HomeTube.
+    pub(super) fn watch_for_news(&mut self) {
         if let Some(res) = self.update_job.as_ref().and_then(|j| j.take()) {
             self.update_job = None;
             if let Ok(Some(v)) = res {
@@ -134,7 +134,6 @@ impl App {
                 }
             }
         }
-        self.watch_channels(ctx);
     }
 }
 

@@ -261,6 +261,9 @@ impl eframe::App for App {
         if !self.on_stage() {
             self.with_stage(ctx, |app| app.tick_video(ctx));
         }
+        // Not in `ui`: eframe leaves that out while the window can't be seen.
+        self.with_stage(ctx, |app| app.media_keys(ctx));
+        self.watch_channels(ctx);
         self.keep_tabs(Some(ctx), false);
         self.tell_moment(ctx);
         self.dearrow.tick();
@@ -363,8 +366,7 @@ impl eframe::App for App {
         self.frame += if gap > 0.15 { (gap * 60.0) as u64 } else { 1 };
         self.moves.no_swipe_rects.clear();
         self.note_geometry(&ctx);
-        self.with_stage(&ctx, |app| app.media_keys(&ctx));
-        self.watch_for_news(&ctx);
+        self.watch_for_news();
         // "System" mode: switch with the computer's light/dark setting.
         if self.store.data.settings.follow_system && self.opts.theme.is_none() {
             if let Some(sys) = ctx.system_theme() {
