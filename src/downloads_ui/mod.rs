@@ -31,9 +31,9 @@ fn can_be_saved(v: &Video) -> bool {
 fn queued_words(title: &str, s: BatchSummary) -> String {
     let queued = count(s.queued, "video");
     match (s.queued, s.skipped) {
-        (0, _) => format!("Everything in \"{title}\" is already downloaded."),
+        (0, _) => format!("Everything in \"{title}\" is already downloaded or in the list."),
         (_, 0) => format!("Queued {queued}"),
-        (_, skipped) => format!("Queued {queued} ({skipped} already saved)"),
+        (_, skipped) => format!("Queued {queued} ({skipped} already saved or in the list)"),
     }
 }
 
@@ -189,7 +189,13 @@ mod tests {
     fn a_queued_playlist_says_what_was_left_out() {
         let words = |queued, skipped| queued_words("List", BatchSummary { queued, skipped });
         assert_eq!(words(2, 0), "Queued 2 videos");
-        assert_eq!(words(1, 3), "Queued 1 video (3 already saved)");
-        assert_eq!(words(0, 3), "Everything in \"List\" is already downloaded.");
+        assert_eq!(
+            words(1, 3),
+            "Queued 1 video (3 already saved or in the list)"
+        );
+        assert_eq!(
+            words(0, 3),
+            "Everything in \"List\" is already downloaded or in the list."
+        );
     }
 }
