@@ -292,6 +292,10 @@ impl Runner {
             }
         };
         c.stdin(Stdio::null());
+        // Whoever uses these for a project of their own would find that stopped or changed.
+        for name in ["COMPOSE_FILE", "COMPOSE_PROJECT_NAME"] {
+            c.env_remove(name);
+        }
         c
     }
 
@@ -537,8 +541,9 @@ impl Helper {
         std::fs::create_dir_all(&self.dir)?;
         let file = self.dir.join("docker-compose.yml");
         // Keep an existing file: its keys belong to the server that is already set up.
-        if !file.exists() {
-            return crate::util::write_private_file(&file, compose_text());
+        // An empty one is left over from a full disk.
+        if std::fs::metadata(&file).map_or(true, |m| m.len() == 0) {
+            return crate::vault::write_whole(&file, compose_text().as_bytes());
         }
         let text = std::fs::read_to_string(&file)?;
         if text.contains(OLD_PORTS) {
@@ -658,6 +663,41 @@ impl Helper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_project_of_the_person_is_left_alone() {
+        for group_tool in [None, Some("sg")] {
+            let docker = Runner {
+                program: "docker",
+                group_tool,
+            };
+            let c = docker.command(&["compose", "stop"]);
+            for name in ["COMPOSE_FILE", "COMPOSE_PROJECT_NAME"] {
+                assert!(c.get_envs().any(|e| e == (name.as_ref(), None)), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_setup_file_is_written_again_and_a_full_one_kept() {
+        let root = std::env::temp_dir().join(format!("hometube-empty-{}", crate::util::now_ms()));
+        let h = Helper::new(&root);
+        std::fs::create_dir_all(&h.dir).unwrap();
+        let file = h.dir.join("docker-compose.yml");
+        std::fs::write(&file, "").unwrap();
+        h.write_files().unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("invidious_companion_key"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        h.write_files().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn setup_file_has_matching_keys() {
