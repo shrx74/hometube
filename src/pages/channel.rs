@@ -83,7 +83,7 @@ fn nothing_in(tab: &str, find: &str) -> Empty {
 fn head_facts(c: &Channel, st: &Settings) -> String {
     let mut facts = vec![c.handle.clone()];
     if c.subs > 0 && !st.hide_subs {
-        facts.push(format!("{} subscribers", short(c.subs)));
+        facts.push(as_many(c.subs, short(c.subs), "subscriber"));
     }
     if c.views > 0 && !st.hide_views {
         facts.push(viewed(c.views, short(c.views)));
@@ -97,7 +97,7 @@ fn about_facts(c: &Channel) -> Vec<(MaterialIcon, String)> {
         facts.push((ICON_INFO.outlined(), format!("Joined {}", date(c.joined))));
     }
     if c.subs > 0 {
-        let line = format!("{} subscribers", commas(c.subs));
+        let line = as_many(c.subs, commas(c.subs), "subscriber");
         facts.push((ICON_PERSON.outlined(), line));
     }
     if c.views > 0 {

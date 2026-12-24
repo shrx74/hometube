@@ -329,10 +329,10 @@ fn waiting_row(ui: &mut Ui, width: f32, pic_w: f32, pal: &Pal) {
 fn channel_facts(c: &Channel) -> String {
     let mut facts = vec![c.handle.clone()];
     if c.subs > 0 {
-        facts.push(format!("{} subscribers", short(c.subs)));
+        facts.push(as_many(c.subs, short(c.subs), "subscriber"));
     }
     if c.videos > 0 {
-        facts.push(format!("{} videos", short(c.videos)));
+        facts.push(as_many(c.videos, short(c.videos), "video"));
     }
     join_dots(&facts)
 }
@@ -448,6 +448,17 @@ fn playlist_row(ui: &mut Ui, cx: &mut Cx, p: &Playlist, pic_w: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_with_one_of_each_is_said_right() {
+        let c = Channel {
+            handle: "@a".into(),
+            subs: 1,
+            videos: 1,
+            ..Default::default()
+        };
+        assert_eq!(channel_facts(&c), "@a • 1 subscriber • 1 video");
+    }
 
     #[test]
     fn filters_become_part_of_the_question() {

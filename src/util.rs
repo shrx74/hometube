@@ -97,7 +97,12 @@ pub fn date(t: i64) -> String {
 
 /// "1 view", or as many as `words` say.
 pub fn viewed(n: i64, words: String) -> String {
-    format!("{words} view{}", if n == 1 { "" } else { "s" })
+    as_many(n, words, "view")
+}
+
+/// "1 subscriber", or as many as `words` say.
+pub fn as_many(n: i64, words: String, what: &str) -> String {
+    format!("{words} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 pub fn views(v: &Video) -> String {
@@ -388,6 +393,13 @@ pub fn count(n: usize, what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_of_a_thing_is_not_called_many() {
+        for (n, words) in [(0, "0 videos"), (1, "1 video"), (2, "2 videos")] {
+            assert_eq!(as_many(n, short(n), "video"), words);
+        }
+    }
 
     /// Small pieces that are freed below one that is still used stay with the program otherwise.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
