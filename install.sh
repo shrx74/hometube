@@ -499,7 +499,7 @@ stop_server_if_present() {
         sudo docker compose -f "$file" down </dev/null || note "The server couldn't be stopped."
     elif have podman; then
         # Without sudo, as HomeTube starts it.
-        podman compose -f "$file" down </dev/null || note "The server couldn't be stopped."
+        env -u COMPOSE_PROJECT_NAME podman compose -f "$file" down </dev/null || note "The server couldn't be stopped."
     fi
 }
 

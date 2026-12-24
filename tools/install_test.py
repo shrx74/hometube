@@ -114,6 +114,8 @@ class Install(unittest.TestCase):
             "TERM": "xterm",
             "FAKE": str(self.dir),
             "SLOW": slow,
+            # Of another project of the person.
+            "COMPOSE_PROJECT_NAME": "theirs",
         }
         pid, self.tty = pty.fork()
         if pid == 0:
@@ -267,7 +269,7 @@ class Install(unittest.TestCase):
                 (few / tool.name).symlink_to(tool)
         (self.dir / "bin/docker").unlink()
         podman = self.dir / "bin/podman"
-        podman.write_text('#!/bin/bash\necho "podman $*" >>"$FAKE/calls"\n')
+        podman.write_text('#!/bin/bash\necho "podman $COMPOSE_PROJECT_NAME$*" >>"$FAKE/calls"\n')
         podman.chmod(0o755)
         self.start("--uninstall", path=f"{self.dir}/bin:{few}")
         self.assertEqual(self.end(), 0, self.screen)
