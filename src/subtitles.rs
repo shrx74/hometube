@@ -148,32 +148,37 @@ fn is_header_line(trimmed: &str) -> bool {
 }
 
 /// Whether this stood between `<` and `>` for the looks or the time, and isn't something said.
+/// Reads no further than it must, as `inside` can be nearly the whole line.
 fn is_tag(inside: &str) -> bool {
     let name = inside.trim_start_matches('/');
-    let name = name.split(['.', ' ', '\t']).next().unwrap_or(name);
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(['.', ' ', '\t']);
+    let is = |k: &str| {
+        let start = name.get(..k.len());
+        start.is_some_and(|n| n.eq_ignore_ascii_case(k)) && ends(&name[k.len()..])
+    };
     let time = |c: char| c.is_ascii_digit() || matches!(c, ':' | '.');
     let known = ["b", "i", "u", "s", "c", "v", "lang", "ruby", "rt", "font"];
-    known.iter().any(|k| name.eq_ignore_ascii_case(k))
-        || (inside.contains(':') && inside.chars().all(time))
+    known.into_iter().any(is) || (inside.chars().all(time) && inside.contains(':'))
 }
 
 fn strip_vtt_tags(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(open) = rest.find('<') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        // Up to the next bracket of either kind, so that no letter is looked at twice.
-        let end = after.find(['<', '>']);
-        let close = end.filter(|e| after[*e..].starts_with('>') && is_tag(&after[..*e]));
-        if let Some(close) = close {
-            rest = &after[close + 1..];
-        } else {
-            out.push('<');
-            rest = after;
+    let mut at = 0;
+    // Where the next `>` is. Looked for again only once that is behind, or each `<` of a long
+    // line would look through all the rest.
+    let mut close = line.find('>');
+    while let Some(open) = line[at..].find('<').map(|i| at + i) {
+        out.push_str(&line[at..open]);
+        at = open + 1;
+        if close.is_some_and(|c| c < at) {
+            close = line[at..].find('>').map(|i| at + i);
+        }
+        match close.filter(|c| is_tag(&line[at..*c])) {
+            Some(c) => at = c + 1,
+            None => out.push('<'),
         }
     }
-    out.push_str(rest);
+    out.push_str(&line[at..]);
     out
 }
 
@@ -1087,6 +1092,16 @@ Hello world &amp; &lt;friends&gt; &quot;ok&quot; &#39;hi&#39;&nbsp;!\n\n\
         // Missing directory is ignored safely.
         prune_cache(&dir.join("missing"), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tag_goes_to_its_end_whatever_is_inside() {
+        assert_eq!(strip_vtt_tags("<v Bob <b>Hello</b> <3 you"), "Hello <3 you");
+        assert_eq!(
+            strip_vtt_tags("a > b <i>c</i> <00:01.5>d <c"),
+            "a > b c d <c"
+        );
+        assert_eq!(strip_vtt_tags("<bé>x</Font size=1>y"), "<bé>xy");
     }
 
     /// It is read on the thread that draws, so the window would stand still.
