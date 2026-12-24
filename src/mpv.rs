@@ -465,7 +465,11 @@ impl Player {
         if handle.is_null() {
             return Err("The video engine didn't start.".into());
         }
-        for (k, v) in options {
+        // A server can send a plain list of addresses instead of a video. The engine would follow
+        // it to kinds of addresses that know no proxy. FFmpeg's own reader takes videos and live
+        // streams, but no such lists.
+        let one_reader = [("demuxer", "lavf"), ("audio-demuxer", "lavf")];
+        for (k, v) in options.into_iter().chain(one_reader) {
             // SAFETY: `handle` is the engine from above. mpv copies both texts, which live until the
             // end of this line.
             unsafe { (fns.set_option_string)(handle, c(k).as_ptr(), c(v).as_ptr()) };
@@ -1632,6 +1636,61 @@ fn a_silent_server_holds_up_neither_the_next_video_nor_the_end() {
     let end = began.elapsed();
     println!("next video after {next:?}, end after {end:?}, error {error:?}");
     assert!(next.as_secs_f32() < 2.0 && end.as_secs_f32() < 2.0 && error.is_none());
+}
+
+/// A list names addresses of kinds that know no proxy. The engine must not go there by itself.
+#[test]
+#[ignore = "Requires libmpv"]
+fn a_list_leads_nobody_around_the_proxy() {
+    use std::io::{Read, Write};
+    let serve = |answer: String| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut c = c.unwrap();
+                let _ = c.read(&mut [0; 4096]);
+                let _ = c.write_all(answer.as_bytes());
+            }
+        });
+        (at, asked)
+    };
+    let (outside, asked) = serve(String::new());
+    let mut players = Vec::new();
+    for kind in ["rtsp", "rtmp", "gopher", "mmsh"] {
+        for (path, starts) in [
+            ("list.m3u8", "#EXTM3U\n#EXTINF:5,x\n"),
+            ("videoplayback", ""),
+        ] {
+            let list = format!("{starts}{kind}://{outside}/a/b\n");
+            let (own, got) = serve(format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list}",
+                list.len()
+            ));
+            for preview in [false, true] {
+                let p = if preview {
+                    Player::new_preview(&Context::default())
+                } else {
+                    Player::new(&Context::default(), true, None, Path::new(""))
+                };
+                let p = p.unwrap();
+                p.set_rule(&Rule {
+                    proxy: "socks5h://127.0.0.1:9".into(),
+                    youtube: false,
+                });
+                p.load(&format!("http://{own}/{path}"), None, 0.0, false);
+                players.push((p, got.clone()));
+            }
+        }
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(players
+        .iter()
+        .all(|(_, got)| got.load(Ordering::SeqCst) > 0));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
 /// Listens to what the engine really gives out.
