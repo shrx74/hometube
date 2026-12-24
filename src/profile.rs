@@ -81,16 +81,30 @@ pub fn choose(dir: &Path) -> Result<ColorImage, String> {
     }
 }
 
-/// Goes back to the letter. The old picture is kept aside, out of use.
+/// Goes back to the letter. Earlier versions kept the old picture aside, though nothing used it.
 pub fn clear(dir: &Path) {
-    std::fs::rename(dir.join(FILE), dir.join("profile-previous.png")).may_fail(
-        "mostly there was none; one that can't be moved is there again at the next start",
-    );
+    for name in [FILE, "profile-previous.png"] {
+        std::fs::remove_file(dir.join(name)).may_fail(
+            "mostly there was none; one that can't be deleted is there again at the next start",
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_that_was_taken_away_is_gone() {
+        let dir = std::env::temp_dir().join(format!("hometube-gone-{}", crate::util::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [FILE, "profile-previous.png"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        clear(&dir);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn takes_the_middle_square() {
