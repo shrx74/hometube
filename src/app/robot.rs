@@ -669,6 +669,35 @@ mod tests {
     }
 
     #[test]
+    fn a_long_transcript_draws_only_the_lines_in_view() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.acts.push(crate::widgets::play(&crate::api::Video {
+            id: "demo0000009".into(),
+            title: "Invented video 9".into(),
+            length: 60,
+            ..Default::default()
+        }));
+        r.until("video", |r| {
+            let w = r.app.playing.watch.as_ref();
+            w.is_some_and(|w| w.details.ready().is_some())
+        });
+        r.frames(60);
+        let lines = (0..3000).map(|n| (n as f64 * 3.0, format!("spoken line {n}")));
+        let w = r.app.playing.watch.as_mut().unwrap();
+        w.transcript = Some(crate::api::Load::Ready(lines.collect()));
+        r.frames(30);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, r.size)),
+            ..Default::default()
+        };
+        let mut window = eframe::Frame::_new_kittest();
+        let out = r.ctx.run_ui(input, |ui| r.app.ui(ui, &mut window));
+        let spoken = |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text().starts_with("spoken"));
+        let drawn = out.shapes.iter().filter(|s| spoken(&s.shape)).count();
+        assert!((1..60).contains(&drawn), "{drawn}");
+    }
+
+    #[test]
     fn a_menu_says_what_is_chosen_in_it() {
         let mut r = Robot::with(Mood::Fine, library);
         r.go(Route::Settings);
