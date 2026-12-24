@@ -50,16 +50,17 @@ It is a native app written in Rust, not a website in a window. Videos play throu
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/watch.webp" alt="A video playing, with chapters, and more videos beside it"></td>
+    <td width="50%"><img src="docs/images/watch.webp" alt="A film playing, with more videos beside it"></td>
     <td width="50%"><img src="docs/images/subscriptions.webp" alt="The newest videos of the channels you follow"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/stats.webp" alt="Watch time for each day of the week"></td>
+    <td width="50%"><img src="docs/images/channel.webp" alt="A channel with its newest videos"></td>
     <td width="50%"><img src="docs/images/themes.webp" alt="The themes to choose from"></td>
   </tr>
 </table>
 
-<sub>The videos and channels in these pictures are invented.</sub>
+<sub>The videos and pictures shown belong to their makers. The film playing is
+<a href="https://studio.blender.org/films/sprite-fright/">Sprite Fright</a> by Blender Studio.</sub>
 
 ## Install
 
