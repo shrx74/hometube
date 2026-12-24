@@ -270,7 +270,7 @@ install_runtime_packages() {
         arch)
             packages curl tar mpv libglvnd libxkbcommon libxkbcommon-x11 \
                 libxcursor libxi fontconfig wayland \
-                || die "pacman failed. Update your system with 'sudo pacman -Syu', then run this again."
+                || die "pacman failed. Update your system with 'sudo pacman -Syu', restart the computer, then run this again."
             ;;
         debian)
             update_package_lists
@@ -302,7 +302,7 @@ install_build_packages() {
     case "$FAMILY" in
         arch)
             packages base-devel \
-                || die "pacman failed. Update your system with 'sudo pacman -Syu', then run this again."
+                || die "pacman failed. Update your system with 'sudo pacman -Syu', restart the computer, then run this again."
             ;;
         debian)
             if [ ! -f "$WORK/apt-updated" ]; then update_package_lists; fi
@@ -377,9 +377,13 @@ try_prebuilt() {
     return 0
 }
 
+# After an update that brought a new kernel, the running one can't load what Docker needs any more.
+kernel_was_replaced() { [ -d /usr/lib/modules ] && [ ! -d /usr/lib/modules/"$(uname -r)" ]; }
+
 compose_works() { sudo docker compose version </dev/null >/dev/null 2>&1; }
 
 install_docker() {
+    local restart=no
     if ! have docker; then
         case "$FAMILY" in
             arch | suse) packages docker docker-compose ;;
@@ -388,7 +392,14 @@ install_docker() {
         esac
     fi
     if have systemctl; then
-        sudo systemctl enable --now docker </dev/null || note "Docker's service couldn't be started."
+        if ! sudo systemctl enable --now docker </dev/null; then
+            if kernel_was_replaced; then
+                restart=yes
+                note "Your system was updated, and Docker can't run until it is restarted. Restart the computer, then open HomeTube and press Start."
+            else
+                note "Docker's service couldn't be started."
+            fi
+        fi
     fi
     if ! compose_works; then
         # The name depends on the system's version and on where Docker came from.
@@ -422,6 +433,8 @@ install_docker() {
             fi
             ;;
     esac
+    # Then there is no use in starting the server.
+    [ "$restart" = no ]
 }
 
 get_source() {

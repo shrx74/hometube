@@ -31,6 +31,7 @@ if [ -n "$SLOW" ] && [[ "$*" =~ $SLOW ]]; then sleep 1.5; fi
 case "$*" in
     "apt-get update") cat "$FAKE/update"; exit "$(cat "$FAKE/update-code")" ;;
     "docker compose version") [ -e "$FAKE/compose" ] ;;
+    "systemctl enable --now docker") [ ! -e "$FAKE/no-service" ] ;;
     *docker-compose*" up "*) exit 0 ;;
     apt-get* | pacman*)
         if [ -e "$FAKE/missing" ] && [[ "$*" =~ $(cat "$FAKE/missing") ]]; then echo "E: Unable to locate package"; exit 100; fi
@@ -104,7 +105,7 @@ class Install(unittest.TestCase):
         (d / "update-code").write_text("0")
         (d / "os-release").write_text("ID=debian\n")
         text = SCRIPT.read_text().replace("/etc/os-release", '"$FAKE/os-release"')
-        text = text.replace("/usr/local", f"{d}/usr")
+        text = text.replace("/usr/lib/modules", '"$FAKE/modules"').replace("/usr/local", f"{d}/usr")
         (d / "install.sh").write_text(text)
 
     def start(self, *options, slow="", path=None):
@@ -255,6 +256,15 @@ class Install(unittest.TestCase):
         self.start("--no-server")
         self.assertEqual(self.end(), 0, self.screen)
         self.assertFalse([c for c in self.calls() if c.startswith("cargo")], "it was built instead")
+
+    def test_after_a_new_kernel_it_says_to_restart(self):
+        (self.dir / "no-service").touch()
+        (self.dir / "modules/9.9.9-newer").mkdir(parents=True)
+        self.start()
+        self.assertEqual(self.end(), 0, self.screen)
+        self.assertIn("Restart the computer", self.screen)
+        self.assertNotIn("Starting Invidious server", self.screen)
+        self.assertIn("usermod -aG docker kim", self.calls())
 
     def test_nobody_is_told_of_a_group_they_are_not_in(self):
         sudo = self.dir / "bin/sudo"
