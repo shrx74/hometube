@@ -7,7 +7,7 @@ use super::{Held, PendingCaption, Sleep, Watch, SPEEDS};
 use crate::api::*;
 use crate::app::App;
 use crate::chat::LiveChat;
-use crate::mpv::Status;
+use crate::mpv::{Player, Status};
 use crate::sponsor::{Action, Segment, SKIP};
 use crate::util::*;
 use eframe::egui::{self, Rect, Vec2};
@@ -490,8 +490,10 @@ impl App {
         let Some(w) = &mut self.playing.watch else {
             return (Aid::None, false);
         };
-        let lost = || w.playing.iter().any(|u| crate::stream::lost(u));
-        let cut = !w.video.live && broke_off(s, lost);
+        let order = self.playing.engine.as_ref().map(Player::order);
+        let lost = |url: &String| order.as_ref().is_some_and(|o| o.lost(url));
+        let turned_away = |url: &String| order.as_ref().is_some_and(|o| o.refused(url));
+        let cut = !w.video.live && broke_off(s, || w.playing.iter().any(lost));
         let mut aid = Aid::None;
         if w.renewal.is_none() && w.started && w.problem.is_none() {
             aid = aid_for(
@@ -499,13 +501,20 @@ impl App {
                 &Stream {
                     cut,
                     renewable: w.may_renew(now),
-                    refused: s.error.is_some()
-                        && w.playing.iter().any(|u| crate::stream::refused(u)),
+                    refused: s.error.is_some() && w.playing.iter().any(turned_away),
                     tried: w.tried.len(),
                     local: w.is_local,
                     live: w.video.live,
                 },
             );
+            // Without its sound it is no use, but else what is here already can still be watched.
+            // New addresses are asked for at once, but not a second time before that is over.
+            let silent = w.playing.get(1).is_some_and(lost);
+            let last = aid != Aid::Renew || w.renewed.is_some();
+            if cut && !silent && last && w.goes_on(now, s) {
+                aid = Aid::None;
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
             if let Aid::GiveUp(why) = &aid {
                 w.problem = Some(why.clone());
                 if cut {

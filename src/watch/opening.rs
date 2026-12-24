@@ -374,6 +374,8 @@ impl App {
             let last = engine.status();
             let refusal = last.error.filter(|_| last.refused && !w.tried.is_empty());
             w.problem = Some(why_not(d, refusal, w.is_local, st.strict_server_only));
+            // Behind the message, nothing plays on.
+            engine.stop();
             return;
         };
         w.tried.push(pick.url().to_string());

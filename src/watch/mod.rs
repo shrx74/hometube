@@ -126,6 +126,8 @@ pub struct Watch {
     /// from, and when that last happened.
     renewal: Option<(Fetch<Details>, f64)>,
     renewed: Option<f64>,
+    /// When a video that broke off was last seen moving, and where.
+    moved: Option<(f64, f64)>,
     /// Subtitles to fetch once the video itself has begun: (language, may use yt-dlp).
     sub_later: Option<(String, bool)>,
     /// The little pictures above the seek bar, also fetched after that.
@@ -139,6 +141,17 @@ const FROM_YOUTUBE: &str = "Get it from YouTube";
 const NOT_FROM_YOUTUBE: &str = "This stream isn't available from your server, and Privacy settings say never to contact YouTube directly.";
 
 impl Watch {
+    /// Whether a video whose rest isn't coming still plays what was loaded before.
+    fn goes_on(&mut self, now: f64, s: &Status) -> bool {
+        let (since, at) = self.moved.unwrap_or((now, s.pos));
+        let since = if s.paused || s.pos > at { now } else { since };
+        // Beyond what is here of the picture, only the sound goes on.
+        let past = s.cached_to > 0.0 && s.pos > s.cached_to + 0.5;
+        let on = !s.ended && !past && now - since < 3.0;
+        self.moved = on.then_some((since, s.pos));
+        on
+    }
+
     /// Pauses for another tab. Something the person paused stays theirs to start again.
     pub fn hold(&mut self, player: Option<&Player>) {
         if self.held || self.asleep.is_some() || self.problem.is_some() {
@@ -290,6 +303,34 @@ mod tests {
         w.problem = Some("no".into());
         w.doze(&at(42.0));
         assert!(w.asleep.is_none());
+    }
+
+    #[test]
+    fn what_was_loaded_before_a_video_broke_off_can_be_watched() {
+        let mut w = playing(0.0);
+        let here = |pos| Status {
+            cached_to: 60.0,
+            ..at(pos)
+        };
+        for s in 0..60 {
+            assert!(w.goes_on(f64::from(s), &here(f64::from(s))), "{s}");
+        }
+        // It stands still because the person paused it, for as long as they like.
+        let paused = Status {
+            paused: true,
+            ..here(59.0)
+        };
+        assert!(w.goes_on(100.0, &paused) && w.goes_on(900.0, &paused));
+        // Because there is no more.
+        assert!(w.goes_on(901.0, &here(59.0)));
+        assert!(!w.goes_on(904.0, &here(59.0)));
+        // Only the sound has more, or the engine has stopped by itself.
+        assert!(!playing(0.0).goes_on(0.0, &here(61.0)));
+        let ended = Status {
+            ended: true,
+            ..here(59.0)
+        };
+        assert!(!playing(0.0).goes_on(0.0, &ended));
     }
 
     #[test]

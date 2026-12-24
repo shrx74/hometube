@@ -112,6 +112,26 @@ impl Order {
         }
     }
 
+    /// The file that this player has under an address. Another one may have been opened since, for
+    /// somebody who only points at the same video.
+    fn file(&self, url: &str) -> Option<Arc<Source>> {
+        let mine = |s: &Source| s.order.get().is_some_and(|o| Arc::ptr_eq(&o.0, &self.0));
+        let all = known().lock();
+        all.iter().rev().find(|s| s.url == url && mine(s)).cloned()
+    }
+
+    /// True when the server turned this address away, so only a new one can help.
+    pub fn refused(&self, url: &str) -> bool {
+        self.file(url)
+            .is_some_and(|s| s.refused.load(Ordering::SeqCst))
+    }
+
+    /// True when this file stopped coming half way.
+    pub fn lost(&self, url: &str) -> bool {
+        self.file(url)
+            .is_some_and(|s| s.lost.load(Ordering::SeqCst))
+    }
+
     fn given_up(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
@@ -127,7 +147,8 @@ fn known() -> &'static Mutex<VecDeque<Arc<Source>>> {
 fn forget_the_oldest(all: &mut VecDeque<Arc<Source>>) {
     let plays = |s: &Arc<Source>| s.order.get().is_some_and(|o| !o.given_up());
     while all.len() > KEPT {
-        let oldest = all.iter().position(|s| !plays(s));
+        // Never the newest: that one is about to be played.
+        let oldest = all.iter().take(all.len() - 1).position(|s| !plays(s));
         let Some(old) = oldest.and_then(|at| all.remove(at)) else {
             return;
         };
@@ -442,16 +463,6 @@ fn last(url: &str) -> Option<Arc<Source>> {
     known().lock().iter().rev().find(|s| s.url == url).cloned()
 }
 
-/// True when the server turned this address away, so only a new one can help.
-pub fn refused(url: &str) -> bool {
-    last(url).is_some_and(|s| s.refused.load(Ordering::SeqCst))
-}
-
-/// True when this file stopped coming half way.
-pub fn lost(url: &str) -> bool {
-    last(url).is_some_and(|s| s.lost.load(Ordering::SeqCst))
-}
-
 // ---------------------------------------------------------------- the engine's side
 
 #[repr(C)]
@@ -744,6 +755,32 @@ mod tests {
             assert!(r.ready());
             assert!(all(&r) == data, "{bad} {ranges}");
         }
+    }
+
+    fn refused(url: &str) -> bool {
+        last(url).is_some_and(|s| s.refused.load(Ordering::SeqCst))
+    }
+
+    fn lost(url: &str) -> bool {
+        last(url).is_some_and(|s| s.lost.load(Ordering::SeqCst))
+    }
+
+    /// The video that plays is also on the page, and the pointer rests on it.
+    #[test]
+    fn a_player_asks_about_its_own_file() {
+        let url = odd(|_, _, c| {
+            let _ = c.write_all(NO);
+        });
+        let order = Order::default();
+        let _ = engine_opens(&order.name(&url, &anywhere()));
+        let since = std::time::Instant::now();
+        while !order.refused(&url) && since.elapsed().as_secs() < 5 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(order.refused(&url) && order.lost(&url));
+        drop(open(&url, &anywhere()));
+        assert!(order.refused(&url) && order.lost(&url));
+        assert!(!Order::default().lost(&url));
     }
 
     #[test]
