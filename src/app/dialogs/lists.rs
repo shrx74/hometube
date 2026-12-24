@@ -113,7 +113,7 @@ impl App {
         let pal = self.pal;
         let saved = self.store.is_later(&d.video.id);
         title(ui, note_title(d.id.is_some(), saved), &pal);
-        self.note_words(ui);
+        let typing = self.note_words(ui);
         if d.at >= 0.0 {
             let (r, _) = ui.allocate_exact_size(vec2(WIDE, 42.0), Sense::hover());
             let at = r.min + vec2(0.0, 10.0);
@@ -122,7 +122,8 @@ impl App {
                 self.ask.note_timed = !timed;
             }
         }
-        let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+        // On the time or a button, Enter is theirs.
+        let enter = typing && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
         let at = if self.ask.note_timed { d.at } else { -1.0 };
         let ready = says_something(&self.ask.text, at);
         let Some(yes) = decided(two(ui, "Save", ready, &pal), enter, ready) else {
@@ -146,7 +147,8 @@ impl App {
     }
 
     /// The field for the words of a note, with room for several lines.
-    fn note_words(&mut self, ui: &mut Ui) {
+    /// True while the keyboard is in it.
+    fn note_words(&mut self, ui: &mut Ui) -> bool {
         let pal = self.pal;
         let (r, _) = ui.allocate_exact_size(vec2(WIDE, 104.0), Sense::hover());
         ui.painter().rect(
@@ -184,6 +186,7 @@ impl App {
         {
             edit.request_focus();
         }
+        edit.has_focus()
     }
 }
 

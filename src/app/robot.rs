@@ -1108,6 +1108,32 @@ mod tests {
     }
 
     #[test]
+    fn enter_on_the_time_of_a_note_does_not_save_it() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.ask.text = "half a thought".into();
+        r.app.ask.note_timed = true;
+        r.ask(Dialog::Note(Box::new(crate::notes::Draft {
+            video: crate::api::Video {
+                id: "demo0000009".into(),
+                title: "Invented video 9".into(),
+                length: 60,
+                ..Default::default()
+            },
+            id: None,
+            at: 30.0,
+        })));
+        for _ in 0..8 {
+            r.key(Key::Tab, Modifiers::NONE);
+            if r.focused().is_some_and(|t| t.name.contains("0:30")) {
+                break;
+            }
+        }
+        r.key(Key::Enter, Modifiers::NONE);
+        assert!(!r.app.ask.note_timed, "the time was pressed");
+        assert!(r.app.ask.dialog.is_some(), "saved and closed");
+    }
+
+    #[test]
     fn a_channel_outside_the_window_opens_with_the_keyboard() {
         let mut r = Robot::with(Mood::Fine, |app| {
             for n in 0..60 {
