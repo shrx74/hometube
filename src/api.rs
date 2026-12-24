@@ -695,7 +695,12 @@ impl Api {
     pub fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
         // Addresses out of other apps' files lead to Google; the server has the same pictures.
         let base = self.base();
-        let target = fix_url(&base, &moved_url(&base, url));
+        // DeArrow's look like the server's own, but only DeArrow has them.
+        let target = if url.starts_with(crate::dearrow::THUMB_CDN) {
+            url.into()
+        } else {
+            fix_url(&base, &moved_url(&base, url))
+        };
         let mut resp = self
             .client()
             .get(&target, &[], None)
@@ -1804,6 +1809,16 @@ mod tests {
         }
         assert_eq!(api.at_home("http://elsewhere.invalid/a.jpg"), None);
         assert_eq!(api.at_home(&format!("{own}0/a.jpg")), None);
+    }
+
+    #[test]
+    fn better_thumbnails_come_from_dearrow_itself() {
+        let (own, asked) = server(|_| (200, "hi"));
+        // A proxy that nobody can use, so that nothing goes out.
+        let api = Api::with_servers(vec![own], "http://127.0.0.1:9");
+        let url = format!("{}?videoID=aaaaaaaaaaa", crate::dearrow::THUMB_CDN);
+        assert!(api.bytes(&url).is_err());
+        assert!(asked.lock().is_empty(), "the own server doesn't have them");
     }
 
     #[test]
