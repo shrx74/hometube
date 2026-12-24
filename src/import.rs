@@ -24,6 +24,7 @@ pub fn parse_subscriptions(content: &str) -> Result<Vec<Sub>, String> {
                 return Ok(subs);
             }
         }
+        return Err("No subscriptions were found in that file.".into());
     }
     let csv = parse_takeout_csv(trimmed)?;
     if csv.is_empty() {
@@ -198,6 +199,17 @@ fn collect_subs_from_value(v: &Value, out: &mut Vec<Sub>, seen: &mut HashSet<Str
                 }
             }
             for key in ["subscriptions", "subs", "profiles", "channels"] {
+                // Invidious only names the channels.
+                let ids = map.get(key).and_then(Value::as_array).into_iter().flatten();
+                for id in ids.filter_map(Value::as_str) {
+                    if id.starts_with("UC") && seen.insert(id.into()) {
+                        out.push(Sub {
+                            id: id.into(),
+                            name: id.into(),
+                            avatar: String::new(),
+                        });
+                    }
+                }
                 if let Some(child) = map.get(key) {
                     collect_subs_from_value(child, out, seen);
                 }
@@ -621,6 +633,16 @@ mod tests {
         ] {
             assert_eq!(extract_channel_id(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn what_invidious_exports_is_understood() {
+        let a = format!("UC{}", "a".repeat(22));
+        let text = format!(r#"{{"subscriptions":["{a}","{a}"],"watch_history":["aaaaaaaaaaa"]}}"#);
+        let subs = parse_subscriptions(&text).unwrap();
+        assert_eq!(subs.iter().map(|s| &s.id).collect::<Vec<_>>(), [&a]);
+        // Another kind of file isn't read as a list of channels.
+        assert!(parse_subscriptions(r#"{"watch_history":["aaaaaaaaaaa","b"]}"#).is_err());
     }
 
     #[test]
