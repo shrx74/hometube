@@ -1,6 +1,6 @@
 //! What changes at once when a setting or the profile does.
 
-use super::{App, Entry};
+use super::{App, Conn, Entry};
 use crate::api::*;
 use crate::motion;
 use crate::net::Rule;
@@ -19,8 +19,17 @@ impl App {
         if now.download_dir != before.download_dir {
             self.img.set_download_root(self.download_root());
         }
-        if now.fallback_servers != before.fallback_servers && self.opts.server.is_none() {
+        if now.all_servers() != before.all_servers() && self.opts.server.is_none() {
             self.api.set_servers(now.all_servers());
+            // Another profile can have another server. "Connect" has seen to that by itself.
+            if self.server.address != self.api.base() {
+                self.server.address = self.api.base();
+                self.server.conn = Conn::Checking;
+                self.server.misses = 0;
+                self.server.tried = None;
+                self.server.checking = None;
+                self.check_now();
+            }
         }
         if now.proxy != before.proxy {
             if let Err(e) = self.api.set_proxy(&now.proxy) {

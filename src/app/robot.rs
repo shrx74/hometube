@@ -390,6 +390,28 @@ mod tests {
         app.store.create_profile("Tech", 0);
     }
 
+    /// Each profile has a server of its own. One must never get the searches of the other.
+    #[test]
+    fn each_profile_talks_to_its_own_server() {
+        let mut r = Robot::new(Mood::Fine);
+        let ctx = r.ctx.clone();
+        // As when no server is named on the command line.
+        let first = r.app.opts.server.take().unwrap();
+        r.app.use_server(&first);
+        let mine = r.app.store.active_account_id.clone();
+        let theirs = r.app.store.create_account("Second", 1, "");
+        r.app.switch_account(&ctx, &theirs);
+        let second = serve(Mood::Fine);
+        r.app.use_server(&second);
+        r.until("the second server is found", |r| r.app.up());
+        for (who, server) in [(&mine, &first), (&theirs, &second)] {
+            r.app.switch_account(&ctx, who);
+            assert_eq!(&r.app.api.base(), server);
+            assert_eq!(&r.app.server.address, server);
+            r.until("it is looked at again", |r| r.app.up());
+        }
+    }
+
     /// Every visit makes the page anew. What was kept in mind for the one before must go, or the
     /// memory in use grows for as long as the app is open.
     #[test]
