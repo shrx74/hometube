@@ -89,7 +89,7 @@ Both keep Docker and your library, which is in `~/.local/share/hometube` on Linu
   there can replace the checksum too.
 - The Windows installer comes without a checksum, and Windows doesn't know who made it.
 - GitHub builds both from the code in this repository, and you can follow that under
-  [Actions](https://github.com/shrx74/hometube/actions). Releases after 0.2.0 come with a signed proof of
+  [Actions](https://github.com/shrx74/hometube/actions). Since 0.3.0, releases come with a signed proof of
   it, which can't be made by just replacing a file. To check it, get the file from the release page and
   use [GitHub's own tool](https://cli.github.com), which wants you to sign in to GitHub first:
 

@@ -82,9 +82,6 @@ for Windows 10 or 11. It is new and has had little testing, so please
 **[More about installing](docs/install.md)**: every step, options, updating, uninstalling, and how to
 check that a download is genuine.
 
-> [!NOTE]
-> This page describes the coming version. Tabs, among other things, are not in 0.2.0 yet.
-
 ## Privacy
 
 HomeTube has no account, no statistics service and no crash reports. Its makers learn nothing from it.
