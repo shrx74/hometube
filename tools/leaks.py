@@ -432,6 +432,16 @@ def run(app, spy, name, way, c):
     return list(dict.fromkeys(bad)), list(dict.fromkeys(" ".join(n) for n in seen)) + looked_up
 
 
+def check(app, spy, *what):
+    """Tries again when nothing happened: on a busy computer a click can come before its button.
+    Whatever did arrive counts in every try, so something that got out is never tried away."""
+    for tries in range(1, 4):
+        bad, seen = run(app, spy, *what)
+        if not bad or not all("so nothing was checked" in b for b in bad):
+            break
+    return bad, seen, tries
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--app")
@@ -452,8 +462,8 @@ def main():
             raise SystemExit("There is no such check.")
         failed = 0
         with ThreadPoolExecutor(a.jobs) as pool:
-            for (name, way, _), (bad, seen) in zip(todo, pool.map(lambda t: run(app, spy, *t), todo)):
-                print(f"{'FAILED' if bad else 'ok    '} {name}, {way}", flush=True)
+            for (name, way, _), (bad, seen, tries) in zip(todo, pool.map(lambda t: check(app, spy, *t), todo)):
+                print(f"{'FAILED' if bad else 'ok    '} {name}, {way}{f' (try {tries})' if tries > 1 else ''}", flush=True)
                 for line in bad[:12] + ([f"  {s}" for s in seen[:60]] if a.show else []):
                     print(f"         {line[:260]}")
                 failed += bool(bad)
