@@ -417,6 +417,7 @@ pub fn sanitize_backup(
     for list in &mut incoming.lists {
         list.videos.retain(&mut fine);
     }
+    incoming.alerts.list.retain(|a| fine(&a.video));
     let left_out = gone.len();
     let later: std::collections::HashSet<&str> =
         incoming.later.iter().map(|v| v.id.as_str()).collect();
@@ -442,6 +443,9 @@ pub fn sanitize_backup(
     }
     for v in &mut incoming.later {
         clear_bad_avatar(&mut v.avatar);
+    }
+    for a in &mut incoming.alerts.list {
+        clear_bad_avatar(&mut a.video.avatar);
     }
     for list in &mut incoming.lists {
         for v in &mut list.videos {
@@ -930,5 +934,30 @@ mod tests {
         assert_eq!(incoming.later.len(), 1);
         assert_eq!(incoming.history.len(), 1);
         assert_eq!(incoming.lists[0].videos.len(), 1);
+    }
+
+    #[test]
+    fn notifications_in_a_backup_are_looked_through_too() {
+        let alert = |id: &str| crate::alerts::Alert {
+            video: crate::api::Video {
+                id: id.into(),
+                avatar: "file:///etc/shadow".into(),
+                ..Default::default()
+            },
+            seen: false,
+            opened: false,
+        };
+        let mut incoming = crate::store::Data::default();
+        let odd = "x|http://stranger.invalid/a.png|";
+        incoming.alerts.list = vec![
+            alert("dQw4w9WgXcQ"),
+            alert(odd),
+            alert("file:/etc/hostname"),
+        ];
+        let current = crate::store::Settings::default();
+        let sifted = sanitize_backup(&mut incoming, &current, Path::new("/nowhere"));
+        assert_eq!(sifted.left_out, 2);
+        assert_eq!(incoming.alerts.list.len(), 1);
+        assert_eq!(incoming.alerts.list[0].video.avatar, "");
     }
 }
