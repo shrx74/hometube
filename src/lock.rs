@@ -475,6 +475,8 @@ impl eframe::App for Root {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        crate::wayland::read_leftovers(frame);
         // Before anything is drawn, so not even one more picture of the library shows.
         if matches!(&self.state, State::Open(a) if a.lock.now && a.store.has_password()) {
             let ctx = ui.ctx().clone();

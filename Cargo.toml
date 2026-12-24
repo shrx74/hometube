@@ -28,6 +28,8 @@ libc = "0.2"
 # Media keys and the desktop's playback controls (MPRIS), in pure Rust: no system library needed.
 [target.'cfg(target_os = "linux")'.dependencies]
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+# Which Wayland connection the window uses; the window's own library has it anyway.
+raw-window-handle = "0.6"
 
 [profile.dev]
 opt-level = 2

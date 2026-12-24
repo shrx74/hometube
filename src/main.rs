@@ -61,6 +61,8 @@ mod updates;
 mod util;
 mod vault;
 mod watch;
+#[cfg(target_os = "linux")]
+mod wayland;
 mod widgets;
 mod window;
 
