@@ -588,9 +588,9 @@ impl Api {
     }
 
     pub fn set_proxy(&self, proxy: &str) -> Result<(), String> {
-        validate_proxy(proxy)?;
+        // Also one that can't be read: it refuses everything outside, where the last one wouldn't.
         *self.client.write() = Self::client_for(proxy);
-        Ok(())
+        validate_proxy(proxy).map(|_| ())
     }
 
     /// Lists and pictures always come from the person's own server, never from YouTube.
@@ -1804,6 +1804,14 @@ mod tests {
         }
         assert_eq!(api.at_home("http://elsewhere.invalid/a.jpg"), None);
         assert_eq!(api.at_home(&format!("{own}0/a.jpg")), None);
+    }
+
+    #[test]
+    fn a_new_proxy_that_cannot_be_read_stops_requests_to_the_outside() {
+        let api = Api::with_servers(vec!["http://127.0.0.1:9".into()], "");
+        assert!(api.set_proxy("couldn't be read: 5").is_err());
+        let e = api.outside("http://outside.invalid/").unwrap_err();
+        assert!(e.contains("proxy"), "it was tried without one: {e}");
     }
 
     #[test]
