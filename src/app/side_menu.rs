@@ -136,7 +136,9 @@ impl App {
         }
         let mut jump = None;
         if self.in_guide("subscriptions") {
-            line(ui, &pal);
+            if self.home_open() || self.in_guide("shorts") {
+                line(ui, &pal);
+            }
             jump = heading(ui, "Subscriptions", Some(Route::Subscriptions), &pal);
             if !self.store.data.profiles.is_empty() {
                 self.group_switch(ui);
