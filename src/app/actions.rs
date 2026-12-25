@@ -31,28 +31,27 @@ impl App {
         self.said.undo = Some(r);
     }
 
+    /// Not while something is being brought already.
+    fn ask_what_to_bring(&mut self) {
+        if self.import_job.is_none() {
+            self.ask.dialog = Some(Dialog::Bring(crate::bring::freetube()));
+        }
+    }
+
     pub fn carry_out(&mut self, ctx: &egui::Context) {
-        let tabs = self.store.data.settings.tabs;
         for act in std::mem::take(&mut self.acts) {
-            let act = match act {
-                Act::InTab(act, _) | Act::InNewTab(act) if !tabs => *act,
-                act => act,
-            };
             match act {
+                act @ (Act::InTab(..)
+                | Act::InNewTab(_)
+                | Act::NewTab
+                | Act::ShowTab(_)
+                | Act::CloseTab(_)
+                | Act::RefreshTab(_)
+                | Act::PinTab(_)) => self.tab_act(ctx, act),
                 Act::Go(r) => self.go(ctx, r),
                 Act::PopOut => self.toggle_popout(ctx),
-                Act::InTab(act, name) => self.open_behind(ctx, *act, name),
-                Act::InNewTab(act) => self.open_in_front(ctx, *act),
-                Act::NewTab => self.new_tab(ctx),
                 Act::LookAround => self.ask_look_around(),
-                Act::Import if self.import_job.is_none() => {
-                    self.ask.dialog = Some(Dialog::Bring(crate::bring::freetube()));
-                }
-                Act::Import => {}
-                Act::ShowTab(id) => self.select_tab(ctx, id),
-                Act::CloseTab(id) => self.close_tab(ctx, id),
-                Act::RefreshTab(id) => self.refresh_tab(ctx, id),
-                Act::PinTab(id) => self.pin_tab(id),
+                Act::Import => self.ask_what_to_bring(),
                 Act::Transcript => self.toggle_transcript(ctx),
                 Act::Play {
                     video,

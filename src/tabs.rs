@@ -519,6 +519,25 @@ impl App {
         }
     }
 
+    /// Without tabs, what was meant for another one happens here.
+    pub fn tab_act(&mut self, ctx: &egui::Context, act: Act) {
+        let tabs = self.store.data.settings.tabs;
+        match act {
+            Act::InTab(act, _) | Act::InNewTab(act) if !tabs => {
+                self.acts.push(*act);
+                ctx.request_repaint();
+            }
+            Act::InTab(act, name) => self.open_behind(ctx, *act, name),
+            Act::InNewTab(act) => self.open_in_front(ctx, *act),
+            Act::NewTab if tabs => self.new_tab(ctx),
+            Act::ShowTab(id) => self.select_tab(ctx, id),
+            Act::CloseTab(id) => self.close_tab(ctx, id),
+            Act::RefreshTab(id) => self.refresh_tab(ctx, id),
+            Act::PinTab(id) => self.pin_tab(id),
+            _ => {}
+        }
+    }
+
     /// Opens a video in a tab of its own and shows it.
     pub fn open_in_front(&mut self, ctx: &egui::Context, act: Act) {
         let before = self.tabs.all.len();
