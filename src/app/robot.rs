@@ -1798,6 +1798,51 @@ mod tests {
         }
     }
 
+    /// The window goes to the tray and comes back.
+    #[cfg(unix)]
+    #[test]
+    fn in_the_tray_downloads_go_on_and_the_tabs_wait() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let tool = r.dir.join("tools").join("yt-dlp");
+        std::fs::create_dir_all(r.dir.join("tools")).unwrap();
+        // Written by another program: one this program has open for writing can't be started.
+        let write = r##"printf '#!/bin/sh\ntouch "$0.runs"; exec sleep 60' > "$1"; chmod +x "$1""##;
+        let done = std::process::Command::new("sh")
+            .args(["-c", write, "sh"])
+            .arg(&tool)
+            .status();
+        assert!(done.unwrap().success());
+        let (v, root) = (r.app.store.data.later[0].clone(), r.app.download_root());
+        r.app
+            .downloads
+            .add(v, Default::default(), root, "")
+            .unwrap();
+        r.until("it downloads", |r| r.app.downloads.busy());
+        r.go(Route::Later);
+        r.app.acts.push(Act::NewTab);
+        r.frames(3);
+        r.go(Route::Playlists);
+        let page = |r: &Robot| (r.app.tabs.all.len(), r.app.tabs.here, r.app.route().clone());
+        let before = page(&r);
+        assert_eq!(before.0, 2);
+
+        let ctx = r.ctx.clone();
+        r.app.go_to_tray(&ctx);
+        assert!(r.app.playing.watch.is_none() && r.app.playing.engine.is_none());
+        let kept = r.app.store.data.tabs.clone();
+        let mut none = eframe::Frame::_new_kittest();
+        for _ in 0..3 {
+            drop(ctx.run_logic(&Default::default(), |ctx| r.app.logic(ctx, &mut none)));
+        }
+        assert!(r.app.downloads.busy(), "it goes on");
+        assert_eq!(r.app.store.data.tabs, kept, "nothing takes their place");
+
+        r.app.come_back(&ctx, None);
+        r.frames(3);
+        assert_eq!(page(&r), before);
+        r.app.downloads.close();
+    }
+
     #[test]
     fn a_window_that_is_hidden_is_not_counted_as_in_front() {
         let mut r = Robot::with(Mood::Fine, library);

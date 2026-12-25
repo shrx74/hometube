@@ -6,6 +6,7 @@ use crate::mpv::GlInit;
 use crate::rows::*;
 use crate::store::Store;
 use crate::theme::{self, *};
+use crate::tray::{Tray, Wish};
 use crate::util::MayFail;
 use crate::vault::{self, Alone, Key, NewLock, Refused, LEAST};
 use crate::widgets::*;
@@ -319,6 +320,25 @@ enum State {
     Locked(Box<Gate>),
 }
 
+fn gl_of(cc: &eframe::CreationContext<'_>) -> Option<GlInit> {
+    let both = cc.gl.clone().zip(cc.get_proc_address.clone());
+    both.map(|(gl, get_proc_address)| GlInit {
+        gl,
+        get_proc_address,
+    })
+}
+
+fn come_forward(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    // Some desktops don't let a window take the focus; there it is marked instead.
+    if !ctx.input(|i| i.focused) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Informational,
+        ));
+    }
+}
+
 /// The whole program: HomeTube itself, or the page that asks for the password.
 pub struct Root {
     opts: Options,
@@ -331,6 +351,19 @@ pub struct Root {
     asked: Vec<Option<String>>,
     /// The library after locking, for as long as the disk doesn't take the last changes.
     unsaved: Option<Unsaved>,
+    /// All windows have the same clock.
+    pub began: Instant,
+    /// How many there were, one after the other.
+    opened: u32,
+    ctx: egui::Context,
+    /// The icon in the tray, while that is wanted.
+    pub tray: Option<Tray>,
+    /// There is no window; HomeTube is in the tray.
+    rests: bool,
+    /// Somebody asked for the window meanwhile.
+    wanted: bool,
+    /// "Quit" was chosen, so closing the window is the end.
+    quit: bool,
 }
 
 struct Unsaved {
@@ -343,14 +376,7 @@ impl Root {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: Options) -> Self {
         let ctx = &cc.egui_ctx;
         install_fonts(ctx);
-        let gl = cc
-            .gl
-            .clone()
-            .zip(cc.get_proc_address.clone())
-            .map(|(gl, get_proc_address)| GlInit {
-                gl,
-                get_proc_address,
-            });
+        let gl = gl_of(cc);
         let dir = opts
             .data_dir
             .clone()
@@ -377,13 +403,103 @@ impl Root {
             })
             .flatten();
         Self {
-            opts,
+            window,
             gl,
+            ..Self::over(ctx, opts, dir, state)
+        }
+    }
+
+    fn over(ctx: &egui::Context, opts: Options, dir: PathBuf, state: State) -> Self {
+        Self {
+            opts,
+            gl: None,
             dir,
             state,
-            window,
+            window: None,
             asked: Vec::new(),
             unsaved: None,
+            began: Instant::now(),
+            opened: 0,
+            ctx: ctx.clone(),
+            tray: None,
+            rests: false,
+            wanted: false,
+            quit: false,
+        }
+    }
+
+    // ------------------------------------------------------------ in the tray
+
+    /// Shows the icon while it is wanted, and hears what is chosen there. The password page keeps
+    /// the one that is there, because it can't know what the locked library says.
+    fn follow_tray(&mut self, ctx: &egui::Context) {
+        if let State::Open(app) = &mut self.state {
+            let on = app.store.data.settings.tray && crate::tray::KNOWN;
+            if on && self.tray.is_none() && app.opts.screenshot.is_none() {
+                let ctx = ctx.clone();
+                self.tray = Some(Tray::new(move || ctx.request_repaint()));
+            } else if !on {
+                self.tray = None;
+            }
+            app.prefs.no_tray = self
+                .tray
+                .as_ref()
+                .is_some_and(|t| !t.is_there() && !t.is_starting());
+        }
+        while let Some(wish) = self.tray.as_ref().and_then(Tray::wish) {
+            match wish {
+                Wish::Open if self.rests => self.wanted = true,
+                Wish::Open => come_forward(ctx),
+                Wish::Quit => {
+                    self.quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    /// What goes on while there is no window.
+    pub fn logic_unseen(&mut self, ctx: &egui::Context) {
+        eframe::App::logic(self, ctx, &mut eframe::Frame::_new_kittest());
+    }
+
+    /// What the next window needs, if HomeTube is in the tray.
+    pub fn resting(&self) -> Option<egui::Context> {
+        self.rests.then(|| self.ctx.clone())
+    }
+
+    pub fn wants_window(&self) -> bool {
+        self.wanted
+    }
+
+    pub fn quitting(&self) -> bool {
+        self.quit
+    }
+
+    /// There is a window again, after one was closed to the tray.
+    pub fn come_back(&mut self, cc: &eframe::CreationContext<'_>) {
+        let ctx = &cc.egui_ctx;
+        (self.rests, self.wanted) = (false, false);
+        self.opened += 1;
+        install_fonts_for(ctx, self.opened);
+        // Laid-out text among it belongs to the letters of the window that is gone.
+        ctx.memory_mut(|m| m.data = Default::default());
+        self.gl = gl_of(cc);
+        // Without an address only the window was asked for, and here it is.
+        self.asked.retain(Option::is_some);
+        if let State::Open(app) = &mut self.state {
+            app.come_back(ctx, self.gl.clone());
+        }
+    }
+
+    /// The end of the program.
+    pub fn finish(&mut self) {
+        self.rests = false;
+        if let State::Open(app) = &mut self.state {
+            eframe::App::on_exit(&mut **app, None);
+        }
+        if let Some(rest) = &mut self.unsaved {
+            rest.store.save_if_needed(true);
         }
     }
 
@@ -437,14 +553,14 @@ impl Root {
     fn listen(&mut self, ctx: &egui::Context) {
         while let Some(what) = self.window.as_ref().and_then(|w| w.asked()) {
             self.asked.push(what);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            // Some desktops don't let a window take the focus; there it is marked instead.
-            if !ctx.input(|i| i.focused) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                    egui::UserAttentionType::Informational,
-                ));
+            if self.rests {
+                self.wanted = true;
+            } else {
+                come_forward(ctx);
             }
+        }
+        if self.rests {
+            return;
         }
         if let State::Open(app) = &mut self.state {
             for what in self.asked.drain(..) {
@@ -505,6 +621,7 @@ impl eframe::App for Root {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.follow_tray(ctx);
         self.listen(ctx);
         self.save_the_rest(ctx);
         match &mut self.state {
@@ -552,12 +669,16 @@ impl eframe::App for Root {
         }
     }
 
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        if let State::Open(app) = &mut self.state {
-            app.on_exit(gl);
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Without the icon nobody would find the way back.
+        if self.quit || !self.tray.as_ref().is_some_and(Tray::is_there) {
+            self.finish();
+            return;
         }
-        if let Some(rest) = &mut self.unsaved {
-            rest.store.save_if_needed(true);
+        self.rests = true;
+        self.gl = None;
+        if let State::Open(app) = &mut self.state {
+            app.go_to_tray(&self.ctx);
         }
     }
 }
@@ -1094,15 +1215,7 @@ mod tests {
             };
             let key = || vault::unlock(&dir, "a password").unwrap();
             let app = App::new(&ctx, None, opts.clone(), Some(key()), Alone::take(&dir));
-            let mut root = Root {
-                opts,
-                gl: None,
-                dir: dir.clone(),
-                state: State::Open(Box::new(app)),
-                window: None,
-                asked: Vec::new(),
-                unsaved: None,
-            };
+            let mut root = Root::over(&ctx, opts, dir.clone(), State::Open(Box::new(app)));
             let mut frame = eframe::Frame::_new_kittest();
             // In the way of the file, as a full disk would be.
             let block = dir.join("library.vault.tmp");
@@ -1174,15 +1287,7 @@ mod tests {
         let new = vault::prepare(&dir, "a password", &app.look()).unwrap();
         app.store.set_password(new).unwrap();
         app.store.new_list("A secret list", None);
-        let mut root = Root {
-            opts,
-            gl: None,
-            dir: dir.clone(),
-            state: State::Open(Box::new(app)),
-            window: None,
-            asked: Vec::new(),
-            unsaved: None,
-        };
+        let mut root = Root::over(&ctx, opts, dir.clone(), State::Open(Box::new(app)));
         let State::Open(app) = &mut root.state else {
             panic!("it is open");
         };
@@ -1205,6 +1310,32 @@ mod tests {
         root.logic(&ctx, &mut eframe::Frame::_new_kittest());
         assert!(matches!(root.state, State::Locked(_)));
         assert!(!words(&mut root).contains("secret"));
+        drop(root);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_the_window_is_the_end_unless_there_is_an_icon() {
+        let dir = std::env::temp_dir().join(format!("hometube-no-tray-{}", crate::util::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let opts = Options {
+            screenshot: Some(dir.join("never.png")),
+            writes: true,
+            silent: true,
+            server: Some("http://127.0.0.1:9".into()),
+            data_dir: Some(dir.clone()),
+            download_dir: Some(dir.join("downloads")),
+            ..Default::default()
+        };
+        let mut app = App::new(&ctx, None, opts.clone(), None, Alone::take(&dir));
+        assert!(!app.store.data.settings.tray, "it is for who asks for it");
+        // Wanted, but the desktop hasn't got one.
+        app.store.data.settings.tray = true;
+        let mut root = Root::over(&ctx, opts, dir.clone(), State::Open(Box::new(app)));
+        eframe::App::on_exit(&mut root, None);
+        assert!(root.resting().is_none());
         drop(root);
         let _ = std::fs::remove_dir_all(&dir);
     }

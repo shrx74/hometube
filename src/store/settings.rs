@@ -93,6 +93,8 @@ pub struct Settings {
     pub notify_new: bool,
     /// Both only once a day, in the evening.
     pub notify_daily: bool,
+    /// Closing the window leaves HomeTube running behind an icon in the tray.
+    pub tray: bool,
     /// Look once a day whether a newer HomeTube is out.
     pub update_check: bool,
     /// The newest version already mentioned, so it is said only once.
@@ -433,6 +435,7 @@ impl Default for Settings {
             hover_previews: true,
             notify_new: true,
             notify_daily: false,
+            tray: false,
             update_check: true,
             update_seen: String::new(),
             audio_lang: String::new(),

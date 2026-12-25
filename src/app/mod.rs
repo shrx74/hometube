@@ -243,6 +243,8 @@ pub struct App {
     pub focus_in: Option<u64>,
     /// When this window was last drawn.
     pub drawn: Option<Instant>,
+    /// While HomeTube is in the tray: the tabs for the next window.
+    pub aside: Option<crate::kept::Kept>,
 }
 
 impl eframe::App for App {
@@ -687,6 +689,7 @@ impl App {
             playing_in: crate::windows::FIRST,
             focus_in: None,
             drawn: None,
+            aside: None,
         };
         if locked && !read_only {
             // Usually long gone, unless HomeTube was cut off while the password was being set.

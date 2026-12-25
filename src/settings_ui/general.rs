@@ -102,6 +102,14 @@ impl App {
                     ),
                 ],
             );
+            if crate::tray::KNOWN {
+                let about = if s.tray && self.prefs.no_tray {
+                    About::Now("No tray found. Closing the window quits HomeTube.")
+                } else {
+                    About::Tip("Closing the window keeps HomeTube running in the system tray")
+                };
+                toggle_row(ui, "Close to tray", about, &mut s.tray, &pal);
+            }
         });
         let mut extension = false;
         section(ui, &pal, "", "tab-browser", |ui| {

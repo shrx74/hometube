@@ -53,13 +53,18 @@ impl App {
         self.put_away();
     }
 
+    /// So that the next window opens as this one was.
+    pub fn keep_geometry(&self) {
+        if let (Some(g), None) = (self.geometry, &self.opts.screenshot) {
+            crate::window::save(&self.data_dir, g);
+        }
+    }
+
     pub(super) fn put_away(&mut self) {
         self.keep_usage();
         self.keep_tabs(None, true);
         self.store.save_if_needed(true);
-        if let (Some(g), None) = (self.geometry, &self.opts.screenshot) {
-            crate::window::save(&self.data_dir, g);
-        }
+        self.keep_geometry();
         self.discord.stop();
         self.preview.shutdown();
         self.drop_players();

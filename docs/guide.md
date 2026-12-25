@@ -15,6 +15,8 @@ Small things that are easy to miss.
   moves it to its own. Each has its own tabs; the library, downloads and settings are the same in all. One
   video plays at a time, whichever window it is in. The first window belongs to HomeTube itself: closing it
   closes all, and next time their tabs are there together.
+- **Close to tray** (Settings › General, off by default, Linux): closing the window keeps HomeTube in
+  the system tray. Videos stop and downloads go on. Click the icon to open it again; its menu has **Quit**.
 - **Shortcuts** and jump lengths can be changed in Settings › Shortcuts.
 - **Show what you want**: Settings › Distraction Free has a switch for each thing that can be hidden, such
   as Shorts, comments, view counts or an entry of the side menu. All are off at first.

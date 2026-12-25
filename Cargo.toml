@@ -30,6 +30,8 @@ libc = "0.2"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 # Which Wayland connection the window uses; the window's own library has it anyway.
 raw-window-handle = "0.6"
+# The icon in the tray, over the same D-Bus library as the media keys.
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
 [profile.dev]
 opt-level = 2

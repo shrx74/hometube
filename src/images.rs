@@ -476,6 +476,13 @@ impl Images {
     }
 
     /// Forgets every picture, also those on the disk.
+    /// The window they were drawn in is gone. They are read again when they are needed.
+    pub fn let_go(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+        self.queue.done.lock().clear();
+    }
+
     pub fn clear_cache(&mut self) {
         self.entries.clear();
         self.total_bytes = 0;

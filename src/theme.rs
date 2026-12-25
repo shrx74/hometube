@@ -368,12 +368,20 @@ pub fn share_fonts(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 pub fn install_fonts(ctx: &Context) {
+    install_fonts_for(ctx, 0);
+}
+
+/// `window` counts the windows that were opened one after the other: each draws its letters anew.
+pub fn install_fonts_for(ctx: &Context, window: u32) {
     let mut defs = FontDefinitions::default();
     let fallback = defs
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
+    // egui does nothing when it gets what it has already.
+    let again = FontFamily::Name(format!("window {window}").into());
+    defs.families.insert(again, fallback.clone());
     let mut add = |name: &str, bytes: &'static [u8], family: FontFamily| {
         defs.font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));

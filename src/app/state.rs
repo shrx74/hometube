@@ -198,6 +198,8 @@ pub struct NewVideos {
 #[derive(Default)]
 pub struct Prefs {
     pub tab: usize,
+    /// "Close to tray" is on, but this desktop has no tray.
+    pub no_tray: bool,
     /// Settings layout held while the size buttons are being clicked: (wide, until).
     pub hold: Option<(bool, f64)>,
     pub wide: bool,

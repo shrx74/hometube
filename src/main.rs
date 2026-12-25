@@ -61,6 +61,7 @@ mod substyle;
 mod subtitles;
 mod tabs;
 mod theme;
+mod tray;
 mod updates;
 mod util;
 mod vault;
@@ -107,9 +108,9 @@ fn main() -> eframe::Result {
         one::start_beside(&dir);
     }
 
-    let viewport = viewport(&start, &dir);
+    let viewport = || viewport(&start, &dir);
     let first = first_renderer(start.renderer.as_deref(), cfg!(target_os = "linux"));
-    match open(&start.opts, viewport.clone(), first) {
+    match open(&start.opts, viewport, first) {
         Err(e) if start.renderer.is_none() => {
             eprintln!("Couldn't draw with {first}: {e}. Trying another way.");
             open(&start.opts, viewport, other_renderer(first))
@@ -179,8 +180,46 @@ fn other_renderer(first: Renderer) -> Renderer {
     }
 }
 
-/// Opens the window and stays until it is closed.
-fn open(opts: &Options, viewport: egui::ViewportBuilder, renderer: Renderer) -> eframe::Result {
+/// Opens the window and stays until it is closed. Closed to the tray, it can be opened again.
+fn open(
+    opts: &Options,
+    viewport: impl Fn() -> egui::ViewportBuilder,
+    renderer: Renderer,
+) -> eframe::Result {
+    let slot = tray::Slot::default();
+    let mut ctx = None;
+    loop {
+        let native = native_options(opts, viewport(), renderer);
+        let (opts, mine) = (opts.clone(), slot.clone());
+        let done = eframe::run_native_ext(
+            NAME,
+            native,
+            ctx.take(),
+            Box::new(move |cc| {
+                let root = mine.fill(cc, || Root::new(cc, opts));
+                Ok(Box::new(windows::Program::new(root)))
+            }),
+        );
+        if done.is_err() {
+            slot.give_up();
+            return done;
+        }
+        ctx = slot.rest();
+        if ctx.is_none() {
+            return Ok(());
+        }
+    }
+}
+
+fn native_options(
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, reason = "only macOS asks")
+    )]
+    opts: &Options,
+    viewport: egui::ViewportBuilder,
+    renderer: Renderer,
+) -> eframe::NativeOptions {
     #[cfg_attr(
         not(target_os = "macos"),
         expect(unused_mut, reason = "only macOS changes it")
@@ -197,12 +236,7 @@ fn open(opts: &Options, viewport: egui::ViewportBuilder, renderer: Renderer) -> 
             b.with_activate_ignoring_other_apps(false);
         }));
     }
-    let opts = opts.clone();
-    eframe::run_native(
-        NAME,
-        native,
-        Box::new(move |cc| Ok(Box::new(windows::Program::new(Root::new(cc, opts))))),
-    )
+    native
 }
 
 /// The window icon: the same little house as in the top bar.

@@ -380,17 +380,17 @@ pub fn blank(ui: &egui::Ui) {
 
 /// The whole program, as the window system knows it. It is shared, because the further windows are
 /// drawn from a function that can't hold anything.
-pub struct Program(Rc<RefCell<Root>>);
+pub struct Program(Rc<RefCell<Root>>, Instant);
 
 thread_local! {
     static RUNNING: RefCell<Weak<RefCell<Root>>> = const { RefCell::new(Weak::new()) };
 }
 
 impl Program {
-    pub fn new(root: Root) -> Self {
-        let root = Rc::new(RefCell::new(root));
+    pub fn new(root: Rc<RefCell<Root>>) -> Self {
         RUNNING.with(|r| *r.borrow_mut() = Rc::downgrade(&root));
-        Self(root)
+        let began = root.borrow().began;
+        Self(root, began)
     }
 }
 
@@ -407,6 +407,9 @@ fn draw(ui: &mut egui::Ui, id: u64) {
 
 impl eframe::App for Program {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The window's own clock begins again when it comes back from the tray, and what moves on
+        // screen would stand still until it has caught up.
+        raw.time = Some(self.1.elapsed().as_secs_f64());
         self.0.borrow_mut().raw_input_hook(ctx, raw);
     }
 

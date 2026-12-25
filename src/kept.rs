@@ -135,6 +135,9 @@ impl App {
 
     /// Writes the tabs down when they changed; `now` also when it was only a moment ago.
     pub fn keep_tabs(&mut self, ctx: Option<&egui::Context>, now: bool) {
+        if self.aside.is_some() {
+            return; // They were written down when the window was closed.
+        }
         if let (Some(t), false) = (self.keeper.looked, now) {
             if let Some(left) = until_next_look(t.elapsed()) {
                 if let Some(ctx) = ctx {
@@ -176,6 +179,10 @@ impl App {
             return None;
         }
         let kept = Kept::read(&self.store.data.tabs)?;
+        Some(self.put_tabs(kept))
+    }
+
+    fn put_tabs(&mut self, kept: Kept) -> usize {
         self.tabs.all.clear();
         for (i, k) in kept.tabs.iter().enumerate() {
             let page = self.allowed(k.page.clone().unwrap_or(Route::Home));
@@ -206,7 +213,48 @@ impl App {
         }
         self.keeper.saved = kept;
         self.keeper.wrote = Some(Instant::now());
-        Some(self.keeper.saved.here)
+        self.keeper.saved.here
+    }
+
+    /// The window closes and HomeTube stays in the tray: lets go of all that needs a window.
+    pub fn go_to_tray(&mut self, ctx: &egui::Context) {
+        self.keep_usage();
+        self.keep_tabs(None, true);
+        self.store.save_if_needed(true);
+        self.keep_geometry();
+        let kept = self.tabs_now();
+        self.only_first_window(ctx);
+        self.close_video();
+        self.drop_players();
+        self.preview.shutdown();
+        (self.playing.popout, self.playing.fullscreen) = (None, false);
+        self.playing.gl_init = None;
+        self.focus_in = None;
+        self.acts.clear();
+        self.ask = Default::default();
+        self.saving.sheet = None;
+        self.img.let_go();
+        (self.faces.own, self.faces.others) = Default::default();
+        self.tabs = crate::app::Tabs::new();
+        self.first_tab();
+        self.tabs.now = self.entry_for(Route::Settings);
+        self.aside = Some(kept);
+    }
+
+    /// There is a window again: the same tabs in it, and the video waits where it was.
+    pub fn come_back(&mut self, ctx: &egui::Context, gl: Option<crate::mpv::GlInit>) {
+        self.playing.gl_init = gl;
+        self.faces.own = crate::profile::load(self.store.dir())
+            .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR));
+        self.preview = crate::preview::HoverPreview::new(self.opts.read_only());
+        self.preview
+            .set_rule(&crate::net::Rule::of(&self.store.data.settings));
+        if let Some(kept) = self.aside.take() {
+            let here = self.put_tabs(kept);
+            self.tabs.here = here;
+            self.tabs.stage = self.tabs.all[here].id;
+            self.look_at(ctx, here);
+        }
     }
 
     /// The tabs when HomeTube opens: those from last time, and `link` in front of them.
