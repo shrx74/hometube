@@ -1080,11 +1080,24 @@ mod tests {
         let mut r = Robot::with(Mood::Fine, library);
         r.app.store.data.settings.limit_day = 60;
         r.app.allow_more(false);
-        assert!(r.app.extra_time()[0] > 0.0);
+        assert!(r.app.had_more(false));
         let id = r.app.store.create_account("Kid", 1, "");
         let c = r.ctx.clone();
         r.app.switch_account(&c, &id);
-        assert_eq!(r.app.extra_time(), [0.0; 2]);
+        assert!(!r.app.had_more(false));
+    }
+
+    #[test]
+    fn a_second_quarter_of_an_hour_is_not_offered() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.store.data.settings.limit_day = 60;
+        r.ask(Dialog::Limit(false));
+        r.press("15 more minutes");
+        assert!(r.app.ask.dialog.is_none() && r.app.had_more(false));
+        r.ask(Dialog::Limit(false));
+        assert!(r.find("15 more minutes").is_none());
+        r.press("Stop for today");
+        assert!(r.app.ask.dialog.is_none());
     }
 
     #[test]

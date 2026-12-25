@@ -31,6 +31,7 @@ mod kept;
 mod keys;
 #[cfg(test)]
 mod killed;
+mod limits;
 mod live;
 mod lock;
 mod locks;

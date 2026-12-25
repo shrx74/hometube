@@ -1,6 +1,6 @@
 //! Windows about the time spent watching.
 
-use super::{either, note, title, two, App, Then, WIDE};
+use super::{either, note, one, title, two, App, Then, WIDE};
 use crate::calm;
 use crate::lock::Since;
 use crate::theme::{regular, spec, text};
@@ -31,7 +31,13 @@ impl App {
         let pal = self.pal;
         title(ui, "That's your limit for today", &pal);
         note(ui, &self.limit_words(shorts), &pal);
-        let Some(stop) = either(ui, "15 more minutes", "Stop for today", &pal) else {
+        let enough = "Stop for today";
+        let stop = if self.had_more(shorts) {
+            one(ui, enough, &pal).then_some(true)
+        } else {
+            either(ui, "15 more minutes", enough, &pal)
+        };
+        let Some(stop) = stop else {
             return Then::Stay;
         };
         if stop {

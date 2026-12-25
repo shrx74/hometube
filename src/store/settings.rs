@@ -89,6 +89,8 @@ pub struct Settings {
     pub hover_previews: bool,
     /// A count on the bell, and a desktop note while HomeTube is in the background.
     pub notify_new: bool,
+    /// Both only once a day, in the evening.
+    pub notify_daily: bool,
     /// Look once a day whether a newer HomeTube is out.
     pub update_check: bool,
     /// The newest version already mentioned, so it is said only once.
@@ -166,6 +168,7 @@ pub struct Settings {
     /// Minutes a day, for everything and for Shorts alone; 0 is no limit.
     pub limit_day: u32,
     pub limit_shorts: u32,
+    pub limits: crate::limits::Limits,
     /// Shortcuts that differ from the usual ones: what they do, and the keys.
     pub keys: BTreeMap<String, Vec<String>>,
     /// Seconds the arrow keys and J and L jump, and percent the volume keys change.
@@ -379,6 +382,7 @@ impl Default for Settings {
             sponsor_server: crate::sponsor::SERVER.into(),
             hover_previews: true,
             notify_new: true,
+            notify_daily: false,
             update_check: true,
             update_seen: String::new(),
             audio_lang: String::new(),
@@ -432,6 +436,7 @@ impl Default for Settings {
             break_pause: true,
             limit_day: 0,
             limit_shorts: 0,
+            limits: Default::default(),
             keys: BTreeMap::new(),
             seek_small: 5,
             seek_big: 10,

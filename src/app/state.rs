@@ -204,6 +204,9 @@ pub struct Prefs {
     pub dearrow_server: String,
     pub screenshot_dir: String,
     pub discord_app: String,
+    /// The daily limits as they were before the person began to change them, and until when that
+    /// still counts as the same change.
+    pub limits_were: [Option<(u32, f64)>; 2],
 }
 
 impl Prefs {
@@ -225,6 +228,7 @@ impl Prefs {
         self.dearrow_server = st.dearrow_server.clone();
         self.screenshot_dir = st.screenshot_dir.clone();
         self.discord_app = st.discord_app.clone();
+        self.limits_were = [None; 2];
     }
 }
 

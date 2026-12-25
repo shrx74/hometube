@@ -2,6 +2,7 @@
 
 use super::{amount_row, button_row, Amount};
 use crate::app::{App, Dialog};
+use crate::limits;
 use crate::rows::*;
 use crate::store::Settings;
 use crate::widgets::*;
@@ -26,6 +27,18 @@ fn limit<'a>(
         about,
         steps,
         shown,
+    }
+}
+
+/// What stands below a daily limit; `counts` is the one of today.
+fn limit_about(counts: u32, waits: bool) -> String {
+    if waits {
+        let today = crate::stats::span(counts as f64 * 60.0);
+        format!("From tomorrow. Today it stays at {today}.")
+    } else if counts == 0 {
+        "The video pauses then and you're asked".into()
+    } else {
+        "A stricter limit counts at once, a looser one from tomorrow".into()
     }
 }
 
@@ -123,6 +136,31 @@ impl App {
         });
     }
 
+    /// A daily limit. A looser one says that it counts from tomorrow.
+    fn limit_row(
+        &mut self,
+        ui: &mut Ui,
+        s: &mut Settings,
+        shorts: bool,
+        (id, label, steps): (&str, &str, &[u32]),
+    ) {
+        let counts = if shorts { s.limit_shorts } else { s.limit_day };
+        let about = limit_about(counts, limits::waits(s, shorts));
+        let before = limits::chosen(s, shorts);
+        let mut new = before;
+        let row = limit(id, label, &about, steps, before);
+        amount_row(ui, &row, &mut new, &self.pal);
+        if new == before {
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        let held = &mut self.prefs.limits_were[usize::from(shorts)];
+        let was = held.filter(|(_, until)| now < *until);
+        let was = was.map_or(counts, |(was, _)| was);
+        *held = Some((was, now + 60.0));
+        limits::choose(s, shorts, new, was, crate::stats::today());
+    }
+
     /// Settings › Focus: limits, breaks, and whether to count at all.
     fn limits_cards(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
@@ -130,31 +168,9 @@ impl App {
             const DAY: [u32; 11] = [0, 15, 30, 45, 60, 90, 120, 180, 240, 300, 360];
             const SHORTS: [u32; 9] = [0, 5, 10, 15, 20, 30, 45, 60, 90];
             const BREAK: [u32; 9] = [5, 10, 15, 20, 30, 45, 60, 90, 120];
-            amount_row(
-                ui,
-                &limit(
-                    "limit-day",
-                    "Watching per day",
-                    "The video pauses and you're asked",
-                    &DAY,
-                    s.limit_day,
-                ),
-                &mut s.limit_day,
-                &pal,
-            );
+            self.limit_row(ui, s, false, ("limit-day", "Watching per day", &DAY));
             if !s.no_shorts {
-                amount_row(
-                    ui,
-                    &limit(
-                        "limit-shorts",
-                        "Shorts per day",
-                        "",
-                        &SHORTS,
-                        s.limit_shorts,
-                    ),
-                    &mut s.limit_shorts,
-                    &pal,
-                );
+                self.limit_row(ui, s, true, ("limit-shorts", "Shorts per day", &SHORTS));
             }
             toggle_row(
                 ui,

@@ -2,6 +2,7 @@
 
 use crate::api::Video;
 use crate::app::{cx, App, Dialog};
+use crate::limits;
 use crate::lock::Since;
 use crate::motion;
 use crate::rows::*;
@@ -32,8 +33,6 @@ pub struct Usage {
     /// Seconds watched since the last break, and when that last grew.
     stretch: f64,
     played_at: Option<Since>,
-    /// Seconds allowed on top of today's limits (everything, Shorts) and the day that is for.
-    more: (i64, [f64; 2]),
     pub range: usize,
 }
 
@@ -49,7 +48,6 @@ impl Default for Usage {
             scroll: None,
             stretch: 0.0,
             played_at: None,
-            more: (0, [0.0; 2]),
             range: 1,
         }
     }
@@ -422,6 +420,11 @@ impl App {
             .map_or(0.0, |t| (now - t).as_secs_f64());
         // A long gap means the computer slept, not that something was watched.
         let dt = if dt > 30.0 { 0.0 } else { dt };
+        let local = crate::util::local(crate::util::now());
+        let day = stats::day_of(local);
+        if limits::settle(&mut self.store.data.settings, day) {
+            self.store.touch();
+        }
         let st = &self.store.data.settings;
         let (on, limits) = (st.stats, st.limit_day > 0 || st.limit_shorts > 0);
         // A paused history leaves no trace of what was watched here either.
@@ -429,8 +432,6 @@ impl App {
         let break_on = st.break_on;
         let s = self.status();
         let shorts_page = self.route() == Route::Shorts;
-        let local = crate::util::local(crate::util::now());
-        let day = stats::day_of(local);
         let u = &mut self.usage;
         // `raw`: while the window can't be seen, only that is up to date.
         if on && ctx.input(|i| i.raw.focused) {
@@ -536,11 +537,8 @@ impl App {
     }
 
     fn look_at_limits(&mut self, ctx: &egui::Context, day: i64, short: bool) {
-        if self.usage.more.0 != day {
-            self.usage.more = (day, [0.0; 2]);
-        }
-        let more = self.usage.more.1;
         let st = &self.store.data.settings;
+        let more = [false, true].map(|shorts| limits::extra(st, shorts, day));
         let (all, shorts, every) = (st.limit_day, st.limit_shorts, st.break_every.max(1));
         let (break_on, pause) = (st.break_on, st.break_pause);
         let (dialog, summary) = if used_up(all, more[0], self.watched_today(false)) {
@@ -564,12 +562,7 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Extra time was given in one profile and is not for the next.
-    pub fn forget_extra_time(&mut self) {
-        self.usage.more = Default::default();
-    }
-
-    /// A quarter of an hour on top of what was watched so far today.
+    /// A quarter of an hour on top of what was watched so far today. Only once a day.
     pub fn allow_more(&mut self, shorts: bool) {
         let st = &self.store.data.settings;
         let limit = if shorts {
@@ -579,21 +572,27 @@ impl App {
         } as f64
             * 60.0;
         let used = self.watched_today(shorts);
-        self.usage.more.0 = stats::today();
-        self.usage.more.1[usize::from(shorts)] = (used - limit).max(0.0) + MORE;
+        let more = (used - limit).max(0.0) + MORE;
+        limits::allow(&mut self.store.data.settings, shorts, more, stats::today());
+        self.store.touch();
     }
 
-    #[cfg(test)]
-    pub fn extra_time(&self) -> [f64; 2] {
-        self.usage.more.1
+    /// Whether today's extra time was taken already.
+    pub fn had_more(&self, shorts: bool) -> bool {
+        limits::extra(&self.store.data.settings, shorts, stats::today()) > 0.0
     }
 
     pub fn limit_words(&self, shorts: bool) -> String {
-        format!(
+        let said = format!(
             "You've watched {} of {} today.",
             stats::span(self.watched_today(shorts)),
             if shorts { "Shorts" } else { "videos" }
-        )
+        );
+        if self.had_more(shorts) {
+            said + " The extra 15 minutes are in there."
+        } else {
+            said
+        }
     }
 
     /// Two numbers for the You page.
