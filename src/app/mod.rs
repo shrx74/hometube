@@ -174,6 +174,8 @@ pub enum Dialog {
     Password(crate::lock::PassDo),
     /// A daily limit is reached: for Shorts alone, or everything.
     Limit(bool),
+    /// Home is hidden, and can be opened for a while once this wait is over.
+    LookAround(crate::lock::Since),
     /// Seconds watched in one go, and whether the video was paused for it.
     Break(f64, bool),
 }
@@ -200,6 +202,8 @@ pub struct App {
     pub new_version: Option<String>,
     pub bell: crate::alerts::Bell,
     pub usage: crate::stats_ui::Usage,
+    /// Since when a hidden Home is open.
+    pub looking: Option<crate::lock::Since>,
     pub discord: crate::discord::Discord,
     pub keeper: crate::kept::Keeper,
     pub import_job: Option<Fetch<ImportOutcome>>,
@@ -264,6 +268,7 @@ impl eframe::App for App {
         // Not in `ui`: eframe leaves that out while the window can't be seen.
         self.with_stage(ctx, |app| app.media_keys(ctx));
         self.watch_channels(ctx);
+        self.mind_home(ctx);
         self.keep_tabs(Some(ctx), false);
         self.tell_moment(ctx);
         self.dearrow.tick();
@@ -622,6 +627,7 @@ impl App {
             discord: Default::default(),
             keeper: Default::default(),
             import_job: None,
+            looking: None,
             frame: 0,
             opts,
         };

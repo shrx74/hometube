@@ -61,6 +61,10 @@ pub enum Act {
     /// Open that page or video in a tab of its own; the name shows until it has loaded.
     InTab(Box<Act>, String),
     NewTab,
+    /// Ask whether to open Home for a while, where it is hidden.
+    LookAround,
+    /// Choose a file with subscriptions.
+    Import,
     ShowTab(u64),
     CloseTab(u64),
     RefreshTab(u64),

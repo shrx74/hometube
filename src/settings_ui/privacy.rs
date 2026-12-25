@@ -93,7 +93,7 @@ impl App {
                 &pal,
             );
             if b[0].clicked() && !busy {
-                self.import_job = Some(Fetch::run(ui.ctx(), crate::import::pick_import_subs));
+                self.acts.push(Act::Import);
             }
             dropdown(&b[1], 260.0, &pal, |ui| {
                 if menu_item(ui, None, "For other apps (OPML)", &pal) {

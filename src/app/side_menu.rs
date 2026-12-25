@@ -179,16 +179,38 @@ impl App {
         if self.in_guide("server") {
             self.guide_row(ui, &mut go, ICON_DNS, "Video server", Route::Server);
         }
+        if !self.home_open() {
+            self.guide_line(
+                ui,
+                &mut go,
+                ICON_EXPLORE,
+                "Look around",
+                false,
+                Act::LookAround,
+            );
+        }
         ui.add_space(24.0);
         self.acts.append(&mut go);
         self.acts.extend(jump.map(Act::Go));
     }
 
     fn guide_row(&self, ui: &mut Ui, go: &mut Vec<Act>, ic: MaterialIcon, label: &str, to: Route) {
+        let on = self.tabs.now.route.as_ref() == Some(&to);
+        self.guide_line(ui, go, ic, label, on, Act::Go(to));
+    }
+
+    fn guide_line(
+        &self,
+        ui: &mut Ui,
+        go: &mut Vec<Act>,
+        ic: MaterialIcon,
+        label: &str,
+        on: bool,
+        act: Act,
+    ) {
         let pal = self.pal;
         let r = place(ui);
         let resp = hit(ui, r, ("guide", label));
-        let on = *self.tabs.now.route.as_ref().unwrap_or(&Route::Home) == to;
         let t = motion::hover(ui, resp.id, resp.hovered());
         let lit = motion::hover(ui, resp.id.with("on"), on);
         ui.painter().rect_filled(
@@ -215,7 +237,7 @@ impl App {
                 20.0,
             ),
         );
-        link(&resp, &pal, go, label, || Act::Go(to));
+        link(&resp, &pal, go, label, || act);
     }
 
     /// Shows which group of channels is chosen, and lets another one be chosen.

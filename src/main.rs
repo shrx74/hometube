@@ -14,6 +14,7 @@ mod app;
 mod backups;
 mod bidi;
 mod bridge;
+mod calm;
 mod careful;
 mod chat;
 mod db;

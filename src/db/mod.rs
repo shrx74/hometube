@@ -199,7 +199,12 @@ impl Db {
         if !read_only && !exists && crate::backups::any(dir) {
             return Self::not_used(dir.join(DB_FILE), Trouble::Missing, unknown());
         }
-        Self::open_new(dir, read_only, key)
+        let (db, mut data) = Self::open_new(dir, read_only, key);
+        if !read_only && !exists && db.closed().is_none() {
+            data.settings = Settings::fresh();
+            db.send(DbOp::SaveSettings(Box::new(data.settings.clone())));
+        }
+        (db, data)
     }
 
     /// The same, but where nothing is, a new library begins without a question.

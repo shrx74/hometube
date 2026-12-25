@@ -38,6 +38,11 @@ impl App {
                 Act::PopOut => self.toggle_popout(ctx),
                 Act::InTab(act, name) => self.open_behind(ctx, *act, name),
                 Act::NewTab => self.new_tab(ctx),
+                Act::LookAround => self.ask_look_around(),
+                Act::Import if self.import_job.is_none() => {
+                    self.import_job = Some(Fetch::run(ctx, crate::import::pick_import_subs));
+                }
+                Act::Import => {}
                 Act::ShowTab(id) => self.select_tab(ctx, id),
                 Act::CloseTab(id) => self.close_tab(ctx, id),
                 Act::RefreshTab(id) => self.refresh_tab(ctx, id),

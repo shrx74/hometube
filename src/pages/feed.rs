@@ -159,16 +159,7 @@ impl App {
         self.scroll(ui, |app, ui| {
             if app.store.data.subs.is_empty() {
                 ui.add_space(80.0);
-                if notice(
-                    ui,
-                    &cx!(app),
-                    ICON_SUBSCRIPTIONS.outlined(),
-                    "Don't miss new videos",
-                    "Subscribe to a channel and its newest videos show up here. Your subscriptions stay on this computer.",
-                    Some("Find something to watch"),
-                ) {
-                    app.acts.push(Act::Go(Route::Home));
-                }
+                app.no_channels(ui);
                 return;
             }
             ui.add_space(16.0);
@@ -192,6 +183,42 @@ impl App {
             }
             app.new_videos(ui);
         });
+    }
+
+    /// The first thing a new person sees: how channels get here.
+    fn no_channels(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        notice(
+            ui,
+            &cx!(self),
+            ICON_SUBSCRIPTIONS.outlined(),
+            "Your channels go here",
+            "Bring them along from YouTube, FreeTube or NewPipe, or search for a channel and subscribe to it. They stay on this computer.",
+            None,
+        );
+        let (bring, find) = ("Import subscriptions", "Search for a channel");
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        let wide = [bring, find].map(|l| pill_width(ui, true, l));
+        // Below each other where there is no room beside.
+        let beside = wide[0] + wide[1] + 8.0 <= r.width();
+        let left = |w: f32| r.center().x - w / 2.0;
+        let (a, b) = if beside {
+            let x = left(wide[0] + wide[1] + 8.0);
+            (pos2(x, r.top()), pos2(x + wide[0] + 8.0, r.top()))
+        } else {
+            ui.allocate_exact_size(vec2(1.0, 44.0), Sense::hover());
+            (
+                pos2(left(wide[0]), r.top()),
+                pos2(left(wide[1]), r.top() + 44.0),
+            )
+        };
+        let ic = Some(ICON_UPLOAD_FILE.outlined());
+        if pill(ui, a, ic, bring, Tone::Strong, &pal).clicked() {
+            self.acts.push(Act::Import);
+        }
+        if pill(ui, b, Some(ICON_SEARCH), find, Tone::Soft, &pal).clicked() {
+            self.search.focus = true;
+        }
     }
 
     /// Switches between the groups of channels.
@@ -349,6 +376,14 @@ impl App {
                     );
                 } else {
                     video_grid(ui, &mut cx!(self), &videos);
+                    notice(
+                        ui,
+                        &cx!(self),
+                        ICON_CHECK_CIRCLE.outlined(),
+                        "You're all caught up",
+                        "That was everything new from your channels.",
+                        None,
+                    );
                 }
             }
             Load::Failed(e) => {

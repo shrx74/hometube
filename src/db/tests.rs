@@ -563,6 +563,8 @@ fn a_library_of_every_released_version_comes_along() {
                 // As loud as 0.5 was then.
                 assert_eq!((d.settings.quality, d.settings.volume), (720, 0.125));
                 assert_eq!(d.settings.theme, "nord");
+                // What new libraries begin with changes nothing in one from before.
+                assert_eq!((&*d.settings.landing, d.settings.autoplay), ("home", true));
                 assert_eq!(d.settings.strict_server_only, !first);
                 assert_eq!(d.settings.through_server, !first);
                 assert!(d.unread.settings.is_empty());
@@ -606,6 +608,30 @@ fn a_library_of_every_released_version_comes_along() {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+#[test]
+fn only_a_new_library_begins_with_the_subscriptions() {
+    for password in [false, true] {
+        let dir = tmp_dir("fresh");
+        let key: Option<Key> =
+            password.then(|| std::sync::Arc::new(zeroize::Zeroizing::new([7; 32])));
+        for start in 1..=2 {
+            let (db, d) = Db::open(&dir, false, key.as_ref());
+            let first = (&*d.settings.landing, d.settings.autoplay);
+            assert_eq!(first, ("subscriptions", false), "start {start}");
+            db.flush();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // One where no setting was ever changed has none written down. It isn't new for that.
+    let dir = tmp_dir("untouched");
+    let (db, _) = Db::open_new(&dir, false, None);
+    search(&db, "old");
+    drop(db);
+    let (_, d) = Db::open(&dir, false, None);
+    assert_eq!((&*d.settings.landing, d.settings.autoplay), ("home", true));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

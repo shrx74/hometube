@@ -17,11 +17,6 @@ impl App {
         landing(name, self.home_open())
     }
 
-    /// Whether there is a Home page at the moment.
-    pub fn home_open(&self) -> bool {
-        !self.store.data.settings.hide_home
-    }
-
     /// The page itself, or the first one where it isn't to be shown.
     pub fn allowed(&self, route: Route) -> Route {
         match route {
@@ -114,7 +109,10 @@ impl App {
         let mut entry = self.entry_for(route);
         std::mem::swap(&mut entry, &mut self.tabs.now);
         self.leaving(ctx, &mut entry);
-        self.tabs.past.push(entry);
+        // A page that has just been closed is no page to go back to.
+        if (entry.route.clone()).is_none_or(|r| self.allowed(r.clone()) == r) {
+            self.tabs.past.push(entry);
+        }
         if self.tabs.past.len() > 40 {
             self.tabs.past.remove(0);
         }

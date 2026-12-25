@@ -713,12 +713,15 @@ mod tests {
         let mut r = Robot::with(Mood::Fine, library);
         r.go(Route::Settings);
         let start = r
-            .find("Start page: Home")
+            .find("Start page: Subscriptions")
             .expect("the box of the menu")
             .clone();
         r.click(start.rect.center());
-        let home = r.find("Home").filter(|t| t.role == Role::RadioButton);
-        assert_eq!(home.and_then(|t| t.on), Some(true));
+        let on = |name: &str| {
+            let mut all = r.things.iter().filter(|t| t.role == Role::RadioButton);
+            all.find(|t| t.name == name).and_then(|t| t.on)
+        };
+        assert_eq!((on("Subscriptions"), on("Home")), (Some(true), Some(false)));
         let shorts = r.find("Block Shorts").expect("a switch");
         assert_eq!((shorts.role, shorts.on), (Role::CheckBox, Some(true)));
     }
@@ -1416,5 +1419,63 @@ mod tests {
         }
         let all = pages(&r);
         assert!(!all.contains(&Route::Home), "{all:?}");
+    }
+
+    /// With calm mode on, nothing that others recommend is anywhere, unless it is asked for.
+    #[test]
+    fn calm_mode_recommends_nothing() {
+        let mut r = Robot::with(Mood::Fine, |app| {
+            library(app);
+            crate::calm::set(&mut app.store.data.settings, true);
+        });
+        let explore: Vec<&str> = crate::pages::TOPICS.iter().map(|t| t.name).collect();
+        let pages = [
+            Route::Subscriptions,
+            Route::Search("cabin".into()),
+            Route::History,
+            Route::You,
+            Route::Playlists,
+            Route::Later,
+            Route::Liked,
+            Route::Channel(format!("UC{:022}", 1)),
+            Route::Downloads,
+            Route::Stats,
+            Route::Settings,
+            Route::Server,
+            Route::Watch("demo0000001".into()),
+        ];
+        for page in pages {
+            r.go(page.clone());
+            std::thread::sleep(Duration::from_millis(100));
+            r.frames(8);
+            assert_eq!(r.app.route(), page);
+            for name in explore.iter().chain(&["Home", "Shorts"]) {
+                assert!(r.find(name).is_none(), "{name} on {page:?}");
+            }
+        }
+        assert!(r.says("Invented video 1"), "the video itself is there");
+        assert!(!r.says("Invented video 5"), "and none of those beside it");
+    }
+
+    #[test]
+    fn a_hidden_home_opens_on_purpose_and_closes_again() {
+        let mut r = Robot::with(Mood::Fine, library);
+        crate::calm::set(&mut r.app.store.data.settings, true);
+        r.go(Route::Subscriptions);
+        r.press("Look around");
+        assert!(r.find("Open Home").is_none(), "not at once");
+        r.press("Not now");
+        assert!(r.app.ask.dialog.is_none() && !r.app.home_open());
+        r.press("Look around");
+        r.until("the wait is over", |r| r.find("Open Home").is_some());
+        r.press("Open Home");
+        assert_eq!(r.app.route(), Route::Home);
+        r.app.looked_for(14.0 * 60.0);
+        r.frames(4);
+        assert_eq!(r.app.route(), Route::Home);
+        r.app.looked_for(60.0);
+        r.frames(6);
+        assert_eq!(r.app.route(), Route::Subscriptions);
+        assert!(!pages(&r).contains(&Route::Home));
     }
 }

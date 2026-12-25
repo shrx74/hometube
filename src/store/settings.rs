@@ -114,6 +114,9 @@ pub struct Settings {
     pub dearrow_thumbs: bool,
     pub dearrow_server: String,
     // Distraction-free settings
+    /// Calm mode is on, and how the settings it changes were before.
+    pub calm: bool,
+    pub calm_before: crate::calm::Before,
     /// No Home page: what was chosen by the person comes first, not what somebody recommends.
     pub hide_home: bool,
     pub hide_related: bool,
@@ -185,6 +188,16 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// What a new library begins with: the person's own channels first, and nothing that plays
+    /// by itself. Libraries from before keep what they have, so this isn't the usual value.
+    pub fn fresh() -> Self {
+        Self {
+            landing: "subscriptions".into(),
+            autoplay: false,
+            ..Default::default()
+        }
+    }
+
     /// Reads saved settings, also those an older HomeTube wrote, and names what couldn't be read.
     /// That has its usual value then, except where the usual one would let somebody know more:
     /// there it takes the one that gives away the least.
@@ -268,6 +281,10 @@ impl Settings {
                 *mine = careful;
                 held = true;
             }
+        }
+        // Turning calm mode off must not bring previews back that were off here.
+        if !now.hover_previews && !now.calm {
+            self.calm_before.hover_previews = false;
         }
         // Zero is never.
         if now.lock_after > 0 && (self.lock_after == 0 || self.lock_after > now.lock_after) {
@@ -382,6 +399,8 @@ impl Default for Settings {
             dearrow_title_case: false,
             dearrow_thumbs: false,
             dearrow_server: crate::sponsor::SERVER.into(),
+            calm: false,
+            calm_before: Default::default(),
             hide_home: false,
             hide_related: false,
             hide_comments: false,

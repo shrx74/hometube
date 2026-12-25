@@ -68,6 +68,7 @@ impl App {
             }
             Dialog::ClearStats => self.ask_clear_stats(ui),
             Dialog::Limit(shorts) => self.tell_limit(ui, *shorts),
+            Dialog::LookAround(since) => self.ask_look(ui, since),
             Dialog::Break(watched, paused) => self.tell_break(ui, *watched, *paused),
             Dialog::SaveTo(v) => self.ask_save_to(ui, v),
             Dialog::Note(d) => self.ask_note(ui, d),

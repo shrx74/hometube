@@ -78,7 +78,10 @@ impl Store {
     fn begin_library(&self, id: &str, name: &str, tint: usize) -> Result<(), String> {
         let dir = account_dir(&self.root_dir, id);
         let is_new = !dir.exists();
-        let mut init = Data::default();
+        let mut init = Data {
+            settings: Settings::fresh(),
+            ..Default::default()
+        };
         // Inherit server, proxy, theme, and DPI zoom so the new profile works immediately.
         init.settings.server = self.data.settings.server.clone();
         init.settings.fallback_servers = self.data.settings.fallback_servers.clone();
