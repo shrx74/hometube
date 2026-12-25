@@ -1586,6 +1586,8 @@ mod tests {
     fn nothing_the_settings_say_is_cut_off_in_a_small_window() {
         let mut r = Robot::with(Mood::Fine, library);
         r.size = vec2(400.0, 9000.0);
+        // Otherwise it is the folder of this test, and how long that is differs by computer.
+        r.app.prefs.screenshot_dir = "/pictures".into();
         r.go(Route::Settings);
         let mut cut = Vec::new();
         for tab in [
@@ -2028,7 +2030,13 @@ mod tests {
                 r.app.settings_changed(&c, &before);
                 r.go(Route::History);
                 r.go(Route::Watch("demo0000001".into()));
-                r.until("the answer is there", |r| r.app.playing.watch.is_some());
+                r.until("the answer is there", |r| {
+                    let watch = r.app.playing.watch.as_ref();
+                    watch.is_some_and(|w| w.details.ready().is_some())
+                });
+                if !hide {
+                    r.until(what, |r| there(r, what));
+                }
                 std::thread::sleep(Duration::from_millis(60));
                 r.frames(8);
                 assert_eq!(there(&r, what), !hide, "{what}, hidden: {hide}");
