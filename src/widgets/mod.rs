@@ -143,6 +143,8 @@ pub enum Act {
     /// Ask how to save these; the name is the playlist's.
     Download(Vec<Video>, String),
     Reveal(std::path::PathBuf),
+    /// Save the browser extension among the person's downloads.
+    GetExtension,
     DeleteFile(std::path::PathBuf),
     Tidy(Tidy),
 }

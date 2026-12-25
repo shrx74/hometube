@@ -178,6 +178,8 @@ pub enum Dialog {
     /// With what to say about it.
     DeleteFolder(String, String),
     Move(Moving),
+    /// The browser extension was saved here.
+    Extension(PathBuf),
     Note(Box<crate::notes::Draft>),
     ClearStats,
     Password(crate::lock::PassDo),

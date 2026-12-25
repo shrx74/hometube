@@ -28,6 +28,7 @@ fn discord_words(on: bool, state: &State, title: bool) -> String {
 impl App {
     pub(super) fn tab_general(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
+        let mut extension = false;
         panel_card(ui, &pal, "General", "tab-general", |ui| {
             let pace = s.scroll_speed.min(3);
             let mut picked = pace as f32;
@@ -90,6 +91,13 @@ impl App {
                     *saved = picked;
                 }
             }
+            extension = button_row(
+                ui,
+                "Browser extension",
+                "Sends videos from Firefox here",
+                (Some(ICON_DOWNLOAD), "Download extension", Tone::Soft),
+                &pal,
+            );
             ui.add_space(6.0);
             toggle_grid(
                 ui,
@@ -107,6 +115,9 @@ impl App {
                 ],
             );
         });
+        if extension {
+            self.acts.push(Act::GetExtension);
+        }
         ui.add_space(16.0);
         self.discord_card(ui, s);
         // A newer HomeTube was found at start: say so where people look for it.

@@ -177,13 +177,8 @@ impl App {
                 Act::Reload => self.reload(),
                 Act::Seek(t) => self.seek_to(t),
                 Act::Download(videos, title) => self.ask_download(ctx, videos, title),
-                Act::Reveal(path) => {
-                    if self.opts.screenshot.is_none() {
-                        if let Err(e) = downloads::reveal(&path) {
-                            self.toast(&e);
-                        }
-                    }
-                }
+                Act::Reveal(path) => self.reveal(&path),
+                Act::GetExtension => self.get_extension(),
                 Act::Tidy(t) => self.tidy(ctx, t),
                 Act::DeleteFile(path) => {
                     let ask = downloads::delete_question(&self.download_root(), &path);
@@ -220,6 +215,24 @@ impl App {
             self.open_video(ctx, video, queue, title, start);
         }
         self.go(ctx, Route::Watch(id));
+    }
+
+    fn reveal(&mut self, path: &std::path::Path) {
+        if self.opts.screenshot.is_none() {
+            if let Err(e) = downloads::reveal(path) {
+                self.toast(&e);
+            }
+        }
+    }
+
+    /// Saves the browser extension and says what to do with it.
+    fn get_extension(&mut self) {
+        // A run that was told where downloads go puts nothing anywhere else.
+        let told = self.opts.download_dir.clone();
+        match crate::extension::save(&told.unwrap_or_else(downloads::downloads_folder)) {
+            Ok(path) => self.ask.dialog = Some(Dialog::Extension(path)),
+            Err(e) => self.toast(&e),
+        }
     }
 
     /// Opens a video in the player the person set up for that.

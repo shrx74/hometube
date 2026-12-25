@@ -18,7 +18,7 @@ pub struct Find {
 }
 
 /// Other words people use for the same thing.
-const ALSO: [(&str, &str); 23] = [
+const ALSO: [(&str, &str); 24] = [
     ("Mode", "dark light night theme colour color"),
     ("Interface size", "zoom scale bigger smaller text dpi"),
     ("Accent color", "colour theme"),
@@ -44,6 +44,7 @@ const ALSO: [(&str, &str); 23] = [
     ("Small jump", "seek skip seconds arrow"),
     ("Big jump", "seek skip seconds"),
     ("Volume steps", "sound louder"),
+    ("Browser extension", "addon add-on plugin redirect"),
     ("Explore", "sidebar side menu topics hide"),
 ];
 

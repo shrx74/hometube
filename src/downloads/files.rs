@@ -465,30 +465,41 @@ pub fn delete(root: &Path, path: &Path) -> Result<(), String> {
 
 /// The folder used until another is chosen: "hometube" inside the person's videos.
 pub fn default_folder() -> PathBuf {
+    let videos = if cfg!(target_os = "macos") {
+        "Movies"
+    } else {
+        "Videos"
+    };
+    own_folder("XDG_VIDEOS_DIR", videos).join("hometube")
+}
+
+/// The person's own Downloads, where a browser puts things too.
+pub fn downloads_folder() -> PathBuf {
+    own_folder("XDG_DOWNLOAD_DIR", "Downloads")
+}
+
+/// One of the folders every person has. On Linux it can have another name and place.
+fn own_folder(key: &str, usual: &str) -> PathBuf {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default();
-    let videos = if cfg!(target_os = "macos") {
-        home.join("Movies")
-    } else if cfg!(windows) {
-        home.join("Videos")
-    } else {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"));
-        fs::read_to_string(config.join("user-dirs.dirs"))
-            .ok()
-            .and_then(|t| xdg_videos(&t, &home))
-            .unwrap_or_else(|| home.join("Videos"))
-    };
-    videos.join("hometube")
+    if cfg!(any(target_os = "macos", windows)) {
+        return home.join(usual);
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    fs::read_to_string(config.join("user-dirs.dirs"))
+        .ok()
+        .and_then(|t| xdg_folder(&t, key, &home))
+        .unwrap_or_else(|| home.join(usual))
 }
 
-fn xdg_videos(text: &str, home: &Path) -> Option<PathBuf> {
+fn xdg_folder(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     let v = text
         .lines()
-        .find_map(|l| l.trim().strip_prefix("XDG_VIDEOS_DIR="))?
+        .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))?
         .trim()
         .trim_matches('"');
     let p = match v.strip_prefix("$HOME") {
@@ -558,11 +569,13 @@ mod tests {
     // Only Linux has this file, and its paths don't count as whole ones on Windows.
     #[cfg(unix)]
     #[test]
-    fn the_videos_folder_is_found() {
+    fn the_folders_a_person_has_are_found() {
         let home = Path::new("/home/a");
-        let t = "# x\nXDG_VIDEOS_DIR=\"$HOME/Filme\"\n";
-        assert_eq!(xdg_videos(t, home), Some("/home/a/Filme".into()));
-        assert_eq!(xdg_videos("XDG_VIDEOS_DIR=\"$HOME/\"", home), None);
+        let t = "# x\nXDG_VIDEOS_DIR=\"$HOME/Filme\"\nXDG_DOWNLOAD_DIR=\"/big/new\"\n";
+        let find = |t: &str, key: &str| xdg_folder(t, key, home);
+        assert_eq!(find(t, "XDG_VIDEOS_DIR"), Some("/home/a/Filme".into()));
+        assert_eq!(find(t, "XDG_DOWNLOAD_DIR"), Some("/big/new".into()));
+        assert_eq!(find("XDG_VIDEOS_DIR=\"$HOME/\"", "XDG_VIDEOS_DIR"), None);
     }
 
     #[test]

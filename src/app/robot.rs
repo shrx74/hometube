@@ -482,6 +482,27 @@ mod tests {
 
     /// Making folders and moving things into them: from the menu, by dragging and several at once.
     #[test]
+    fn the_browser_extension_is_saved_and_says_where() {
+        let mut r = Robot::new(Mood::Fine);
+        r.app.acts.push(Act::OpenSettingsTab(0));
+        r.frames(6);
+        r.press("Browser extension: Download extension");
+        r.frames(4);
+        assert!(r.says("Extension downloaded"));
+        let file = r.app.download_root().join(crate::extension::FILE);
+        assert!(std::fs::read(&file).unwrap().starts_with(b"PK"));
+        r.press("Done");
+        assert!(r.app.ask.dialog.is_none());
+        // Where it can't be saved, nothing claims that it was.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        r.press("Browser extension: Download extension");
+        r.frames(4);
+        assert!(r.app.ask.dialog.is_none());
+        assert!(r.says("couldn't be saved"));
+    }
+
+    #[test]
     fn downloads_go_into_folders() {
         let mut r = Robot::with(Mood::Fine, library);
         let root = r.app.download_root();
@@ -1047,6 +1068,7 @@ mod tests {
             Dialog::Limit(false),
             Dialog::Break(4000.0, true),
             Dialog::Notes(vec!["Something happened".into()]),
+            Dialog::Extension("ht-redirect.xpi".into()),
             Dialog::Password(crate::lock::PassDo::Set),
             Dialog::Password(crate::lock::PassDo::Change),
         ]

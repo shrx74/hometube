@@ -23,6 +23,7 @@ mod dearrow;
 mod discord;
 mod downloads;
 mod downloads_ui;
+mod extension;
 mod focus;
 #[cfg(test)]
 mod fuzz;

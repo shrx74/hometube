@@ -79,6 +79,7 @@ You can enter other servers for SponsorBlock and DeArrow in Settings › Advance
 - It sees a page only when you press its button or choose it from the right-click menu. Only with **Open
   every YouTube video in HomeTube** on does it see YouTube's pages, and no others.
 - Your browser still talks to YouTube when a YouTube page is opened there.
+- **Download extension** in HomeTube saves a copy that is already inside the app, so it asks nobody.
 
 ### Installing and updating
 

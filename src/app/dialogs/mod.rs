@@ -93,6 +93,7 @@ impl App {
             Dialog::RenameFolder(at) => self.ask_rename_folder(ui, at),
             Dialog::DeleteFolder(at, ask) => self.ask_delete_folder(ui, at, ask),
             Dialog::Move(what) => self.ask_move(ui, what),
+            Dialog::Extension(path) => self.tell_extension(ui, path),
             Dialog::DeleteAccount(id) => self.ask_delete_account(ui, id),
         }
     }

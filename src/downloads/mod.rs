@@ -13,7 +13,8 @@ mod tools;
 
 pub use answers::{bytes_text, Probe};
 pub use files::{
-    choose_folder, clean_name, default_folder, delete, delete_question, path_inside, reveal,
+    choose_folder, clean_name, default_folder, delete, delete_question, downloads_folder,
+    path_inside, reveal,
 };
 pub use folders::{
     below, clean_folder, delete_folder, depth, inside, join, last, missing, move_folder,

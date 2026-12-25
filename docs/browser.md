@@ -5,14 +5,14 @@ those. The first time, the browser asks whether HomeTube may open; there you can
 
 ## The extension
 
-It is one folder, [`extension`](../extension), for Firefox, Chrome and browsers made from them. It isn't
-in their stores yet, so for now:
-
+- **Firefox:** in HomeTube, open **Settings › General** and press **Download extension**. It goes into your
+  Downloads. In Firefox press Ctrl+O, choose `ht-redirect.xpi`, then press **Add**. Mozilla has signed it,
+  so it stays. It doesn't update by itself: a newer HomeTube may bring a newer one.
 - **Chrome, Brave, Edge, Vivaldi:** download HomeTube's source code and unpack it. Open
-  `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose the folder.
-- **Firefox** only keeps extensions from its store. Until then you can try it until the next restart:
-  open `about:debugging#/runtime/this-firefox`, press **Load Temporary Add-on** and choose
-  `extension/manifest.json`.
+  `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose the folder
+  `extension`.
+
+Both are the same code, in [`extension`](../extension).
 
 **What it does**
 

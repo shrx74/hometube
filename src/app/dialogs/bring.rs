@@ -1,6 +1,6 @@
 //! The windows for bringing things from YouTube, FreeTube and others.
 
-use super::{note, one, text_field, title, two, App, Then, WIDE};
+use super::{either, note, one, text_field, title, two, App, Then, WIDE};
 use crate::api::{Fetch, Load};
 use crate::bring::{Added, Brought, Picks};
 use crate::import::ImportOutcome;
@@ -13,6 +13,32 @@ use std::path::Path;
 const TAKEOUT: &str = "https://takeout.google.com/takeout/custom/youtube";
 
 impl App {
+    /// The browser extension was saved: how it gets into Firefox.
+    pub(super) fn tell_extension(&mut self, ui: &mut Ui, path: &Path) -> Then {
+        let pal = self.pal;
+        title(ui, "Extension downloaded", &pal);
+        let steps = format!(
+            "Open Firefox, press {}+O and choose this file. Then press Add.",
+            if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Ctrl"
+            }
+        );
+        note(ui, &steps, &pal);
+        ui.add_space(8.0);
+        note(ui, &path.display().to_string(), &pal);
+        match either(ui, "Show in folder", "Done", &pal) {
+            None => Then::Stay,
+            Some(done) => {
+                if !done {
+                    self.acts.push(Act::Reveal(path.to_path_buf()));
+                }
+                Then::Close
+            }
+        }
+    }
+
     /// Where to bring things from.
     pub(super) fn ask_bring(&mut self, ui: &mut Ui, freetube: Option<&Path>) -> Then {
         let pal = self.pal;
