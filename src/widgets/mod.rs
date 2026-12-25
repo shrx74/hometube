@@ -158,6 +158,9 @@ impl Cx<'_> {
                 }
             }
         }
+        if v.title.is_empty() {
+            return "Title not known yet".into();
+        }
         v.title.clone()
     }
 

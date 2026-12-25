@@ -411,6 +411,10 @@ impl App {
 
     pub(super) fn saved_list(&mut self, ui: &mut Ui, title: String, id: &str) {
         let videos = videos_of(&self.store, &self.tabs.now, Some(id));
+        if let Some(found) = self.names.look(ui.ctx(), &self.api, videos) {
+            self.store.name_video(&found);
+        }
+        let videos = videos_of(&self.store, &self.tabs.now, Some(id));
         let sheet = Sheet {
             title,
             by: "On this computer".into(),

@@ -207,6 +207,8 @@ pub struct App {
     pub discord: crate::discord::Discord,
     pub keeper: crate::kept::Keeper,
     pub import_job: Option<Fetch<ImportOutcome>>,
+    /// Titles for videos that came without one.
+    pub names: crate::names::Names,
     pub frame: u64,
     pub playing: Playing,
     pub tabs: Tabs,
@@ -638,6 +640,7 @@ impl App {
             discord: Default::default(),
             keeper: Default::default(),
             import_job: None,
+            names: Default::default(),
             looking: None,
             frame: 0,
             opts,

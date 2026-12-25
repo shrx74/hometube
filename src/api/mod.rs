@@ -567,6 +567,15 @@ impl Api {
     }
 
     /// Videos that go with this one.
+    /// What a video is called and whose it is, without asking how to play it.
+    pub fn about(&self, id: &str) -> Result<Video, String> {
+        match self.youtube() {
+            Some(yt) if crate::util::is_id(id) => Ok(yt.around(id)?.video),
+            // The server says it by itself, also when the videos come straight from YouTube.
+            _ => Ok(self.details(id, true)?.video),
+        }
+    }
+
     pub fn related(&self, id: &str) -> Result<Vec<Video>, String> {
         let all = match self.youtube() {
             Some(yt) if crate::util::is_id(id) => yt.around(id)?.related,

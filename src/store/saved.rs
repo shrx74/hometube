@@ -230,6 +230,26 @@ impl Store {
         }
     }
 
+    /// A title was found for a video that came without one. It is put in wherever that is saved.
+    pub fn name_video(&mut self, found: &Video) {
+        let now = crate::util::now();
+        let nameless = |v: &&mut Video| v.id == found.id && v.title.is_empty();
+        for l in &mut self.data.lists {
+            if let Some(v) = l.videos.iter_mut().find(nameless) {
+                *v = found.clone();
+                self.db.send(DbOp::ReplacePlaylistItems {
+                    playlist_id: l.id.clone(),
+                    videos: l.videos.clone(),
+                    now,
+                });
+            }
+        }
+        if let Some(v) = self.data.later.iter_mut().find(nameless) {
+            *v = found.clone();
+            self.db.send(DbOp::ReplaceLater(self.data.later.clone()));
+        }
+    }
+
     pub fn delete_list(&mut self, id: &str) {
         self.data.lists.retain(|l| l.id != id);
         self.db.send(DbOp::DeletePlaylist(id.into()));

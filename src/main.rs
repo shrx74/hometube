@@ -38,6 +38,7 @@ mod locks;
 mod media;
 mod motion;
 mod mpv;
+mod names;
 mod net;
 mod notes;
 mod one;

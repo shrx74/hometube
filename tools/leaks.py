@@ -312,6 +312,8 @@ FACES = [
     {"id": "UC" + "b" * 22, "name": "Imported 2", "avatar": "https://yt3.ggpht.com/def=s88"},
 ]
 
+NAMELESS = [{"id": f"demo{n:07}"} for n in (3, 4)]
+
 # Name: what the server does, the settings, the page, and what must have arrived, or the check is
 # worth nothing. "outside" goes with a proxy, "server" is asked in any case.
 FEATURES = {
@@ -333,6 +335,7 @@ FEATURES = {
     "no server, letters typed": dict(settings=NO_SERVER, page="history", steps="200 click 640 68; 215 type cat", outside=[r"suggestqueries\.google\.com"], alone=True),
     "no server, a video": dict(settings=NO_SERVER, outside=[r"www\.youtube\.com /yt-dlp/details", r"www\.youtube\.com https", r"googlevideo.*v360"], alone=True),
     "no server, pictures": dict(settings=NO_SERVER, page="history", subs=FACES, outside=[r"i\.ytimg\.com", r"yt3\."], alone=True),
+    "no server, missing titles": dict(settings=NO_SERVER, page="later", later=NAMELESS, outside=[r"www\.youtube\.com https"], alone=True),
     "another player": dict(
         does="direct", settings={**DIRECT, "ext_player": "vlc"}, page="subscriptions", steps="200 click 574 573; 240 click 682 488", frames=500, outside=[r"youtu\.be"]
     ),
@@ -350,6 +353,7 @@ SWITCHES = {
     "never, a server that sends away": dict(does="sends away", settings=NEVER, server=["videoplayback"]),
     "never, pointing at a video": dict(does="direct", settings=STRICT, page="subscriptions", steps="200 move 420 450; 215 move 422 452", server=["videoplayback"]),
     "never, imported pictures": dict(settings=NEVER, page="subscriptions", subs=FACES, server=["ggpht"]),
+    "never, missing titles": dict(settings=NEVER, page="later", later=NAMELESS, server=["/api/v1/videos"]),
     "never, though without a server": dict(settings={**NO_SERVER, **NEVER}, server=["/api/v1/videos"]),
     "never, another player": dict(settings={**NEVER, "ext_player": "vlc"}, page="subscriptions", steps="200 click 574 573; 240 click 682 488", server=["ggpht|/vi/"]),
 }
@@ -384,11 +388,12 @@ def run(app, spy, name, way, c):
             **c["settings"],
         }
         standin.library(d, world.home, settings=settings)
-        if "subs" in c:
+        own = {k: c[k] for k in ("subs", "later") if k in c}
+        if own:
             path = os.path.join(d, "library.json")
             with open(path) as f:
                 library = json.load(f)
-            library["subs"] = c["subs"]
+            library.update(own)
             with open(path, "w") as f:
                 json.dump(library, f)
         log = os.path.join(d, "log")

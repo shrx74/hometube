@@ -28,7 +28,7 @@ instead of this one.
 
 | What | Who | When | They learn |
 |---|---|---|---|
-| Pages, searches, comments, chats, and what a video is about | `www.youtube.com` | While you use the app | Your address, what you look at |
+| Pages, searches, comments, chats, what a video is about, and missing titles in a playlist you brought along | `www.youtube.com` | While you use the app | Your address, what you look at |
 | Letters you type in the search bar | `suggestqueries.google.com` | While typing | Your address, your searches. Off: Settings › Privacy › **Search suggestions** |
 | Pictures | `i.ytimg.com`, `yt3.ggpht.com` and others of Google's | While a page shows them | Your address, what you look at |
 | New videos of the channels you follow | `www.youtube.com` | While the app is open | Your address, your subscriptions |
@@ -38,7 +38,7 @@ instead of this one.
 
 | What | When | It learns |
 |---|---|---|
-| Pages, searches, video details, comments, pictures | While you use the app | What you look at |
+| Pages, searches, video details, comments, pictures, and missing titles in a playlist you brought along | While you use the app | What you look at |
 | Letters you type in the search bar | While typing | Your searches. Off: Settings › Privacy › **Search suggestions** |
 | New videos of the channels you follow | While the app is open | Your subscriptions |
 | Videos and livestreams | While watching, and when you rest the pointer on one | What you watch |
