@@ -558,7 +558,11 @@ impl App {
             Some(s) => vec![s.clone()],
             None => store.data.settings.all_servers(),
         };
+        if opts.server.is_some() {
+            store.data.settings.youtube_direct = false;
+        }
         let api = Api::with_servers(servers, &store.data.settings.proxy);
+        api.set_direct(store.data.settings.direct(), &store.data.settings.proxy);
         api.no_shorts
             .store(store.data.settings.no_shorts, Ordering::Relaxed);
         match &opts.setup {
@@ -576,6 +580,10 @@ impl App {
             read_only,
             !read_only || opts.download_dir.is_some(),
         );
+        api.play_with({
+            let dl = downloads.clone();
+            move |id| dl.find(id)
+        });
         let faces = Faces {
             own: crate::profile::load(store.dir())
                 .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR)),

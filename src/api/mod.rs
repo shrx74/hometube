@@ -1,25 +1,33 @@
-//! Talks to the person's Invidious server, and to the next one when it doesn't answer.
+//! Where everything about videos is asked: the person's own Invidious server, with the next one
+//! when it doesn't answer, or YouTube directly.
 
 mod invidious;
 mod load;
 mod types;
+mod youtube;
 
 #[cfg(test)]
 mod tests;
 
 use crate::locks::RwLock;
 use crate::net::{validate_proxy, Client, Patience, Rule};
+use crate::util::MayFail;
 #[cfg(test)]
 pub use invidious::read_anything;
+#[cfg(test)]
+pub fn read_anything_direct(v: &Value) {
+    youtube::read_anything(v);
+}
 use invidious::{avatar, channel, comment, details, list, num, playlist, some, st};
 pub use invidious::{items, parse_previews};
 pub use load::*;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 pub use types::*;
+use youtube::YouTube;
 
 /// Where the server that HomeTube sets up answers. The port is also in `server::PORTS`.
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:28473";
@@ -39,9 +47,15 @@ enum Fault {
     Final,
 }
 
+/// Finds out how to play a video, without a server.
+type Finder = Box<dyn Fn(&str) -> Result<Details, String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Api {
     client: Arc<RwLock<Client>>,
+    /// YouTube itself is asked, and no server.
+    direct: Arc<AtomicBool>,
+    finder: Arc<OnceLock<Finder>>,
     servers: Arc<RwLock<Vec<String>>>,
     active_idx: Arc<AtomicUsize>,
     /// While set, no list contains a short.
@@ -125,14 +139,41 @@ impl Api {
     pub fn with_servers(servers: Vec<String>, proxy: &str) -> Self {
         let cleaned = normalize_servers(servers);
         Self {
-            client: Arc::new(RwLock::new(Self::client_for(proxy))),
+            client: Arc::new(RwLock::new(Self::client_for(proxy, false))),
+            direct: Arc::default(),
+            finder: Arc::default(),
             servers: Arc::new(RwLock::new(cleaned)),
             active_idx: Arc::new(AtomicUsize::new(0)),
             no_shorts: Arc::default(),
         }
     }
 
+    /// Whether YouTube itself is asked, and no server.
+    pub fn is_direct(&self) -> bool {
+        self.direct.load(Ordering::Relaxed)
+    }
+
+    pub fn set_direct(&self, on: bool, proxy: &str) {
+        self.direct.store(on, Ordering::Relaxed);
+        *self.client.write() = Self::client_for(proxy, on);
+    }
+
+    /// What finds out how to play a video when there is no server to say so.
+    pub fn play_with(&self, f: impl Fn(&str) -> Result<Details, String> + Send + Sync + 'static) {
+        self.finder
+            .set(Box::new(f))
+            .may_fail("the first one stays, and does the same");
+    }
+
+    fn youtube(&self) -> Option<YouTube> {
+        self.is_direct().then(|| YouTube::new(self.client()))
+    }
+
+    /// What goes before "/vi/…" for the picture of a video.
     pub fn base(&self) -> String {
+        if self.is_direct() {
+            return youtube::PICTURES.into();
+        }
         self.active_server().0
     }
 
@@ -155,15 +196,15 @@ impl Api {
 
     pub fn set_proxy(&self, proxy: &str) -> Result<(), String> {
         // Also one that can't be read: it refuses everything outside, where the last one wouldn't.
-        *self.client.write() = Self::client_for(proxy);
+        *self.client.write() = Self::client_for(proxy, self.is_direct());
         validate_proxy(proxy).map(|_| ())
     }
 
-    /// Lists and pictures always come from the person's own server, never from YouTube.
-    fn client_for(proxy: &str) -> Client {
+    /// With a server, lists and pictures always come from there and never from YouTube.
+    fn client_for(proxy: &str, direct: bool) -> Client {
         let rule = Rule {
             proxy: proxy.trim().into(),
-            youtube: false,
+            youtube: direct,
         };
         Client::new(&rule, Patience::default())
     }
@@ -185,6 +226,10 @@ impl Api {
         (self.sift(items), next)
     }
 
+    fn found(&self, page: youtube::Page) -> FeedPage {
+        (self.sift(page.items), page.next.map(Cursor::Token))
+    }
+
     /// Text from an address outside the person's own server (SponsorBlock, DeArrow, etc.).
     pub fn outside(&self, url: &str) -> Result<String, String> {
         let mut resp = self.client().get(url, &[], Some(Duration::from_secs(12)))?;
@@ -198,8 +243,14 @@ impl Api {
         resp.body_mut().read_to_string().map_err(|e| e.to_string())
     }
 
-    /// Text from the person's own server, wherever the server says it is.
+    /// Text from where videos come from: the person's own server, or YouTube.
     pub fn own_text(&self, url: &str) -> Result<String, String> {
+        if self.is_direct() {
+            if !crate::net::is_youtube(url) {
+                return Err("This isn't at YouTube.".into());
+            }
+            return self.outside(url);
+        }
         let url = self
             .at_home(url)
             .ok_or("This isn't on your video server.")?;
@@ -249,12 +300,19 @@ impl Api {
 
     /// Where a channel's picture is, for lists that came without one.
     pub fn channel_face(&self, id: &str) -> Result<String, String> {
+        if let Some(yt) = self.youtube() {
+            return Ok(yt.channel(id)?.avatar);
+        }
         let (v, base) = self.get_with_base(&format!("channels/{id}"), 20)?;
         Ok(avatar(&v, &base))
     }
 
-    /// The address at one of the person's own servers where this picture is, if there is one.
+    /// The address where this picture is, at one of the person's own servers or at YouTube, if
+    /// there is one.
     pub fn at_home(&self, url: &str) -> Option<String> {
+        if self.is_direct() {
+            return youtube::picture(url);
+        }
         let base = self.base();
         let url = fix_url(&base, &moved_url(&base, url));
         let own = self.servers.read();
@@ -408,7 +466,18 @@ impl Api {
         Err(last_err)
     }
 
+    /// Where a channel's newest videos are listed for feed readers.
+    pub fn feed_url(&self, id: &str) -> String {
+        if self.is_direct() {
+            return format!("https://www.youtube.com/feeds/videos.xml?channel_id={id}");
+        }
+        format!("{}/feed/channel/{id}", self.base())
+    }
+
     pub fn suggestions(&self, q: &str) -> Result<Vec<String>, String> {
+        if let Some(yt) = self.youtube() {
+            return yt.suggestions(q);
+        }
         let v = self.get(&format!("search/suggestions?q={}", encode(q)))?;
         Ok(list(&v["suggestions"])
             .iter()
@@ -417,14 +486,22 @@ impl Api {
             .collect())
     }
 
-    pub fn search(&self, q: &str, extra: &str, page: u32) -> Result<FeedPage, String> {
+    pub fn search(&self, q: &str, extra: &str, at: Cursor) -> Result<FeedPage, String> {
+        if let Some(yt) = self.youtube() {
+            return Ok(self.found(yt.search(q, extra, at)?));
+        }
+        let page = at.number();
         let (v, base) =
             self.get_with_base(&format!("search?q={}&page={page}{extra}", encode(q)), 45)?;
         let items = items(&v, &base);
         Ok(self.numbered(items, page))
     }
 
-    pub fn hashtag(&self, tag: &str, page: u32) -> Result<FeedPage, String> {
+    pub fn hashtag(&self, tag: &str, at: Cursor) -> Result<FeedPage, String> {
+        if let Some(yt) = self.youtube() {
+            return Ok(self.found(yt.hashtag(tag, at)?));
+        }
+        let page = at.number();
         let (v, base) = self.get_with_base(&format!("hashtag/{}?page={page}", encode(tag)), 45)?;
         let items = items(&v["results"], &base);
         Ok(self.numbered(items, page))
@@ -442,6 +519,9 @@ impl Api {
     fn details_of(&self, id: &str, through_server: bool, anew: bool) -> Result<Details, String> {
         if !crate::util::is_id(id) {
             return Err("Invalid video ID.".into());
+        }
+        if let Some(yt) = self.youtube() {
+            return self.details_from(yt, id);
         }
         // The server keeps its answers for some minutes, but not those for a given country.
         let how = match (through_server, anew) {
@@ -467,12 +547,44 @@ impl Api {
         Ok(d)
     }
 
+    /// What stands around a video and how to play it are found by two different ones, so both
+    /// are asked at once.
+    fn details_from(&self, yt: YouTube, id: &str) -> Result<Details, String> {
+        let around = {
+            let id = id.to_string();
+            std::thread::spawn(move || yt.around(&id))
+        };
+        let how = match self.finder.get() {
+            Some(find) => find(id),
+            None => Err("Nothing here can play videos.".into()),
+        };
+        let around = around.join().unwrap_or(Err(String::new()));
+        let mut d = youtube::together(around, how)?;
+        if self.no_shorts.load(Ordering::Relaxed) {
+            d.related.retain(|v| !is_short(v));
+        }
+        Ok(d)
+    }
+
+    /// Videos that go with this one.
+    pub fn related(&self, id: &str) -> Result<Vec<Video>, String> {
+        let all = match self.youtube() {
+            Some(yt) if crate::util::is_id(id) => yt.around(id)?.related,
+            _ => return Ok(self.details(id, true)?.related),
+        };
+        let all = self.sift(all.into_iter().map(Item::Video).collect());
+        Ok(youtube::videos(all))
+    }
+
     pub fn comments(
         &self,
         id: &str,
         newest: bool,
         token: Option<&str>,
     ) -> Result<CommentPage, String> {
+        if let Some(yt) = self.youtube() {
+            return yt.comments(id, newest, token);
+        }
         let mut path = format!(
             "comments/{id}?sort_by={}",
             if newest { "new" } else { "top" }
@@ -492,6 +604,9 @@ impl Api {
     }
 
     pub fn channel(&self, id: &str) -> Result<Channel, String> {
+        if let Some(yt) = self.youtube() {
+            return yt.channel(id);
+        }
         let (v, base) = self.get_with_base(&format!("channels/{id}"), 45)?;
         let mut c = channel(&v, &base);
         c.banner = list(&v["authorBanners"])
@@ -511,6 +626,13 @@ impl Api {
     /// The first page of a channel's tab with nothing left out, how many entries it had, and
     /// whether the server understood all of them.
     pub fn whole_tab(&self, id: &str, tab: &str) -> Result<(Vec<Video>, usize, bool), String> {
+        if let Some(yt) = self.youtube() {
+            let all = yt.channel_tab(id, tab, "newest", Cursor::Page(1))?.items;
+            let count = all.len();
+            let videos = youtube::videos(all);
+            let clean = videos.len() == count;
+            return Ok((videos, count, clean));
+        }
         let (v, base) = self.get_with_base(&format!("channels/{id}/{tab}?sort_by=newest"), 30)?;
         let Some(raw) = v["videos"].as_array() else {
             return Err("The server gave no list.".into());
@@ -536,6 +658,16 @@ impl Api {
         sort: &str,
         cursor: Cursor,
     ) -> Result<FeedPage, String> {
+        if let Some(yt) = self.youtube() {
+            let found = yt.channel_tab(id, tab, sort, cursor)?;
+            let next = found.next.map(Cursor::Token);
+            let shorts = tab == "shorts";
+            return Ok(if shorts {
+                (found.items, next)
+            } else {
+                (self.sift(found.items), next)
+            });
+        }
         let mut path = format!("channels/{id}/{tab}?sort_by={sort}");
         if let Cursor::Token(t) = &cursor {
             path += &format!("&continuation={}", encode(t));
@@ -553,7 +685,11 @@ impl Api {
         ))
     }
 
-    pub fn channel_search(&self, id: &str, q: &str, page: u32) -> Result<FeedPage, String> {
+    pub fn channel_search(&self, id: &str, q: &str, at: Cursor) -> Result<FeedPage, String> {
+        if let Some(yt) = self.youtube() {
+            return Ok(self.found(yt.channel_search(id, q, at)?));
+        }
+        let page = at.number();
         let (v, base) = self.get_with_base(
             &format!("channels/{id}/search?q={}&page={page}", encode(q)),
             45,
@@ -563,6 +699,9 @@ impl Api {
     }
 
     pub fn playlist(&self, id: &str) -> Result<Playlist, String> {
+        if let Some(yt) = self.youtube() {
+            return yt.playlist(id);
+        }
         let path = if id.starts_with("RD") {
             format!("mixes/{id}")
         } else {
@@ -594,6 +733,9 @@ impl Api {
 
     /// What a pasted address such as "/@name" points to: a channel id.
     pub fn resolve_channel(&self, url: &str) -> Result<String, String> {
+        if let Some(yt) = self.youtube() {
+            return yt.resolve_channel(url);
+        }
         let v = self.get(&format!("resolveurl?url={}", encode(url)))?;
         some(st(&v, "ucid"))
             .or_else(|| some(st(&v, "browseId")))
@@ -605,9 +747,17 @@ impl Api {
         Ok(parse_previews(&text, &self.base()))
     }
 
-    /// Raw JSON endpoint helper (used by live chat polling).
-    pub fn get_json(&self, path: &str, seconds: u64) -> Result<(Value, String), String> {
-        self.get_with_base(path, seconds)
+    /// The next part of a livestream's chat, and where the pictures in it are.
+    pub fn chat(&self, id: &str, token: Option<&str>) -> Result<(Value, String), String> {
+        if let Some(yt) = self.youtube() {
+            // Without a place to go through, addresses stay as they are.
+            return Ok((yt.chat(id, token)?, String::new()));
+        }
+        let mut path = format!("livechat/{id}");
+        if let Some(t) = token {
+            path += &format!("?continuation={}", encode(t));
+        }
+        self.get_with_base(&path, 12)
     }
 
     /// Fetches several things at once and keeps the ones that worked, in order.

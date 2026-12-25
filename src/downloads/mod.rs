@@ -39,7 +39,7 @@ const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[cfg(test)]
 pub use {
-    answers::{parse_ytdlp_details, read_probe, Stream},
+    answers::{captions_of, parse_ytdlp_details, previews_of, read_probe, Stream},
     library::cover,
 };
 #[cfg(test)]

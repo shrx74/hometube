@@ -167,7 +167,7 @@ fn one_refused_video_does_not_hand_everything_to_the_backup_server() {
         let api = Api::with_servers(vec![own.clone(), backup.clone()], "");
         assert!(api.details("aaaaaaaaaaa", true).is_ok());
         assert_eq!(api.active_server(), (own, false), "{answer}");
-        api.search("private words", "", 1).unwrap();
+        api.search("private words", "", Cursor::Page(1)).unwrap();
         assert_eq!(asked.lock().len(), 1, "only the video");
     }
     // One that is gone is still replaced.

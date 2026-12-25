@@ -187,7 +187,9 @@ pub struct Details {
     pub dash: Option<String>,
     pub captions: Vec<Caption>,
     pub related: Vec<Video>,
+    /// Where the list of the seek bar's little pictures is, or the list itself.
     pub storyboard: Option<String>,
+    pub previews: Vec<Preview>,
     pub chapters: Vec<(f64, String)>,
     pub problem: Option<String>,
     /// YouTube itself may have it, but the person hasn't said that it may be asked.

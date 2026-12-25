@@ -162,6 +162,9 @@ impl App {
             Beyond::Never
         };
         let (strict, proxy) = (s.strict_server_only, !s.proxy.trim().is_empty());
+        if s.direct() {
+            return Load::start(ctx, move || api.details(&id, false));
+        }
         Load::start(ctx, move || {
             // The server has no addresses for livestreams, so both are asked at once.
             let early = (on_air && beyond == Beyond::Fetch).then(|| {

@@ -202,6 +202,8 @@ impl Db {
         let (db, mut data) = Self::open_new(dir, read_only, key);
         if !read_only && !exists && db.closed().is_none() {
             data.settings = Settings::fresh();
+            // Who had a server set up before the first start wants to use it.
+            data.settings.youtube_direct = !crate::server::set_up_in(dir);
             db.send(DbOp::SaveSettings(Box::new(data.settings.clone())));
         }
         (db, data)

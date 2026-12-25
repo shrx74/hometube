@@ -3,7 +3,8 @@
 use super::queue::check_id;
 use super::tools::{find_program, quiet};
 use crate::api::{
-    is_http_url, select_audio_track, sort_tracks, AudioTrack, Details, Quality, Video,
+    is_http_url, select_audio_track, sort_tracks, AudioTrack, Caption, Details, Preview, Quality,
+    Video,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -484,6 +485,84 @@ fn film_streams(v: &Value, offers: &[Offer]) -> Streams {
     }
 }
 
+/// The subtitles there are: those somebody wrote, and what YouTube heard. Translations by
+/// machine are left out, as there are more than a hundred for every video.
+pub fn captions_of(v: &Value) -> Vec<Caption> {
+    let kinds = [("subtitles", ""), ("automatic_captions", "-orig")];
+    let mut out: Vec<Caption> = Vec::new();
+    for (kind, end) in kinds {
+        for (lang, all) in v[kind].as_object().into_iter().flatten() {
+            let Some(lang) = lang.strip_suffix(end) else {
+                continue;
+            };
+            let vtt = all.as_array().into_iter().flatten();
+            let Some(one) = vtt.into_iter().find(|f| f["ext"] == "vtt") else {
+                continue;
+            };
+            let url = one["url"].as_str().unwrap_or("");
+            if !crate::api::is_http_url(url) {
+                continue;
+            }
+            let name = one["name"].as_str().filter(|n| !n.is_empty());
+            let name = name.unwrap_or(lang);
+            out.push(Caption {
+                label: if end.is_empty() {
+                    name.into()
+                } else {
+                    let name = name.trim_end_matches(" (Original)");
+                    format!("{name} (auto-generated)")
+                },
+                lang: lang.into(),
+                url: url.into(),
+            });
+        }
+    }
+    out
+}
+
+/// The little pictures above the seek bar: sheets of rows and columns, each for its own time.
+pub fn previews_of(v: &Value) -> Vec<Preview> {
+    let formats = v["formats"].as_array().into_iter().flatten();
+    let boards = formats.filter(|f| f["format_note"] == "storyboard");
+    let wide = |f: &&Value| f["width"].as_i64().unwrap_or(0);
+    let Some(board) = boards.filter(|f| wide(f) <= 320).max_by_key(wide) else {
+        return Vec::new();
+    };
+    let size = |k: &str| board[k].as_f64().filter(|n| *n >= 1.0 && *n <= 1000.0);
+    let all = (size("rows"), size("columns"), size("width"), size("height"));
+    let (Some(rows), Some(columns), Some(w), Some(h)) = all else {
+        return Vec::new();
+    };
+    let each = board["fps"]
+        .as_f64()
+        .filter(|f| *f > 0.0001)
+        .map(|f| 1.0 / f);
+    let end = v["duration"].as_f64().unwrap_or(0.0);
+    let (Some(each), true) = (each, end > 0.0) else {
+        return Vec::new();
+    };
+    let (rows, columns) = (rows as usize, columns as usize);
+    let sheets = board["fragments"].as_array().into_iter().flatten();
+    let sheets = sheets.filter_map(|s| s["url"].as_str().filter(|u| crate::api::is_http_url(u)));
+    let mut out = Vec::new();
+    for (n, sheet) in sheets.enumerate() {
+        for i in 0..rows * columns {
+            let from = (n * rows * columns + i) as f64 * each;
+            if from >= end || out.len() >= 5000 {
+                return out;
+            }
+            let (x, y) = ((i % columns) as f64 * w, (i / columns) as f64 * h);
+            out.push(Preview {
+                from,
+                to: (from + each).min(end),
+                sheet: sheet.into(),
+                rect: [x as f32, y as f32, w as f32, h as f32],
+            });
+        }
+    }
+    out
+}
+
 /// Turns what `yt-dlp -J` says into what the watch page needs. Only http addresses get through.
 pub fn parse_ytdlp_details(v: &Value, fallback_id: &str) -> Result<Details, String> {
     let mut id = first_text(v, &["id"]);
@@ -587,6 +666,46 @@ mod tests {
         }
         assert!(!d.qualities.is_empty());
         assert!(d.qualities.iter().all(|q| q.has_audio || d.audio.is_some()));
+    }
+
+    #[test]
+    fn subtitles_and_little_pictures_are_found() {
+        let v = serde_json::json!({
+            "duration": 100.0,
+            "subtitles": {
+                "de": [{"ext": "json3", "url": "https://s.example/x"}, {"ext": "vtt", "url": "https://s.example/de", "name": "German"}],
+                "live_chat": [{"ext": "json", "url": "https://s.example/chat"}],
+                "fr": [{"ext": "vtt", "url": "file:///etc/passwd"}]
+            },
+            "automatic_captions": {
+                "en-orig": [{"ext": "vtt", "url": "https://s.example/en", "name": "English (Original)"}],
+                "en": [{"ext": "vtt", "url": "https://s.example/again", "name": "English"}],
+                "nl": [{"ext": "vtt", "url": "https://s.example/nl", "name": "Dutch"}]
+            },
+            "formats": [
+                {"format_note": "storyboard", "width": 48, "height": 27, "rows": 10, "columns": 10, "fps": 1.0, "fragments": [{"url": "https://p.example/small"}]},
+                {"format_note": "storyboard", "width": 160, "height": 90, "rows": 2, "columns": 3, "fps": 0.1, "fragments": [{"url": "https://p.example/0"}, {"url": "https://p.example/1"}]}
+            ]
+        });
+        let said: Vec<_> = captions_of(&v)
+            .into_iter()
+            .map(|c| (c.lang, c.label))
+            .collect();
+        let own = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            said,
+            [own("de", "German"), own("en", "English (auto-generated)")]
+        );
+
+        let all = previews_of(&v);
+        assert_eq!(all.len(), 10, "no more than the video is long");
+        let one = &all[7];
+        assert_eq!(
+            (one.from, one.to, one.sheet.as_str()),
+            (70.0, 80.0, "https://p.example/1")
+        );
+        assert_eq!(one.rect, [160.0, 0.0, 160.0, 90.0]);
+        assert!(previews_of(&serde_json::json!({})).is_empty());
     }
 
     #[test]

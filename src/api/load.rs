@@ -124,6 +124,16 @@ pub enum Cursor {
     Token(String),
 }
 
+impl Cursor {
+    /// For lists whose parts have numbers. One that goes on by a word begins at the front.
+    pub fn number(&self) -> u32 {
+        match self {
+            Cursor::Page(n) => *n,
+            Cursor::Token(_) => 1,
+        }
+    }
+}
+
 pub type FeedPage = (Vec<Item>, Option<Cursor>);
 type Source = Arc<dyn Fn(Cursor, CancelToken) -> Result<FeedPage, String> + Send + Sync>;
 

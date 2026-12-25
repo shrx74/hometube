@@ -27,7 +27,7 @@ pub struct Rule {
 
 /// Whether video comes through the person's own server. "Never contact YouTube" needs that too.
 pub fn via_server(s: &Settings) -> bool {
-    s.through_server || s.strict_server_only
+    !s.direct() && (s.through_server || s.strict_server_only)
 }
 
 /// What may be done about a video the person's own server can't give.
@@ -42,7 +42,8 @@ pub enum Beyond {
 
 impl Beyond {
     pub fn of(s: &Settings, agreed: bool) -> Self {
-        match (s.strict_server_only, s.through_server && !agreed) {
+        let first = s.through_server && !s.direct() && !agreed;
+        match (s.strict_server_only, first) {
             (true, _) => Self::Never,
             (_, true) => Self::Ask,
             _ => Self::Fetch,
@@ -344,6 +345,32 @@ impl Client {
             }
         }
         Err("The server sent this request in circles.".into())
+    }
+
+    /// Hands `json` to `url`. Nothing is followed from there: it would get what was handed over.
+    pub fn post(
+        &self,
+        url: &str,
+        json: &serde_json::Value,
+        within: Duration,
+    ) -> Result<Response<Body>, String> {
+        if !crate::api::is_http_url(url) {
+            return Err("Refused to open an unsupported address.".into());
+        }
+        self.rule.allows(url)?;
+        let near = host_of(url).is_some_and(|h| is_this_computer(&h));
+        let agent = if near {
+            &self.near
+        } else {
+            self.far.as_ref().map_err(String::clone)?
+        };
+        agent
+            .post(url)
+            .config()
+            .timeout_global(Some(within))
+            .build()
+            .send_json(json)
+            .map_err(|e| e.to_string())
     }
 }
 

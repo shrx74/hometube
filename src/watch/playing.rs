@@ -466,6 +466,9 @@ impl App {
             }
         }
         w.previews_later = d.storyboard.clone();
+        if !d.previews.is_empty() {
+            w.previews = Load::Ready(d.previews.clone());
+        }
         self.store.saw(&w.video, w.start);
         if w.video.live && w.chat.is_none() {
             w.chat = Some(LiveChat::new(&w.video.id));

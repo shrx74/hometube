@@ -311,6 +311,7 @@ pub(super) fn details(v: &Value, base: &str) -> Details {
             .filter(|r| crate::util::is_id(&r.id))
             .collect(),
         storyboard,
+        previews: Vec::new(),
         problem: some(st(v, "error")),
         ask: false,
     }

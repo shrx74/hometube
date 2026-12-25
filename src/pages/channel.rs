@@ -1,6 +1,6 @@
 //! A channel.
 
-use super::{failed, field_in, page_no};
+use super::{failed, field_in};
 use crate::api::*;
 use crate::app::{cx, App, Entry};
 use crate::store::{Settings, Sub};
@@ -144,7 +144,7 @@ impl App {
         let (api, id) = (self.api.clone(), id.to_string());
         let q = e.text.trim().to_string();
         if !q.is_empty() && e.tab == 0 {
-            e.feed = Some(Feed::new(move |c| api.channel_search(&id, &q, page_no(&c))));
+            e.feed = Some(Feed::new(move |c| api.channel_search(&id, &q, c)));
             return;
         }
         let tab = TABS[e.tab].1;

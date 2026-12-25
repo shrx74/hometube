@@ -28,13 +28,6 @@ use std::collections::HashSet;
 
 type Job = Box<dyn FnOnce() -> Result<Vec<Item>, String> + Send>;
 
-fn page_no(c: &Cursor) -> u32 {
-    match c {
-        Cursor::Page(n) => *n,
-        Cursor::Token(_) => 1,
-    }
-}
-
 fn needs_server(r: &Route) -> bool {
     matches!(
         r,
@@ -145,25 +138,25 @@ impl App {
                         ..Default::default()
                     };
                     Feed::new_cancellable(move |c, cancel| {
-                        home_page(&api, &data, &seen, page_no(&c), &cancel)
+                        home_page(&api, &data, &seen, c.number(), &cancel)
                     })
                 } else {
-                    Feed::new(move |c| api.search(q, &format!("&type=video{extra}"), page_no(&c)))
+                    Feed::new(move |c| api.search(q, &format!("&type=video{extra}"), c))
                 });
             }
             Route::Topic(i) => {
                 let t = &TOPICS[i];
                 e.feed = Some(Feed::new(move |c| {
-                    api.search(t.query, &format!("&type=video{}", t.extra), page_no(&c))
+                    api.search(t.query, &format!("&type=video{}", t.extra), c)
                 }));
             }
             Route::Search(q) => {
                 let extra = e.filters.extra();
-                e.feed = Some(Feed::new(move |c| api.search(&q, &extra, page_no(&c))));
+                e.feed = Some(Feed::new(move |c| api.search(&q, &extra, c)));
             }
             Route::Shorts => {
                 let subs: Vec<Sub> = self.store.data.subs.clone();
-                e.feed = Some(Feed::new(move |c| shorts_page(&api, &subs, page_no(&c))));
+                e.feed = Some(Feed::new(move |c| shorts_page(&api, &subs, c.number())));
             }
             Route::Channel(id) => self.fill_channel(e, &id),
             _ => {}
@@ -380,7 +373,7 @@ mod tests {
 
     #[test]
     fn pages_are_asked_for_by_their_number() {
-        assert_eq!(page_no(&Cursor::Page(7)), 7);
-        assert_eq!(page_no(&Cursor::Token("next".into())), 1);
+        assert_eq!(Cursor::Page(7).number(), 7);
+        assert_eq!(Cursor::Token("next".into()).number(), 1);
     }
 }

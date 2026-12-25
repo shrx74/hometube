@@ -46,6 +46,29 @@ impl App {
         });
     }
 
+    /// Everything comes from somewhere else now: a server, or YouTube itself.
+    pub(super) fn follow_source(&mut self) {
+        let s = &self.store.data.settings;
+        self.api.set_direct(s.direct(), &s.proxy);
+        self.server.conn = Conn::Checking;
+        self.server.checking = None;
+        self.server.misses = 0;
+        self.server.tried = None;
+        self.check_now();
+        self.playing.ahead.clear();
+        self.img.forget_failures();
+        self.feed.videos = Load::Idle;
+        // Lists go on with what the last source said comes next, so they begin again.
+        self.change_pages(|app, e| {
+            e.channel = Load::Idle;
+            e.playlist = Load::Idle;
+            if e.feed.is_some() {
+                app.fill(e);
+            }
+            true
+        });
+    }
+
     pub fn check_now(&mut self) {
         self.server.checked_at = -100.0;
     }
@@ -102,6 +125,11 @@ impl App {
                 Err(_) if was_up && self.server.misses < 2 => self.server.misses += 1,
                 Err(e) => self.server.conn = Conn::Down(e),
             }
+        }
+        if self.api.is_direct() {
+            // There is nothing to wait for. What can't be reached says so where it is missing.
+            self.server.conn = Conn::Up(String::new());
+            return;
         }
         let every = pause(self.up(), self.server.misses, job.finished);
         if self.server.checking.is_none() {

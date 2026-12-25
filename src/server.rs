@@ -440,6 +440,11 @@ pub fn next_command(engine: &Engine) -> Option<&'static str> {
     }
 }
 
+/// True when a server was set up for this library before, by the installer for example.
+pub fn set_up_in(data_dir: &Path) -> bool {
+    data_dir.join("invidious/docker-compose.yml").exists()
+}
+
 impl Helper {
     pub fn new(data_dir: &Path) -> Self {
         let dir = data_dir.join("invidious");

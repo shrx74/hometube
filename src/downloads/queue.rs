@@ -1,8 +1,8 @@
 //! The queue, and the work on one download.
 
 use super::answers::{
-    ffmpeg_tries_again, first_text, friendly, last_error, left_out, parse_ytdlp_details,
-    read_probe, stage_name, Probe, PIECE_MISSING,
+    captions_of, ffmpeg_tries_again, first_text, friendly, last_error, left_out,
+    parse_ytdlp_details, previews_of, read_probe, stage_name, Probe, PIECE_MISSING,
 };
 use super::files::{
     as_asked, clean_name, clear_half_made, clear_work, finish, hide, in_pieces, work_dir,
@@ -392,6 +392,22 @@ impl Downloads {
 
     /// Everything about a video or livestream, for when the server can't give it.
     pub fn fetch_ytdlp_details(&self, id: &str) -> Result<Details, String> {
+        parse_ytdlp_details(&self.all_about(id)?, id)
+    }
+
+    /// The same with subtitles and the seek bar's pictures, for when there is no server at all.
+    pub fn find(&self, id: &str) -> Result<Details, String> {
+        if !self.allowed {
+            return Err("Nothing is fetched from YouTube in this window.".into());
+        }
+        let json = self.all_about(id)?;
+        let mut d = parse_ytdlp_details(&json, id)?;
+        d.captions = captions_of(&json);
+        d.previews = previews_of(&json);
+        Ok(d)
+    }
+
+    fn all_about(&self, id: &str) -> Result<Value, String> {
         let out = self.ask(id, |c, _| {
             c.args(["-J", "--retries", "1", "--extractor-retries", "1"]);
         })?;
@@ -399,7 +415,7 @@ impl Downloads {
         if !out.status.success() && !json["formats"].is_array() && json["manifest_url"].is_null() {
             return Err(reason(&out));
         }
-        parse_ytdlp_details(&json, id)
+        Ok(json)
     }
 
     /// Fetches the subtitles in one language into a new folder inside `cache_dir`. Asks only

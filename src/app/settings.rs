@@ -31,6 +31,9 @@ impl App {
                 self.check_now();
             }
         }
+        if now.direct() != before.direct() && self.opts.server.is_none() {
+            self.follow_source();
+        }
         if now.proxy != before.proxy {
             if let Err(e) = self.api.set_proxy(&now.proxy) {
                 self.toast(&e);

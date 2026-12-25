@@ -1,7 +1,7 @@
 //! Live Chat panel for live streams: polls messages when supported by the backend,
 //! pauses auto-scroll on hover, and supports collapsing/hiding.
 
-use crate::api::{encode, fix_url, Api, Fetch};
+use crate::api::{fix_url, Api, Fetch};
 use crate::theme::*;
 use crate::widgets::*;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
@@ -284,11 +284,7 @@ fn is_unsupported_error(e: &str) -> bool {
 }
 
 fn fetch_chat(api: &Api, video_id: &str, token: Option<&str>) -> Result<ChatBatch, String> {
-    let mut path = format!("livechat/{video_id}");
-    if let Some(t) = token {
-        path += &format!("?continuation={}", encode(t));
-    }
-    match api.get_json(&path, 12) {
+    match api.chat(video_id, token) {
         Ok((v, base)) => Ok(parse_chat(&v, &base)),
         Err(e) if is_unsupported_error(&e) => Ok(ChatBatch {
             messages: Vec::new(),

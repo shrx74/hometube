@@ -42,6 +42,8 @@ pub struct Settings {
     pub fallback_servers: Vec<String>,
     /// Optional HTTP / SOCKS5 / Tor proxy URL (e.g., `socks5h://127.0.0.1:9050`; `socks5://` is upgraded to `socks5h://`).
     pub proxy: String,
+    /// Videos come from YouTube itself, without a server. "Never contact YouTube directly" wins.
+    pub youtube_direct: bool,
     /// Never contact YouTube directly; keep all playback and subtitles on the configured server only.
     pub strict_server_only: bool,
     /// Show autocomplete suggestions while typing in the search bar.
@@ -191,14 +193,20 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// What a new library begins with: the person's own channels first, and nothing that plays
-    /// by itself. Libraries from before keep what they have, so this isn't the usual value.
+    /// What a new library begins with: videos without setting anything up, the person's own
+    /// channels first, and nothing that plays by itself. Libraries from before keep what they have, so this isn't the usual value.
     pub fn fresh() -> Self {
         Self {
             landing: "subscriptions".into(),
             autoplay: false,
+            youtube_direct: true,
             ..Default::default()
         }
+    }
+
+    /// Whether YouTube itself is asked for everything, and no server.
+    pub fn direct(&self) -> bool {
+        self.youtube_direct && !self.strict_server_only
     }
 
     /// Reads saved settings, also those an older HomeTube wrote, and names what couldn't be read.
@@ -249,8 +257,9 @@ impl Settings {
 
     /// Every switch that decides whether somebody learns something, or whether what was watched is
     /// written down, with the position that gives away the least.
-    fn switches(&mut self) -> [(&'static str, &mut bool, bool); 19] {
+    fn switches(&mut self) -> [(&'static str, &mut bool, bool); 20] {
         [
+            ("youtube_direct", &mut self.youtube_direct, false),
             ("through_server", &mut self.through_server, true),
             ("strict_server_only", &mut self.strict_server_only, true),
             ("keep_history", &mut self.keep_history, false),
@@ -352,6 +361,7 @@ impl Default for Settings {
             server: crate::api::DEFAULT_SERVER.into(),
             fallback_servers: Vec::new(),
             proxy: String::new(),
+            youtube_direct: false,
             strict_server_only: false,
             search_suggestions: true,
             rss_feeds: true,

@@ -420,14 +420,18 @@ pub(super) fn shorts_page(api: &Api, subs: &[Sub], page: u32) -> Result<FeedPage
     }
     let own = jobs.len();
     let a = api.clone();
-    jobs.push(Box::new(move || Ok(a.hashtag("shorts", page)?.0)));
+    jobs.push(Box::new(move || {
+        Ok(a.hashtag("shorts", Cursor::Page(page))?.0)
+    }));
     if own == 0 {
         let a = api.clone();
         jobs.push(Box::new(move || {
-            Ok(
-                a.search("#shorts", "&type=video&duration=short&date=week", page)?
-                    .0,
-            )
+            Ok(a.search(
+                "#shorts",
+                "&type=video&duration=short&date=week",
+                Cursor::Page(page),
+            )?
+            .0)
         }));
     }
     let (lists, error) = Api::many(jobs);

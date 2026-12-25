@@ -369,21 +369,36 @@ fn answers_of_the_server() {
 }
 
 #[test]
+fn answers_of_youtube() {
+    let all = concat!(env!("CARGO_MANIFEST_DIR"), "/src/api/youtube/answers");
+    let seeds: Vec<Value> = std::fs::read_dir(all)
+        .unwrap()
+        .map(|f| std::fs::read(f.unwrap().path()).unwrap())
+        .map(|b| serde_json::from_slice(&b).unwrap())
+        .collect();
+    feed(|d| broken_json(&seeds, d), crate::api::read_anything_direct);
+}
+
+#[test]
 fn answers_of_yt_dlp() {
     let info = json!({
         "id": "dQw4w9WgXcQ", "title": "T", "channel": "A", "channel_id": "UCaaaaaaaaaaaaaaaaaaaaaa", "duration": 60.5, "is_live": false, "live_status": "not_live",
         "formats": [
             {"format_id": "137", "url": "https://a/v", "protocol": "https", "vcodec": "avc1.6", "acodec": "none", "height": 1080, "width": 1920, "fps": 30, "tbr": 900.5, "filesize": 500, "ext": "mp4", "dynamic_range": "HDR"},
             {"format_id": "140", "url": "https://a/a", "protocol": "https", "vcodec": "none", "acodec": "mp4a", "abr": 128.0, "language": "en", "filesize_approx": 50.5, "ext": "m4a"},
+            {"format_id": "sb0", "format_note": "storyboard", "url": "https://a/b", "width": 160, "height": 90, "rows": 5, "columns": 5, "fps": 0.5, "fragments": [{"url": "https://a/b0"}, {"url": "https://a/b1"}]},
             {"format_id": "95", "url": "https://a/l.m3u8", "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "mp4a", "height": 720, "tbr": 100},
         ],
         "subtitles": {"en": [{"ext": "vtt", "url": "https://a/s"}], "live_chat": []},
+        "automatic_captions": {"en-orig": [{"ext": "vtt", "url": "https://a/o", "name": "English (Original)"}], "de": [{"ext": "vtt", "url": "https://a/d"}]},
     });
     feed(
         |d| broken_json(std::slice::from_ref(&info), d),
         |v| {
             crate::downloads::read_probe(v);
             let _ = crate::downloads::parse_ytdlp_details(v, "dQw4w9WgXcQ");
+            crate::downloads::captions_of(v);
+            assert!(crate::downloads::previews_of(v).len() <= 5000);
         },
     );
 }

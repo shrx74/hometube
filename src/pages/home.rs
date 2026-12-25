@@ -204,8 +204,7 @@ pub(super) fn home_page(
         let api = api.clone();
         jobs.push(Box::new(move || {
             Ok(api
-                .details(&id, true)?
-                .related
+                .related(&id)?
                 .into_iter()
                 .take(10)
                 .map(Item::Video)
@@ -225,7 +224,7 @@ pub(super) fn home_page(
         let api = api.clone();
         jobs.push(Box::new(move || {
             Ok(api
-                .search(q, &format!("&type=video{extra}"), page)?
+                .search(q, &format!("&type=video{extra}"), Cursor::Page(page))?
                 .0
                 .into_iter()
                 .take(12)

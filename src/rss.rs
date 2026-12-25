@@ -54,7 +54,7 @@ fn fetch_channel(
     prev: &FeedMeta,
     known: Vec<Video>,
 ) -> Result<ChannelRefresh, String> {
-    let url = format!("{}/feed/channel/{}", api.base(), sub.id);
+    let url = api.feed_url(&sub.id);
     let (mut fresh, mut meta, mut failed) = (Vec::new(), None, None);
     let mut unchanged = false;
     match api.get_conditional(&url, &prev.etag, &prev.last_modified, 20) {
@@ -106,7 +106,10 @@ fn fetch_channel(
             t.settle(&mut all);
         }
         // What the lists leave open is looked up by itself, a few at a time.
-        for v in all.iter_mut().filter(|v| unsettled(v) && !v.live).take(6) {
+        // YouTube itself would be asked too much for that; there the lists have nearly all.
+        let looked_up = if api.is_direct() { 0 } else { 6 };
+        let open = all.iter_mut().filter(|v| unsettled(v) && !v.live);
+        for v in open.take(looked_up) {
             if let Ok(d) = api.details(&v.id, false) {
                 let d = d.video;
                 v.is_short = !d.live && !d.upcoming && (1..=LONGEST_SHORT).contains(&d.length);
