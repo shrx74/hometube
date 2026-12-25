@@ -54,6 +54,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked
       - run: python3 tools/install_test.py
+      - run: node tools/extension_test.mjs /usr/bin/google-chrome
       - name: Install what is needed to open the window
         run: |
           sudo apt-get update

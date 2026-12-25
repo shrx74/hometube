@@ -72,6 +72,14 @@ your address, **also when a proxy is set in HomeTube**.
 
 You can enter other servers for SponsorBlock and DeArrow in Settings › Advanced.
 
+### The browser extension
+
+- It asks nobody anything, collects nothing and keeps nothing. It hands the video, channel, playlist or
+  search you choose to HomeTube on the same computer, without the rest of the address.
+- It sees a page only when you press its button or choose it from the right-click menu. Only with **Open
+  every YouTube video in HomeTube** on does it see YouTube's pages, and no others.
+- Your browser still talks to YouTube when a YouTube page is opened there.
+
 ### Installing and updating
 
 The installer gets HomeTube from GitHub, missing programs from your system's own package servers,
