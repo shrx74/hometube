@@ -74,10 +74,10 @@ You can enter other servers for both in Settings › SponsorBlock.
 
 ### The browser extension
 
-- It asks nobody anything, collects nothing and keeps nothing. It hands the video, channel, playlist or
-  search you choose to HomeTube on the same computer, without the rest of the address.
-- It sees a page only when you press its button or choose it from the right-click menu. Only with **Open
-  every YouTube video in HomeTube** on does it see YouTube's pages, and no others.
+- It asks nobody anything and collects nothing. All it keeps is whether its switch is on. It hands the
+  video, channel, playlist or search to HomeTube on the same computer, without the rest of the address.
+- It sees YouTube's pages, to catch the videos there, and no others. With **Redirect YouTube videos** off
+  in its settings, it sees a page only when you press its button or choose it from the right-click menu.
 - Your browser still talks to YouTube when a YouTube page is opened there.
 - **Download extension** in HomeTube saves a copy that is already inside the app, so it asks nobody.
 

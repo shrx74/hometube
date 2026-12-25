@@ -5,7 +5,7 @@
 // Nothing reaches the internet: every address leads to a small server on this computer.
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:https";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -28,6 +28,8 @@ function links() {
     "https://www.youtube.com/playlist?list=PLabc_-1&si=me": "hometube://www.youtube.com/playlist?list=PLabc_-1",
     "https://www.youtube.com/@name/videos": "hometube://www.youtube.com/@name",
     "https://www.youtube.com/results?search_query=a+b%26c": "hometube://www.youtube.com/results?search_query=a%20b%26c",
+    [`https://consent.youtube.com/m?continue=${encodeURIComponent(WATCH + "&t=9")}&gl=DE`]: `${LINK}&t=9`,
+    [`https://consent.youtube.com/m?continue=${encodeURIComponent("https://consent.youtube.com/m")}`]: null,
     "https://www.youtube.com/": null,
     "https://www.youtube.com/watch?v=no": null,
     [`https://evilyoutube.com/watch?v=${ID}`]: null,
@@ -168,7 +170,7 @@ async function remove(dir) {
   }
 }
 
-async function inBrowser(program, always, trials) {
+async function inBrowser(program, trials) {
   const dir = mkdtempSync(join(tmpdir(), "hometube-extension-"));
   const [key, cert] = [join(dir, "key.pem"), join(dir, "cert.pem")];
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=www.youtube.com",
@@ -177,21 +179,11 @@ async function inBrowser(program, always, trials) {
     answer.setHeader("content-type", "text/html").end(PAGE);
   });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-  let path = EXTENSION;
-  if (always) {
-    // Nobody can answer the browser's question here, so this copy has the rights from the start.
-    path = join(dir, "extension");
-    cpSync(EXTENSION, path, { recursive: true });
-    const manifest = JSON.parse(readFileSync(join(path, "manifest.json")));
-    manifest.host_permissions = manifest.optional_host_permissions;
-    delete manifest.optional_host_permissions;
-    writeFileSync(join(path, "manifest.json"), JSON.stringify(manifest));
-  }
   const browser = new Browser(program, dir, server.address().port);
   try {
     // The first start on a new computer can take long, and says nothing about the extension.
     await browser.send("Browser.getVersion", {}, undefined, 90);
-    const { id } = await browser.send("Extensions.loadUnpacked", { path });
+    const { id } = await browser.send("Extensions.loadUnpacked", { path: EXTENSION });
     await trials(browser, id);
   } finally {
     const gone = new Promise((ok) => browser.child.on("exit", ok));
@@ -205,7 +197,17 @@ async function inBrowser(program, always, trials) {
   }
 }
 
+/** Turns the switch in the extension's settings. */
+async function flip(browser, id) {
+  const page = await browser.page(`chrome-extension://${id}/options.html`);
+  await until("the switch is on", () => page.run("document.querySelector('#redirect').checked"));
+  await page.run("document.querySelector('#redirect').click()");
+  // It is followed a moment later.
+  await wait(1000);
+}
+
 async function theButton(browser, id) {
+  await flip(browser, id);
   const page = await browser.page(WATCH + "&pp=track");
   await until("the video plays", () => page.run("document.querySelector('video').currentTime > 60"));
   assert.deepEqual(browser.opened(page), [], "nothing opens by itself");
@@ -251,8 +253,9 @@ async function everyVideo(browser) {
   await until("the page opens HomeTube", () => browser.opened(page).length === 1);
   assert.deepEqual(browser.opened(page), [LINK + "&t=42"]);
   assert.equal(await page.run("document.querySelector('video')"), null, "the video doesn't play here too");
-  await page.run("[...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Watch here')).click()");
-  await until("the video plays here", () => page.run("!!document.querySelector('video')"));
+  await page.run("location.reload()").catch(() => {}); // The page goes away before it can answer.
+  await wait(1500);
+  assert.equal(await page.run("document.querySelector('video')"), null, "nor when it is loaded again");
   assert.equal(browser.opened(page).length, 1);
   console.log("ok  a page with a video");
 }
@@ -261,8 +264,8 @@ links();
 console.log("ok  links");
 const program = process.argv[2];
 if (program) {
-  await inBrowser(program, false, theButton);
-  await inBrowser(program, true, everyVideo);
+  await inBrowser(program, theButton);
+  await inBrowser(program, everyVideo);
 } else {
   console.log("--  no browser named, so only the links were tried");
 }

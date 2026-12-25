@@ -16,12 +16,15 @@ Both are the same code, in [`extension`](../extension).
 
 **What it does**
 
+- **YouTube videos open in HomeTube by themselves**, wherever you click the link, and don't play in the
+  browser. The first time, tick **Always allow**. The leftover tab goes when you come back to it. To turn
+  this off, open the extension's settings and switch off **Redirect YouTube videos**.
 - **The button** opens the page you are on. A video goes on in HomeTube where you were, and stops in the
   browser.
 - **Right-click** a link to a video, channel, playlist or search, and choose **Open in HomeTube**.
-- **Open every YouTube video in HomeTube** is a switch in the extension's settings, off at first. Only
-  this needs access to YouTube's pages, and the browser asks you for it. Everything else on YouTube stays
-  in the browser.
+
+Channels, playlists and searches stay in the browser until you choose otherwise. Coming from version
+1.0, the extension opens its settings once: turn the switch on there and allow access to YouTube.
 
 It sends nothing anywhere and keeps nothing about you.
 
@@ -35,7 +38,7 @@ javascript:(()=>{const v=document.querySelector("video"),u=new URL(location.href
 
 ## In HomeTube
 
-- **Settings › General › Open links from the browser in** chooses between a new tab and the one you see.
+- **Settings › General › Open links in** chooses between a new tab and the one you see.
 - Any web page can send such a link. That's why one can only open a video, a channel, a playlist or a
   search, never settings, a server or a file.
 

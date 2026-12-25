@@ -55,6 +55,7 @@ jobs:
       - run: cargo test --locked
       - run: python3 tools/install_test.py
       - run: node tools/extension_test.mjs /usr/bin/google-chrome
+      - run: node tools/extension_firefox.mjs firefox
       - name: Install what is needed to open the window
         run: |
           sudo apt-get update

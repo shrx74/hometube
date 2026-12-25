@@ -4,17 +4,15 @@
   <title>Open in HomeTube</title>
   <style>
     :root { color-scheme: light dark; }
-    body { font: 15px/1.5 system-ui, sans-serif; max-width: 34em; margin: 1.5em; }
-    label { display: flex; gap: 0.6em; align-items: baseline; font-weight: 600; }
-    p { margin: 0.4em 0 1.2em; }
+    body { font: 16px/1.5 system-ui, sans-serif; max-width: 26em; margin: 3em auto; padding: 0 1em; }
+    h1 { font-size: 1.4em; }
+    label { display: flex; justify-content: space-between; align-items: center; }
+    input { width: 1.2em; height: 1.2em; }
   </style>
   <body>
-    <label><input type="checkbox" id="always" /> Open every YouTube video in HomeTube</label>
-    <p>
-      The browser asks you for access to YouTube's pages, because the videos have to be caught there.
-      Without this, the button and the right-click menu open what you choose.
-    </p>
-    <p>This extension sends nothing anywhere and keeps nothing about you.</p>
+    <h1>Open in HomeTube</h1>
+    <label>Redirect YouTube videos <input type="checkbox" id="redirect" /></label>
+    <p id="ask" hidden>Turn it on and allow access to YouTube.</p>
     <script src="options.js"></script>
   </body>
 </html>

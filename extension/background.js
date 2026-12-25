@@ -1,4 +1,4 @@
-// The button, the right-click menu, and the switch for opening every video by itself.
+// The button, the right-click menu, and the switch for opening videos by themselves.
 "use strict";
 
 if (typeof importScripts === "function") importScripts("links.js");
@@ -58,9 +58,10 @@ chrome.contextMenus.onClicked.addListener((what, tab) =>
   what.linkUrl ? openLink(tab, what.linkUrl) : openPage(tab),
 );
 
-/** The rights are the switch: with them every video opens in HomeTube, without them none does. */
+/** Videos open by themselves while the switch is on, which it is from the start, and the browser allows it. */
 async function followSwitch() {
-  const on = await chrome.permissions.contains({ origins: SITES });
+  const { redirect = true } = await chrome.storage.local.get("redirect");
+  const on = redirect && (await chrome.permissions.contains({ origins: SITES }));
   const [there] = await chrome.scripting.getRegisteredContentScripts({ ids: [CATCH] });
   if (on && !there) {
     const js = ["links.js", "catch.js"];
@@ -70,13 +71,31 @@ async function followSwitch() {
   }
 }
 
-chrome.permissions.onAdded.addListener(followSwitch);
-chrome.permissions.onRemoved.addListener(followSwitch);
-chrome.runtime.onStartup.addListener(followSwitch);
+// One after the other: two at once would both find nothing there, and the second would fail.
+let last = Promise.resolve();
+const keepUp = () => (last = last.then(followSwitch, followSwitch));
+
+chrome.storage.onChanged.addListener(keepUp);
+chrome.permissions.onAdded.addListener(keepUp);
+chrome.permissions.onRemoved.addListener(keepUp);
+chrome.runtime.onStartup.addListener(keepUp);
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
   const add = (id, title, more) => chrome.contextMenus.create({ id, title, ...more });
   add("link", "Open in HomeTube", { contexts: ["link"], targetUrlPatterns: SITES });
   add("page", "Open this page in HomeTube", { contexts: ["page", "video"], documentUrlPatterns: SITES });
-  await followSwitch();
+  await keepUp();
+  // Firefox doesn't ask again when an older version is replaced, so the person has to allow it there.
+  if (!(await chrome.permissions.contains({ origins: SITES }))) await chrome.runtime.openOptionsPage();
 });
+
+/** A tab that was only opened for a video isn't needed any more. */
+chrome.runtime.onMessage.addListener((what, { tab }) => {
+  if (what === "close" && tab) closeTab(tab);
+});
+
+async function closeTab(tab) {
+  // Without its last tab the whole window would go.
+  const all = await chrome.tabs.query({ windowId: tab.windowId });
+  if (all.length > 1) await chrome.tabs.remove(tab.id);
+}

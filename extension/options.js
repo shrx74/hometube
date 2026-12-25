@@ -1,13 +1,22 @@
 "use strict";
 
 const rights = { origins: ["*://*.youtube.com/*", "*://youtu.be/*"] };
-const box = document.getElementById("always");
+const box = document.getElementById("redirect");
 
-const show = async () => (box.checked = await chrome.permissions.contains(rights));
+async function show() {
+  const { redirect = true } = await chrome.storage.local.get("redirect");
+  const allowed = await chrome.permissions.contains(rights);
+  box.checked = redirect && allowed;
+  document.getElementById("ask").hidden = allowed;
+}
 
 box.addEventListener("change", async () => {
+  const redirect = box.checked;
   // The browser only asks right after the click, so nothing may come before this.
-  await (box.checked ? chrome.permissions.request(rights) : chrome.permissions.remove(rights));
+  if (redirect) await chrome.permissions.request(rights);
+  await chrome.storage.local.set({ redirect });
   await show();
 });
+chrome.permissions.onAdded.addListener(show);
+chrome.permissions.onRemoved.addListener(show);
 show();

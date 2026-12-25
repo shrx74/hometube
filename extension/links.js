@@ -21,6 +21,11 @@ function forHomeTube(address, at) {
     return null;
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  // Some people are asked about cookies first. The page they wanted is in that address.
+  if (url.hostname === "consent.youtube.com") {
+    const wanted = url.searchParams.get("continue") || "";
+    return wanted.includes("consent.youtube.com") ? null : forHomeTube(wanted, at);
+  }
   const parts = url.pathname.split("/").filter(Boolean);
   const [first = "", second = ""] = parts;
   const short = url.hostname === "youtu.be";

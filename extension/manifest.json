@@ -1,18 +1,18 @@
 {
   "manifest_version": 3,
   "name": "Open in HomeTube",
-  "version": "1.0",
-  "description": "Opens YouTube videos, channels, playlists and searches in the HomeTube app.",
+  "version": "1.1",
+  "description": "Opens YouTube videos in the HomeTube app instead of the browser.",
   "homepage_url": "https://github.com/shrx74/hometube",
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
   "action": {
     "default_title": "Open in HomeTube",
     "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
   },
-  "options_ui": { "page": "options.html", "open_in_tab": false },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
   "background": { "service_worker": "background.js", "scripts": ["links.js", "background.js"] },
-  "permissions": ["activeTab", "contextMenus", "scripting"],
-  "optional_host_permissions": ["*://*.youtube.com/*", "*://youtu.be/*"],
+  "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "host_permissions": ["*://*.youtube.com/*", "*://youtu.be/*"],
   "minimum_chrome_version": "121",
   "browser_specific_settings": {
     "gecko": {
