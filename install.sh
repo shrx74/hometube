@@ -485,6 +485,7 @@ Icon=hometube
 Terminal=false
 Categories=AudioVideo;Video;Player;
 StartupWMClass=hometube
+MimeType=x-scheme-handler/hometube;
 TEXT
     sudo install -Dm644 "$WORK/hometube.desktop" "$DESKTOP" </dev/null
     if have update-desktop-database; then

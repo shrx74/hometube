@@ -191,7 +191,7 @@ pub fn split_port(place: &str, usual: u16) -> Option<(String, u16)> {
 }
 
 /// "%40" → "@".
-fn decoded(s: &str) -> String {
+pub fn decoded(s: &str) -> String {
     let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
     while i < b.len() {
         let hex = (b[i] == b'%')

@@ -66,6 +66,11 @@ pub fn read(mut args: impl Iterator<Item = OsString>) -> Result<Start, Stop> {
     opts.frames = FRAMES;
     let text = |a: OsString| a.to_string_lossy().into_owned();
     while let Some(a) = args.next().map(text) {
+        if crate::util::is_from_browser(&a) {
+            // It comes from a web page. Whatever a page got in behind it doesn't count.
+            opts.open = Some(a);
+            break;
+        }
         start.plain &= matches!(a.as_str(), "--open" | "--data-dir") || !a.starts_with("--");
         match a.as_str() {
             "--help" | "-h" => return Err(Stop::Help),
@@ -180,6 +185,22 @@ mod tests {
         assert_eq!(open(&["--open", "--light"]).as_deref(), Some("--light"));
         assert_eq!(open(&["--server", "127.0.0.1:3000"]), None);
         assert_eq!(open(&["--open"]), None);
+    }
+
+    #[test]
+    fn nothing_behind_a_link_from_a_web_page_counts() {
+        let s = start(&[
+            "hometube://youtu.be/x",
+            "--data-dir",
+            "/tmp/x",
+            "--server",
+            "evil",
+        ]);
+        assert_eq!(s.opts.open.as_deref(), Some("hometube://youtu.be/x"));
+        assert_eq!(
+            (s.opts.data_dir, s.opts.server, s.plain),
+            (None, None, true)
+        );
     }
 
     #[test]

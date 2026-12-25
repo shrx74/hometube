@@ -3,6 +3,7 @@
 use super::App;
 use super::Entry;
 use crate::api::*;
+use crate::util::{from_browser, is_from_browser, searched};
 use crate::widgets::*;
 use eframe::egui::{self};
 
@@ -28,6 +29,10 @@ impl App {
 
     /// Opens a page named on the command line: a video address or "search:cats", "history"…
     pub fn open_named(&mut self, what: &str) {
+        if is_from_browser(what) {
+            self.open_from_browser(what);
+            return;
+        }
         let (name, rest) = what.split_once(':').unwrap_or((what, ""));
         let route = match name {
             "home" => Route::Home,
@@ -65,6 +70,24 @@ impl App {
             }
         };
         self.acts.push(Act::Go(route));
+    }
+
+    /// A link that a web page or the browser's extension sent. It never does more than show a page.
+    fn open_from_browser(&mut self, link: &str) {
+        let Some(url) = from_browser(link) else {
+            self.toast("HomeTube can't open that link");
+            return;
+        };
+        let act = match searched(&url) {
+            Some(words) => {
+                self.search.query = words.clone();
+                Act::Go(Route::Search(words))
+            }
+            None => link_act(&url),
+        };
+        if !matches!(act, Act::Browser(_)) {
+            self.acts.push(act);
+        }
     }
 
     pub fn entry_mut(&mut self) -> &mut Entry {

@@ -199,8 +199,14 @@ fn links() {
             "https://yewtu.be/channel/UCaaaaaaaaaaaaaaaaaaaaaa?start=1e3",
             "https://www.youtube.com/playlist?list=PLabcdefghijklmnop",
             "http://user:pw@[::1]:3000/embed/dQw4w9WgXcQ#x",
+            "hometube://www.youtube.com/results?search_query=a+%C3%A9",
+            "hometube://https//youtu.be/dQw4w9WgXcQ?t=42",
         ],
         |t| {
+            if crate::util::is_from_browser(t) {
+                let url = crate::util::from_browser(t);
+                assert!(url.is_none_or(|u| u.starts_with("https://")));
+            }
             if let Some(Link::Video(id, at)) = parse_link(t) {
                 assert!(crate::util::is_id(&id));
                 assert!(at.is_finite() && at >= 0.0, "{at}");

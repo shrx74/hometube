@@ -36,6 +36,13 @@ Source: "stage\*"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\HomeTube"; Filename: "{app}\hometube.exe"; IconFilename: "{app}\hometube.ico"
 Name: "{autodesktop}\HomeTube"; Filename: "{app}\hometube.exe"; IconFilename: "{app}\hometube.ico"; Tasks: desktopicon
 
+; Links that begin with hometube:// open here. The browser asks before it follows one.
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\hometube"; ValueType: string; ValueName: ""; ValueData: "URL:HomeTube"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\hometube"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\hometube\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\hometube.ico"
+Root: HKCU; Subkey: "Software\Classes\hometube\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\hometube.exe"" ""%1"""
+
 [Run]
 Filename: "{code:DockerDesktop}"; Description: "Open Docker Desktop (it must be running for a video server of your own)"; Flags: nowait postinstall skipifsilent unchecked; Check: HasDockerDesktop
 Filename: "{app}\hometube.exe"; Description: "{cm:LaunchProgram,HomeTube}"; Flags: nowait postinstall skipifsilent

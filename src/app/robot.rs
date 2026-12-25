@@ -687,6 +687,30 @@ mod tests {
         assert_eq!(r.app.route(), Route::Channel(format!("UC{:022}", 1)));
     }
 
+    #[test]
+    fn a_web_page_cannot_make_the_app_do_more_than_show_a_page() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let ctx = r.ctx.clone();
+        r.go(Route::History);
+        for link in [
+            "hometube://settings",
+            "hometube://server",
+            "hometube:///etc/passwd",
+        ] {
+            r.app.open_from_outside(&ctx, Some(link));
+            r.frames(4);
+            assert!(
+                !matches!(r.app.route(), Route::Settings | Route::Server),
+                "{link}"
+            );
+            assert!(r.app.ask.dialog.is_none(), "{link}");
+        }
+        let words = "hometube://www.youtube.com/results?search_query=settings";
+        r.app.open_from_outside(&ctx, Some(words));
+        r.frames(4);
+        assert_eq!(r.app.route(), Route::Search("settings".into()));
+    }
+
     /// Every visit makes the page anew. What was kept in mind for the one before must go, or the
     /// memory in use grows for as long as the app is open.
     #[test]

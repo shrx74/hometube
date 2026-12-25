@@ -219,6 +219,65 @@ fn is_invidious(host: &str) -> bool {
         || host == "yewtu.be"
 }
 
+/// The address behind a `hometube://` link, which stands for the same one with `https://`. Any web
+/// page can send such a link, so only pages of YouTube come through: nothing that changes something,
+/// and no place on this computer.
+pub fn from_browser(link: &str) -> Option<String> {
+    let rest = link.trim().get(SCHEME.len()..)?.trim_start_matches('/');
+    // Some programs put the whole address behind it, and browsers then drop the second colon.
+    let whole = ["https://", "https//", "http://", "http//"];
+    let page = whole.iter().find_map(|w| rest.strip_prefix(w));
+    let url = format!("https://{}", page.unwrap_or(rest));
+    let (host, _) = split_url(&url)?;
+    if !YOUTUBE.contains(&host) || url.len() > 2000 || url.chars().any(char::is_control) {
+        return None;
+    }
+    let plain = |id: &str| {
+        let sign = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+        (2..=64).contains(&id.len()) && id.bytes().all(sign)
+    };
+    let fine = match parse_link(&url) {
+        Some(Link::Playlist(id) | Link::Channel(id)) => plain(&id),
+        Some(Link::Video(..) | Link::Named(_)) => true,
+        None => searched(&url).is_some(),
+    };
+    fine.then_some(url)
+}
+
+const YOUTUBE: [&str; 6] = [
+    "www.youtube.com",
+    "youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+    "www.youtube-nocookie.com",
+];
+
+/// What the links begin with that the browser hands to HomeTube.
+const SCHEME: &str = "hometube:";
+
+pub fn is_from_browser(text: &str) -> bool {
+    let start = text.trim_start().get(..SCHEME.len());
+    start.is_some_and(|s| s.eq_ignore_ascii_case(SCHEME))
+}
+
+/// The words of a search on YouTube.
+pub fn searched(url: &str) -> Option<String> {
+    let (host, rest) = split_url(url)?;
+    let (path, query) = rest.split_once('?')?;
+    if !YOUTUBE.contains(&host) || path.trim_matches('/') != "results" {
+        return None;
+    }
+    let words = param(query, "search_query")?.replace('+', " ");
+    let words: String = crate::net::decoded(&words)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let words = words.trim();
+    (!words.is_empty()).then(|| words.into())
+}
+
 /// Understands pasted video, playlist and channel addresses.
 pub fn parse_link(text: &str) -> Option<Link> {
     let text = text.trim();
@@ -393,6 +452,77 @@ pub fn count(n: usize, what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_from_a_web_page_opens_only_pages_of_youtube() {
+        for (link, page) in [
+            (
+                "hometube://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42",
+                "www.youtube.com/watch?v=dQw4w9WgXcQ&t=42",
+            ),
+            ("HomeTube://youtu.be/dQw4w9WgXcQ", "youtu.be/dQw4w9WgXcQ"),
+            (
+                "hometube://https//youtu.be/dQw4w9WgXcQ",
+                "youtu.be/dQw4w9WgXcQ",
+            ),
+            (
+                "hometube:https://youtu.be/dQw4w9WgXcQ",
+                "youtu.be/dQw4w9WgXcQ",
+            ),
+            ("hometube://www.youtube.com/@name", "www.youtube.com/@name"),
+            (
+                "hometube://www.youtube.com/playlist?list=PLabc-_1",
+                "www.youtube.com/playlist?list=PLabc-_1",
+            ),
+            (
+                "hometube://www.youtube.com/results?search_query=a+b",
+                "www.youtube.com/results?search_query=a+b",
+            ),
+        ] {
+            assert!(is_from_browser(link), "{link}");
+            assert_eq!(
+                from_browser(link),
+                Some(format!("https://{page}")),
+                "{link}"
+            );
+        }
+        for link in [
+            "hometube:",
+            "hometube://settings",
+            "hometube://server",
+            "hometube://downloads",
+            "hometube:///etc/passwd",
+            "hometube://file:///etc/passwd",
+            "hometube://--data-dir",
+            "hometube://127.0.0.1:3000/watch?v=dQw4w9WgXcQ",
+            "hometube://evilyoutube.com/@name",
+            "hometube://x@www.youtube.com/@name",
+            "hometube://www.youtube.com/",
+            "hometube://www.youtube.com/channel/..%2f..%2fx",
+            "hometube://www.youtube.com/playlist?list=a/../b",
+            "hometube://www.youtube.com/results?search_query=",
+            "hometube://www.youtube.com/@a\nb",
+        ] {
+            assert!(is_from_browser(link), "{link}");
+            assert_eq!(from_browser(link), None, "{link}");
+        }
+        for text in [
+            "",
+            "home",
+            "hometube",
+            "https://youtu.be/x",
+            "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+        ] {
+            assert!(!is_from_browser(text), "{text}");
+        }
+        let words =
+            |q: &str| searched(&format!("https://www.youtube.com/results?search_query={q}"));
+        assert_eq!(
+            words("slow+trips%20%C3%A9&sp=x").as_deref(),
+            Some("slow trips \u{e9}")
+        );
+        assert_eq!(words("+"), None);
+    }
 
     #[test]
     fn one_of_a_thing_is_not_called_many() {
