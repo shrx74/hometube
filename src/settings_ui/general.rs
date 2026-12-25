@@ -55,6 +55,22 @@ impl App {
             if first != shown {
                 s.landing = first;
             }
+            let often = match (s.notify_new, s.notify_daily) {
+                (false, _) => 2,
+                (true, daily) => usize::from(daily),
+            };
+            if let Some(i) = dropdown_row(
+                ui,
+                "notify",
+                "Notifications for new videos",
+                "",
+                &["At once", "Once a day, at 18:00", "Never"],
+                often,
+                &pal,
+            ) {
+                s.notify_new = i < 2;
+                s.notify_daily = i == 1;
+            }
             ui.add_space(6.0);
             toggle_grid(
                 ui,
@@ -63,7 +79,6 @@ impl App {
                     ("Reopen tabs from last time", "", &mut s.keep_tabs),
                     ("Block Shorts", "", &mut s.no_shorts),
                     ("Suggest from watch history", "", &mut s.home_history),
-                    ("Notifications for new videos", "", &mut s.notify_new),
                     (
                         "Tell me about new versions",
                         "Asks GitHub each time HomeTube starts",

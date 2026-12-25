@@ -17,6 +17,8 @@ use std::time::Duration;
 /// After a long break, older uploads are no news any more.
 const NEWS_FOR: i64 = 14 * 86_400;
 const MOST: usize = 50;
+/// The hour when news come that are wanted once a day.
+const EVENING: i64 = 18;
 /// Seconds between two looks at the channels.
 const LOOK_EVERY: f64 = 1200.0;
 const WIDE: f32 = 440.0;
@@ -104,8 +106,10 @@ impl Alerts {
         new
     }
 
-    pub fn unseen(&self) -> usize {
-        self.list.iter().filter(|a| !a.seen).count()
+    /// How many came until then and weren't seen.
+    pub fn unseen(&self, until: i64) -> usize {
+        let new = |a: &&Alert| !a.seen && a.video.published <= until;
+        self.list.iter().filter(new).count()
     }
 
     pub fn is_quiet(&self, channel: &str) -> bool {
@@ -123,7 +127,7 @@ impl Alerts {
     }
 
     fn see_all(&mut self) -> bool {
-        let n = self.unseen();
+        let n = self.unseen(i64::MAX);
         self.list.iter_mut().for_each(|a| a.seen = true);
         n > 0
     }
@@ -142,6 +146,12 @@ impl Alerts {
     }
 }
 
+/// The last time it was evening. `now` is the time, and `local` the same on the clock on the wall.
+fn last_evening(now: i64, local: i64) -> i64 {
+    let since = (local - EVENING * 3600).rem_euclid(86_400);
+    now - since
+}
+
 /// What the bell needs to remember while HomeTube is open.
 #[derive(Default)]
 pub struct Bell {
@@ -153,6 +163,8 @@ pub struct Bell {
     mark: (usize, usize, usize, bool, usize),
     /// Channels outside the chosen group; the Subscriptions page doesn't fetch those.
     others: Option<Fetch<Vec<Video>>>,
+    /// The evening whose news were told last.
+    evening: i64,
     /// The list of channels shows instead of the news.
     channels: bool,
     /// What was cleared last, for "Undo".
@@ -209,6 +221,7 @@ impl App {
             self.bell.others = None;
         }
         let others = others.and_then(Result::ok).unwrap_or_default();
+        self.tell_evening(ctx, clock);
         let feed: &[Video] = match &self.feed.videos {
             Load::Ready(l) => l,
             _ => &[],
@@ -242,7 +255,31 @@ impl App {
         if changed {
             self.store.save_alerts();
         }
-        self.tell_desktop(ctx, new);
+        if !self.store.data.settings.notify_daily {
+            self.tell_desktop(ctx, new);
+        }
+    }
+
+    /// Until when the bell counts new videos.
+    fn news_until(&self, now: i64) -> i64 {
+        if self.store.data.settings.notify_daily {
+            last_evening(now, crate::util::local(now))
+        } else {
+            i64::MAX
+        }
+    }
+
+    /// For those who want to hear of new videos once a day: all of the day together.
+    fn tell_evening(&mut self, ctx: &egui::Context, now: i64) {
+        let evening = self.news_until(now);
+        if evening > now || evening <= self.bell.evening.max(self.bell.from) {
+            return;
+        }
+        self.bell.evening = evening;
+        let day = evening - 86_400..=evening;
+        let list = self.store.data.alerts.list.iter();
+        let new = list.filter(|a| !a.seen && day.contains(&a.video.published));
+        self.tell_desktop(ctx, new.map(|a| a.video.clone()).collect());
     }
 
     /// With a group of channels chosen, the others still count for the bell.
@@ -277,7 +314,9 @@ impl App {
 
     /// Only for uploads that came while HomeTube was open, and only when it's in the background.
     fn tell_desktop(&self, ctx: &egui::Context, mut new: Vec<Video>) {
-        new.retain(|v| v.published > self.bell.from);
+        if !self.store.data.settings.notify_daily {
+            new.retain(|v| v.published > self.bell.from);
+        }
         if new.is_empty() || ctx.input(|i| i.raw.focused) || self.opts.screenshot.is_some() {
             return;
         }
@@ -309,7 +348,8 @@ impl App {
         };
         let r = icon_button(ui, at, ic.outlined(), &pal, "Notifications");
         let unseen = if on {
-            self.store.data.alerts.unseen()
+            let until = self.news_until(crate::util::now());
+            self.store.data.alerts.unseen(until)
         } else {
             0
         };
@@ -722,9 +762,12 @@ mod tests {
         a.follow(&[sub("a")], NOW);
         let feed = [video("one", "a", NOW + 1), video("two", "a", NOW + 2)];
         look(&mut a, &feed, NOW + 5);
-        assert_eq!((a.unseen(), a.list[0].video.id.as_str()), (2, "two"));
+        assert_eq!(
+            (a.unseen(i64::MAX), a.list[0].video.id.as_str()),
+            (2, "two")
+        );
         assert!(a.open("one") && !a.open("one"));
-        assert_eq!(a.unseen(), 1);
+        assert_eq!(a.unseen(i64::MAX), 1);
         assert!(a.see_all() && !a.see_all());
         a.list.clear();
         assert!(look(&mut a, &feed, NOW + 9).is_empty());
@@ -775,5 +818,23 @@ mod tests {
         assert_eq!(look(&mut a, &[p], NOW + 150), ["premiere"]);
         assert!(look(&mut a, &[video("stale", "a", NOW + 200)], NOW + 40 * DAY).is_empty());
         assert!(a.told.is_empty());
+    }
+
+    #[test]
+    fn once_a_day_means_in_the_evening() {
+        // Two hours ahead of the world's clock, as in Vienna in summer.
+        let evening = |hour: i64| last_evening(NOW + hour * 3600, NOW + (hour + 2) * 3600);
+        assert_eq!(evening(15), NOW - DAY + 16 * 3600, "at 17:00, yesterday's");
+        assert_eq!(evening(16), NOW + 16 * 3600);
+        assert_eq!(evening(20), NOW + 16 * 3600, "at 22:00, today's");
+        let mut a = Alerts::default();
+        a.follow(&[sub("A")], NOW - DAY);
+        let new = [
+            video("one", "A", NOW + 9 * 3600),
+            video("two", "A", NOW + 17 * 3600),
+        ];
+        look(&mut a, &new, NOW + 20 * 3600);
+        assert_eq!(a.unseen(evening(20)), 1, "the later one waits for tomorrow");
+        assert_eq!(a.unseen(evening(41)), 2);
     }
 }
