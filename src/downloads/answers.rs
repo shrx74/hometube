@@ -170,6 +170,9 @@ pub fn bytes_text(n: u64) -> String {
     }
 }
 
+/// What is said while nothing can be reached. An open video asks again by itself then.
+pub const OFFLINE: &str = "No internet connection.";
+
 /// yt-dlp's last words, in words that help.
 pub(super) fn friendly(err: &str) -> String {
     let low = err.to_lowercase();
@@ -189,6 +192,9 @@ pub(super) fn friendly(err: &str) -> String {
     if has(&["permission denied", "read-only file system"]) {
         return "The download folder can't be written to. Choose another one in Settings.".into();
     }
+    if has(&["proxyerror", "connect to proxy", "tunnel connection failed"]) {
+        return "The proxy couldn't be reached.".into();
+    }
     if has(&[
         "getaddrinfo",
         "name resolution",
@@ -197,7 +203,7 @@ pub(super) fn friendly(err: &str) -> String {
         "timed out",
         "connection refused",
     ]) {
-        return "The internet couldn't be reached. Check the connection, then try again.".into();
+        return OFFLINE.into();
     }
     if has(&["requested format is not available"]) {
         return "The chosen quality isn't available for this video. Pick another one.".into();
@@ -636,6 +642,15 @@ mod tests {
         assert_eq!(p.streams.len(), 2);
         assert_eq!(p.streams[0].pick, "134+ba/134");
         assert!(friendly("ERROR: [youtube] x: Sign in to confirm your age").contains("Settings"));
+        let refused = "Connection refused (caused by";
+        assert_eq!(
+            friendly(&format!("ERROR: {refused} TransportError)")),
+            OFFLINE
+        );
+        let proxy = friendly(&format!(
+            "ERROR: Unable to connect to proxy: {refused} ProxyError)"
+        ));
+        assert!(proxy.contains("proxy"), "{proxy}");
         for e in [
             "ERROR: fragment 6 not found, unable to continue",
             "ERROR: \r[download] Got error: HTTP Error 404: Not Found. Giving up after 10 retries",

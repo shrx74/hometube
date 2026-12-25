@@ -1453,6 +1453,18 @@ mod tests {
         assert!(!r.says("still getting ready"));
     }
 
+    #[test]
+    fn a_video_begins_by_itself_once_the_internet_is_back() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Watch("demo0000001".into()));
+        r.until("the video is there", |r| r.says("Invented video 1"));
+        let w = r.app.playing.watch.as_mut().unwrap();
+        w.fail(crate::downloads::OFFLINE);
+        r.until("it says why", |r| r.says("No internet connection"));
+        r.until("it was asked again", |r| !r.says("No internet connection"));
+        assert!(r.says("subscribers"), "the new answer is used");
+    }
+
     /// Between YouTube and a server and back. The proxy is dead, so nobody is really asked.
     #[test]
     fn where_videos_come_from_can_be_chosen() {

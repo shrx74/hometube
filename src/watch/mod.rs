@@ -211,6 +211,13 @@ impl Watch {
         self.problem.is_some()
     }
 
+    /// As if nothing could be found out about the video.
+    #[cfg(test)]
+    pub fn fail(&mut self, why: &str) {
+        self.details = Load::Failed(why.into());
+        (self.problem, self.met) = (None, false);
+    }
+
     /// Whether the way out is to get it from YouTube, and that wasn't tried yet.
     fn asks(&self) -> bool {
         !self.agreed && self.details.ready().is_some_and(|d| d.ask)

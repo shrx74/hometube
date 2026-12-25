@@ -11,7 +11,7 @@ mod options;
 mod queue;
 mod tools;
 
-pub use answers::{bytes_text, Probe};
+pub use answers::{bytes_text, Probe, OFFLINE};
 pub use files::{
     choose_folder, clean_name, default_folder, delete, delete_question, downloads_folder,
     path_inside, reveal,

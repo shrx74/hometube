@@ -420,8 +420,8 @@ impl App {
         }
     }
 
-    /// A server that was just started can't give videos yet. Asks it again now and then, and takes
-    /// its answer as soon as it is another one.
+    /// A server that was just started can't give videos yet, and without internet nobody can. Asks
+    /// again now and then, and takes the answer as soon as it is another one.
     fn ask_until_ready(&mut self, ctx: &egui::Context) {
         let now = self.clock();
         let Some(w) = &mut self.playing.watch else {
@@ -767,11 +767,11 @@ impl Sleep {
     }
 }
 
-/// How many seconds a server that is getting ready is left alone before it is asked again.
+/// How many seconds pass before something that will come by itself is asked for again.
 const ASK_AGAIN: f64 = if cfg!(test) { 0.1 } else { 5.0 };
 
 fn not_ready(problem: &str) -> bool {
-    problem.starts_with(crate::api::GETTING_READY)
+    problem.starts_with(crate::api::GETTING_READY) || problem == crate::downloads::OFFLINE
 }
 
 /// What a stream needs.
