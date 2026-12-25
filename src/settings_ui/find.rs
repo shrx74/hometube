@@ -195,7 +195,8 @@ impl App {
         } else {
             "Results"
         };
-        section(ui, &pal, title, "find-results", |ui| {
+        page_title(ui, title, &pal);
+        section(ui, &pal, "", "find-results", |ui| {
             if found.is_empty() {
                 note(
                     ui,

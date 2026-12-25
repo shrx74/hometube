@@ -1947,7 +1947,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             r.frames(8);
             assert_eq!(r.app.route(), page);
-            for name in explore.iter().chain(&["Home", "Shorts", "Look around"]) {
+            for name in explore.iter().chain(&["Home", "Shorts"]) {
                 assert!(r.find(name).is_none(), "{name} on {page:?}");
             }
         }
