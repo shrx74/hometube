@@ -27,7 +27,7 @@ enum Pressed {
 impl App {
     pub(super) fn search_box(&mut self, ui: &mut Ui, area: Rect) {
         let ctx = ui.ctx().clone();
-        let id = Id::unique("search-field");
+        let id = Id::unique(("search-field", self.window));
         let field = Rect::from_min_max(area.min, area.max - vec2(64.0, 0.0));
         let button = Rect::from_min_max(pos2(field.right(), area.top()), area.max);
         let focused = ctx.memory(|m| m.has_focus(id));

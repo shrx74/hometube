@@ -202,7 +202,7 @@ impl App {
                 .show(ui, |ui| {
                     let t = motion::appear(
                         ui.ctx(),
-                        egui::Id::unique(("settings-page", self.prefs.tab)),
+                        egui::Id::unique(("settings-page", self.window, self.prefs.tab)),
                         0.18,
                     );
                     ui.set_opacity(t);

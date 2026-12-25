@@ -339,9 +339,15 @@ impl Twins {
     }
 }
 
+/// Each window has its own, because egui counts how often each was drawn.
+fn twins_of(ctx: &egui::Context) -> Id {
+    Id::unique(("twins", ctx.viewport_id()))
+}
+
 #[cfg(test)]
 pub fn rows_in_mind(ctx: &egui::Context) -> usize {
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Twins>(Id::NULL).all.len())
+    let id = twins_of(ctx);
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Twins>(id).all.len())
 }
 
 /// Like `hit`, for things that can be on a page more than once. They are told apart by their place
@@ -351,8 +357,9 @@ fn hit_one_of(ui: &Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug)
     let name = ui.scope_id().with(&salt);
     let at = rect.min - ui.max_rect().min.to_vec2();
     let pass = ui.ctx().cumulative_pass_nr();
+    let id = twins_of(ui.ctx());
     let nth = ui.ctx().data_mut(|d| {
-        let twins: &mut Twins = d.get_temp_mut_or_default(Id::NULL);
+        let twins: &mut Twins = d.get_temp_mut_or_default(id);
         let all = twins.of(name, pass);
         all.retain(|t| t.pass + 1 >= pass);
         // Places are rounded a little, so the same one is only nearly the same.
