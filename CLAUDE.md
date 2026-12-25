@@ -37,7 +37,7 @@ Privacy is the point of it: nothing about the person may leave the computer unas
 
 `head -1 src/*.rs src/*/*.rs` says what each file is for. These hold everywhere:
 
-- **Drawing is one thread.** Anything slow goes through `Fetch` or `Load` (`api.rs`).
+- **Drawing is one thread.** Anything slow goes through `Fetch` or `Load` (`api/load.rs`).
 - **Pages don't change things.** They push an `Act`; `carry_out` in `app/actions.rs` does it.
 - **Deciding is apart from drawing.** What a page decides is a function without egui, with a test.
 - **One process has the library.** One thread writes it, from `DbOp`s. With a password there is no
