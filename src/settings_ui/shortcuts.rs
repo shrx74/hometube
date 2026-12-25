@@ -32,14 +32,14 @@ fn usual_again(own: &mut keys::Own, d: &Def) {
 impl App {
     pub(super) fn tab_shortcuts(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Steps", "sc-steps", |ui| {
+        section(ui, &pal, "", "sc-steps", |ui| {
             const JUMPS: [u32; 14] = [1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 45, 60, 90, 120];
             amount_row(
                 ui,
                 &Amount {
                     id: "Small jump",
                     label: "Small jump",
-                    about: "How far the arrow keys go",
+                    about: "Arrow keys".into(),
                     steps: &JUMPS,
                     shown: format!("{} s", s.seek_small),
                 },
@@ -51,7 +51,7 @@ impl App {
                 &Amount {
                     id: "Big jump",
                     label: "Big jump",
-                    about: "How far J, L and media keys go",
+                    about: "J, L and media keys".into(),
                     steps: &JUMPS,
                     shown: format!("{} s", s.seek_big),
                 },
@@ -63,7 +63,7 @@ impl App {
                 &Amount {
                     id: "Volume steps",
                     label: "Volume steps",
-                    about: "",
+                    about: "".into(),
                     steps: &[1, 2, 5, 10, 15, 20, 25],
                     shown: format!("{}%", s.volume_step),
                 },
@@ -71,14 +71,13 @@ impl App {
                 &pal,
             );
         });
-        ui.add_space(16.0);
         let mut touched = false;
         for (g, group) in keys::GROUPS.into_iter().enumerate() {
-            panel_card(ui, &pal, group, group, |ui| {
+            section(ui, &pal, group, group, |ui| {
                 if g == 0 {
                     note(
                         ui,
-                        "Click a key to change it. Right-click or Delete takes it away.",
+                        "Click a key to change it, right-click to remove it.",
                         &pal,
                     );
                     ui.add_space(6.0);
@@ -110,13 +109,12 @@ impl App {
                     touched = true;
                 }
             });
-            ui.add_space(16.0);
         }
         // A click anywhere else means "never mind".
         if !touched && ui.is_visible() && ui.input(|i| i.pointer.any_click()) {
             self.prefs.recording = None;
         }
-        panel_card(ui, &pal, "Always the same", "sc-fixed", |ui| {
+        section(ui, &pal, "Always the same", "sc-fixed", |ui| {
             shortcut_row(ui, "Close a menu, leave full screen", &[&["Esc"]], &pal);
             shortcut_row(ui, "Jump to 0% to 90%", &[&["0"], &["9"]], &pal);
             shortcut_row(ui, "Scroll the page", &[&["PageUp"], &["PageDown"]], &pal);
@@ -129,8 +127,8 @@ impl App {
             if !s.keys.is_empty()
                 && button_row(
                     ui,
-                    "Usual shortcuts",
-                    "Brings back every key you changed",
+                    "Default shortcuts",
+                    "",
                     (Some(ICON_RESTART_ALT), "Reset all", Tone::Soft),
                     &pal,
                 )

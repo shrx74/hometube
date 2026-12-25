@@ -22,13 +22,12 @@ fn set_mode(s: &mut Settings, mode: usize, system: Option<bool>) {
 impl App {
     pub(super) fn tab_appearance(&mut self, ui: &mut Ui, s: &mut Settings) {
         self.theme_card(ui, s);
-        ui.add_space(16.0);
         self.layout_card(ui, s);
     }
 
     fn theme_card(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Theme", "tab-theme", |ui| {
+        section(ui, &pal, "", "tab-theme", |ui| {
             // Light, dark, or whatever the computer uses.
             let mode_on = if s.follow_system {
                 2
@@ -79,16 +78,15 @@ impl App {
     /// Sizes, and what is drawn around the videos.
     fn layout_card(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Layout", "tab-layout", |ui| {
+        section(ui, &pal, "Layout", "tab-layout", |ui| {
             // Buttons, not a slider: the size changes only on a click, so nothing
             // moves under the pointer while it is being dragged.
             let cur = ui.ctx().zoom_factor();
-            let about = if self.opts.zoom.is_some() {
-                "Set when the app was started; changes here last until you close it".to_string()
-            } else {
-                "Ctrl + and Ctrl − work anywhere".to_string()
+            let about = match self.opts.zoom {
+                Some(_) => About::Now("Set when the app was started, so it isn't kept"),
+                None => About::Tip("Ctrl + and Ctrl − work anywhere"),
             };
-            if let Some(z) = stepper_row(ui, "zoom", "Interface size", &about, cur, &pal) {
+            if let Some(z) = stepper_row(ui, "zoom", "Interface size", about, cur, &pal) {
                 if self.opts.zoom.is_none() {
                     s.zoom = z;
                 }
@@ -104,7 +102,7 @@ impl App {
                 ui,
                 "grid-density",
                 "Video size",
-                "How many videos fit in a row",
+                "",
                 &density,
                 s.grid_density.min(2),
                 &pal,
@@ -117,12 +115,8 @@ impl App {
                 &pal,
                 &mut [
                     ("Rounded corners", "", &mut s.round_corners),
-                    ("Previews when hovering", "", &mut s.hover_previews),
-                    (
-                        "Less motion",
-                        "Turns off fades and slides",
-                        &mut s.less_motion,
-                    ),
+                    ("Preview on hover", "", &mut s.hover_previews),
+                    ("Less motion", "", &mut s.less_motion),
                 ],
             );
         });

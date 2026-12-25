@@ -1,11 +1,12 @@
-//! Settings UI with left category rail, elevated cards, native-feeling controls,
-//! 16 color themes, isolated Profile Manager, keyboard shortcuts page, and DeArrow diagnostics.
+//! Settings: the list of pages on the left, and the page itself. Labels are short; what needs
+//! more words says them behind a small sign.
 
-mod advanced;
 mod appearance;
+mod data;
 mod find;
 mod focus;
 mod general;
+mod network;
 mod playback;
 mod privacy;
 mod profiles;
@@ -23,6 +24,9 @@ use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
 pub use find::Find;
 
+/// How wide a page gets. Wider, and a switch is too far from what it says.
+const WIDEST: f32 = 740.0;
+
 /// The part of Settings with the shortcuts.
 pub const SHORTCUTS: usize = 10;
 
@@ -32,7 +36,7 @@ struct TabDef {
     icon: MaterialIcon,
 }
 
-const TABS: [TabDef; 10] = [
+const TABS: [TabDef; 11] = [
     TabDef {
         id: 0,
         label: "General",
@@ -45,8 +49,23 @@ const TABS: [TabDef; 10] = [
     },
     TabDef {
         id: 2,
-        label: "Playback",
+        label: "Player",
         icon: ICON_PLAY_CIRCLE,
+    },
+    TabDef {
+        id: 5,
+        label: "Distraction Free",
+        icon: ICON_VISIBILITY_OFF,
+    },
+    TabDef {
+        id: 6,
+        label: "Privacy",
+        icon: ICON_LOCK,
+    },
+    TabDef {
+        id: 11,
+        label: "Data",
+        icon: ICON_STORAGE,
     },
     TabDef {
         id: 9,
@@ -59,29 +78,19 @@ const TABS: [TabDef; 10] = [
         icon: ICON_PERSON,
     },
     TabDef {
-        id: 5,
-        label: "Focus",
-        icon: ICON_VISIBILITY_OFF,
-    },
-    TabDef {
-        id: 6,
-        label: "Privacy",
-        icon: ICON_LOCK,
-    },
-    TabDef {
         id: 8,
-        label: "SponsorBlock & DeArrow",
+        label: "SponsorBlock",
         icon: ICON_SHIELD,
+    },
+    TabDef {
+        id: 3,
+        label: "Network",
+        icon: ICON_LANGUAGE,
     },
     TabDef {
         id: 10,
         label: "Shortcuts",
         icon: ICON_KEYBOARD,
-    },
-    TabDef {
-        id: 3,
-        label: "Advanced",
-        icon: ICON_SETTINGS,
     },
 ];
 
@@ -103,29 +112,11 @@ fn beside(width: f32, hold: Option<(bool, f64)>, now: f64) -> bool {
     }
 }
 
-/// A row for a choice that is kept as a short word: `options` are (word, what people see).
-/// Something unknown shows as the first of them.
-fn word_row(
-    ui: &mut Ui,
-    id: &str,
-    label: &str,
-    about: &str,
-    options: &[(&str, &str)],
-    value: &mut String,
-    pal: &Pal,
-) {
-    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
-    let on = options.iter().position(|(word, _)| word == value);
-    if let Some(i) = dropdown_row(ui, id, label, about, &labels, on.unwrap_or(0), pal) {
-        *value = options[i].0.into();
-    }
-}
-
 /// An amount chosen from steps that aren't evenly far apart.
 struct Amount<'a> {
     id: &'a str,
     label: &'a str,
-    about: &'a str,
+    about: About<'a>,
     steps: &'a [u32],
     /// What the slider says beside it.
     shown: String,
@@ -192,7 +183,7 @@ impl App {
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(24, 24))
                     .show(ui, |ui| {
-                        ui.set_width((body.width() - 48.0).clamp(260.0, 960.0));
+                        ui.set_width((body.width() - 48.0).clamp(260.0, WIDEST));
                         self.settings_results(ui);
                     });
                 return;
@@ -207,7 +198,7 @@ impl App {
                     );
                     ui.set_opacity(t);
                     let avail = (body.width() - 48.0).max(260.0);
-                    let content_w = avail.min(960.0);
+                    let content_w = avail.min(WIDEST);
                     ui.set_width(content_w);
 
                     let before = self.store.data.settings.clone();
@@ -242,13 +233,17 @@ impl App {
         s: &mut Settings,
         speed: &mut Option<f32>,
     ) {
-        match moved(tab) {
+        let tab = moved(tab);
+        let name = TABS.iter().find(|t| t.id == tab).map_or("", |t| t.label);
+        page_title(ui, name, &self.pal);
+        match tab {
             1 => self.tab_appearance(ui, s),
             2 => self.tab_playback(ui, s, speed),
-            3 => self.tab_advanced(ui, s),
+            3 => self.tab_network(ui, s),
             4 => self.tab_profiles(ui),
             5 => self.tab_focus(ui, s),
             6 => self.tab_privacy(ui, s),
+            11 => self.tab_data(ui, s),
             8 => self.tab_sponsor_dearrow(ui, s),
             9 => self.tab_downloads(ui, s),
             SHORTCUTS => self.tab_shortcuts(ui, s),

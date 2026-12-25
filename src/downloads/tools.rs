@@ -257,7 +257,7 @@ impl Tools {
         if !own.is_file() {
             if !auto_update {
                 program = find_program("yt-dlp").ok_or_else(|| {
-                    "The video helper yt-dlp is missing. It is fetched once \"Check for yt-dlp updates automatically\" is on in Settings › Advanced."
+                    "The video helper yt-dlp is missing. It is fetched once \"Update yt-dlp automatically\" is on in Settings › Downloads."
                         .to_string()
                 })?;
             } else if let Err(e) = self.update(proxy) {

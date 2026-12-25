@@ -277,11 +277,12 @@ fn landing(name: &str, home: bool) -> Route {
 fn settings_part(name: &str) -> usize {
     match name {
         "theme" | "themes" | "appearance" => 1,
-        "player" | "playback" => 2,
-        "external" | "proxy" | "network" | "advanced" => 3,
+        "player" | "playback" | "external" | "subtitles" => 2,
+        "proxy" | "network" | "advanced" => 3,
         "profiles" | "profile" => 4,
         "distraction" | "focus" => 5,
-        "privacy" | "data" => 6,
+        "privacy" => 6,
+        "data" => 11,
         "sponsor" | "dearrow" => 8,
         "downloads" => 9,
         "shortcuts" | "keys" => 10,
@@ -323,8 +324,9 @@ mod tests {
         assert_eq!(landing("later", false), Route::Later);
         assert_eq!(settings_part("something new"), 0);
         assert_eq!(settings_part("proxy"), settings_part("advanced"));
-        let all = "appearance playback advanced profiles focus privacy sponsor downloads shortcuts";
+        let all =
+            "appearance player network profiles focus privacy sponsor downloads shortcuts data";
         let parts: Vec<usize> = all.split(' ').map(settings_part).collect();
-        assert_eq!(parts, [1, 2, 3, 4, 5, 6, 8, 9, 10]);
+        assert_eq!(parts, [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]);
     }
 }

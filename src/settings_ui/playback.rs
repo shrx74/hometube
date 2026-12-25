@@ -1,4 +1,4 @@
-//! Settings › Playback.
+//! Settings › Player.
 
 use super::button_row;
 use crate::app::App;
@@ -9,6 +9,15 @@ use crate::watch::SPEEDS;
 use crate::widgets::*;
 use eframe::egui::{Color32, Ui};
 use egui_material_icons::icons::*;
+
+/// The players that need no more than their name.
+const PLAYERS: [&str; 2] = ["mpv", "vlc"];
+
+/// Which of the choices is on; the last one is for any other player.
+fn player_choice(player: &str) -> usize {
+    let known = PLAYERS.iter().position(|p| *p == player);
+    known.unwrap_or(PLAYERS.len())
+}
 
 const USUAL_SIZE: u32 = 40;
 const USUAL_BOX: u8 = 75;
@@ -44,15 +53,15 @@ impl App {
         speed_pick: &mut Option<f32>,
     ) {
         self.player_card(ui, s, speed_pick);
-        ui.add_space(16.0);
         self.subtitles_card(ui, s);
-        ui.add_space(16.0);
         self.subtitle_style_card(ui, s);
+        self.screenshot_part(ui, s);
+        self.ext_player_part(ui, s);
     }
 
     fn player_card(&mut self, ui: &mut Ui, s: &mut Settings, speed_pick: &mut Option<f32>) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Video & audio", "tab-player", |ui| {
+        section(ui, &pal, "", "tab-player", |ui| {
             let sizes = [2160, 1440, 1080, 720, 480, 360];
             let qlabels = ["4K", "1440p", "1080p", "720p", "480p", "360p"];
             let on = sizes.iter().position(|q| *q == s.quality).unwrap_or(2);
@@ -74,7 +83,7 @@ impl App {
                 ui,
                 "audio-lang",
                 "Audio language",
-                "For videos dubbed in several languages",
+                "",
                 Some("Original"),
                 &mut s.audio_lang,
                 &pal,
@@ -86,10 +95,18 @@ impl App {
                 &pal,
                 &mut [
                     ("Autoplay", "", &mut s.autoplay),
-                    ("Mini-player when browsing", "", &mut s.corner),
+                    (
+                        "Mini-player",
+                        "Keeps the video in a corner while you browse",
+                        &mut s.corner,
+                    ),
                     ("Audio only", "", &mut s.audio_only),
                     ("Volume boost", "Up to 200%", &mut s.volume_boost),
-                    ("Normalize loudness", "", &mut s.normalize_audio),
+                    (
+                        "Even volume",
+                        "Makes all videos about as loud",
+                        &mut s.normalize_audio,
+                    ),
                 ],
             );
         });
@@ -98,15 +115,15 @@ impl App {
     /// Whether and how they show.
     fn subtitles_card(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Subtitles", "tab-subs", |ui| {
+        section(ui, &pal, "Subtitles", "tab-subs", |ui| {
             toggle_grid(
                 ui,
                 &pal,
                 &mut [
-                    ("Turn on by default", "", &mut s.captions),
+                    ("Always on", "", &mut s.captions),
                     (
                         "Fetch automatically",
-                        "Download missing subtitles in the background",
+                        "Looks for subtitles when a video comes without them",
                         &mut s.auto_subtitles,
                     ),
                 ],
@@ -125,7 +142,7 @@ impl App {
                 ui,
                 "cap-lines",
                 "Lines",
-                "One line at a time is calmer to read",
+                "",
                 &["One", "As written"],
                 usize::from(s.sub_style.as_written),
                 &pal,
@@ -138,7 +155,7 @@ impl App {
     /// Their looks, with an example that changes along.
     fn subtitle_style_card(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Subtitle style", "tab-sub-style", |ui| {
+        section(ui, &pal, "Subtitle style", "tab-sub-style", |ui| {
             sub_preview(ui, s, &pal);
             ui.add_space(8.0);
             // Between which amounts a slider goes, in which steps, and what it says.
@@ -237,14 +254,75 @@ impl App {
             if !is_usual(s)
                 && button_row(
                     ui,
-                    "Usual style",
-                    "White on a dark box",
+                    "Default style",
+                    "",
                     (Some(ICON_RESTART_ALT), "Reset", Tone::Soft),
                     &pal,
                 )
             {
                 usual_style(s);
             }
+        });
+    }
+
+    fn screenshot_part(&mut self, ui: &mut Ui, s: &mut Settings) {
+        let pal = self.pal;
+        section(ui, &pal, "Screenshots", "tab-shots", |ui| {
+            let usual = crate::store::default_screenshot_dir(self.store.dir());
+            field_row(
+                ui,
+                "Folder",
+                "",
+                &crate::downloads::short_path(&usual),
+                &mut self.prefs.screenshot_dir,
+                &pal,
+            );
+            s.screenshot_dir = self.prefs.screenshot_dir.clone();
+            toggle_row(ui, "Copy path", "", &mut s.screenshot_copy, &pal);
+        });
+    }
+
+    /// Which other program a video can be opened in.
+    fn ext_player_part(&mut self, ui: &mut Ui, s: &mut Settings) {
+        let pal = self.pal;
+        section(ui, &pal, "External player", "tab-ext", |ui| {
+            let on = player_choice(&s.ext_player);
+            if let Some(i) = segmented_row(
+                ui,
+                "ext-player",
+                "Player",
+                "Opens videos from their menu in another program",
+                &["mpv", "VLC", "Other"],
+                on,
+                &pal,
+            ) {
+                s.ext_player = PLAYERS.get(i).copied().unwrap_or("").into();
+                self.prefs.player = s.ext_player.clone();
+            }
+            if on == PLAYERS.len() {
+                field_row(
+                    ui,
+                    "Command",
+                    "Its name or full path",
+                    "celluloid",
+                    &mut self.prefs.player,
+                    &pal,
+                );
+                // Typing "mpv" is not finished typing "mpvnet": only leave this choice by a press.
+                let typed = self.prefs.player.trim();
+                if !PLAYERS.contains(&typed) {
+                    s.ext_player = typed.into();
+                }
+            }
+            field_row(
+                ui,
+                "Extra arguments",
+                "",
+                "--fs",
+                &mut self.prefs.player_args,
+                &pal,
+            );
+            s.ext_player_args = self.prefs.player_args.clone();
         });
     }
 }
@@ -279,5 +357,13 @@ mod tests {
         assert_eq!(size_words(40), "100%");
         assert_eq!(size_words(24), "60%");
         assert_eq!(size_words(0), "0%");
+    }
+
+    #[test]
+    fn any_other_player_can_be_typed() {
+        assert_eq!(player_choice("mpv"), 0);
+        assert_eq!(player_choice("vlc"), 1);
+        assert_eq!(player_choice("mpvnet"), 2);
+        assert_eq!(player_choice(""), 2);
     }
 }

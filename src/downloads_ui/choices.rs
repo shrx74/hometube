@@ -177,7 +177,7 @@ pub(super) fn options_form(
         ui,
         "dl-audio-lang",
         "Spoken language",
-        "For videos dubbed in several languages",
+        "",
         Some("Original"),
         &mut o.audio_lang,
         pal,
@@ -250,13 +250,7 @@ fn stream_row(ui: &mut Ui, pal: &Pal, o: &mut DlOptions, p: &Probe) {
 }
 
 fn subtitle_rows(ui: &mut Ui, pal: &Pal, o: &mut DlOptions, probe: Option<&Probe>) {
-    toggle_row(
-        ui,
-        "Subtitles",
-        "Saved next to the file, and ready when you watch offline",
-        &mut o.subs,
-        pal,
-    );
+    toggle_row(ui, "Subtitles", "", &mut o.subs, pal);
     if !o.subs {
         return;
     }
@@ -273,16 +267,16 @@ fn subtitle_rows(ui: &mut Ui, pal: &Pal, o: &mut DlOptions, probe: Option<&Probe
     }
     toggle_row(
         ui,
-        "Use automatic subtitles too",
-        "When nobody wrote any for the video.",
+        "Automatic subtitles",
+        "When nobody wrote any for the video",
         &mut o.sub_auto,
         pal,
     );
     if !o.audio_only {
         toggle_row(
             ui,
-            "Put subtitles inside the video as well",
-            "So other players find them too.",
+            "Subtitles inside the video",
+            "So other players find them too",
             &mut o.sub_embed,
             pal,
         );
@@ -295,32 +289,14 @@ fn file_rows(ui: &mut Ui, pal: &Pal, o: &mut DlOptions) {
     let about = "Marked ones become chapters you can jump past";
     let ways = [(0u8, "Keep"), (1, "Mark"), (2, "Cut out")];
     Row::segments(label, label, about).show(ui, &ways, usize::MAX, &mut o.sponsor, pal);
-    toggle_row(
-        ui,
-        "Cover picture",
-        "Puts the thumbnail inside the file",
-        &mut o.cover,
-        pal,
-    );
-    toggle_row(
-        ui,
-        "Title, channel and date",
-        "Writes them into the file for other players",
-        &mut o.meta,
-        pal,
-    );
-    toggle_row(
-        ui,
-        "Chapters",
-        "Keeps the video's chapters in the file",
-        &mut o.chapters,
-        pal,
-    );
+    toggle_row(ui, "Cover picture", "", &mut o.cover, pal);
+    toggle_row(ui, "Title, channel and date", "", &mut o.meta, pal);
+    toggle_row(ui, "Chapters", "", &mut o.chapters, pal);
     Row::menu("dl-naming", "File name").show(ui, &NAMES, usize::MAX, &mut o.naming, pal);
     toggle_row(
         ui,
         "A folder for each channel",
-        "Inside your download folder",
+        "",
         &mut o.channel_folder,
         pal,
     );

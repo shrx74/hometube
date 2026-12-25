@@ -1,7 +1,7 @@
 //! Settings › Distraction Free: one switch for each thing that can be hidden, then limits.
 
 use super::{amount_row, button_row, Amount};
-use crate::app::{App, Dialog};
+use crate::app::App;
 use crate::limits;
 use crate::pages::TOPICS;
 use crate::rows::*;
@@ -9,13 +9,12 @@ use crate::store::Settings;
 use crate::theme::Pal;
 use crate::widgets::*;
 use eframe::egui::{Key, Ui};
-use egui_material_icons::icons::*;
 
 /// A limit of some minutes; none is "Off".
 fn limit<'a>(
     id: &'a str,
     label: &'a str,
-    about: &'a str,
+    about: About<'a>,
     steps: &'a [u32],
     now: u32,
 ) -> Amount<'a> {
@@ -32,23 +31,10 @@ fn limit<'a>(
     }
 }
 
-/// What stands below a daily limit; `counts` is the one of today.
-fn limit_about(counts: u32, waits: bool, strict: bool) -> String {
-    if waits {
-        let today = crate::stats::span(counts as f64 * 60.0);
-        format!("From tomorrow. Today it stays at {today}.")
-    } else if counts == 0 || !strict {
-        "The video pauses then and you're asked".into()
-    } else {
-        "A stricter limit counts at once, a looser one from tomorrow".into()
-    }
-}
-
-fn counted(rows: &[crate::stats::Row]) -> String {
-    match rows.chunk_by(|a, b| a.day == b.day).count() {
-        0 => "Nothing counted yet".into(),
-        days => format!("{} counted", crate::util::count(days, "day")),
-    }
+/// What stands below a daily limit that was made looser; `counts` is the one of today.
+fn limit_about(counts: u32) -> String {
+    let today = crate::stats::span(counts as f64 * 60.0);
+    format!("From tomorrow. Today it stays at {today}.")
 }
 
 /// An entry of the side menu that can be hidden: its id, what the switch says, and whether it is.
@@ -59,12 +45,16 @@ fn guide_entries(s: &Settings) -> Vec<Entry> {
     let topics = TOPICS.iter().map(|t| (t.name, t.name));
     crate::app::GUIDE
         .into_iter()
-        // Shorts are hidden everywhere at once, further up.
+        // Hidden everywhere, they aren't in the menu either.
         .filter(|(id, _)| *id != "shorts" || !s.no_shorts)
         .chain(topics)
         .map(|(id, name)| {
             let hidden = s.guide_hide.iter().any(|h| h == id);
-            (id, format!("Hide {name}"), hidden)
+            let label = match id {
+                "shorts" => "Hide Shorts in menu".into(),
+                _ => format!("Hide {name}"),
+            };
+            (id, label, hidden)
         })
         .collect()
 }
@@ -85,7 +75,7 @@ fn hidden(entries: &[Entry], before: &[String]) -> Vec<String> {
 fn guide_part(ui: &mut Ui, s: &mut Settings, pal: &Pal) {
     let mut on = guide_entries(s);
     let cut = on.len() - TOPICS.len();
-    panel_card(ui, pal, "Side menu", "tab-guide", |ui| {
+    section(ui, pal, "Side menu", "tab-guide", |ui| {
         let (pages, topics) = on.split_at_mut(cut);
         let mut items: Vec<(&str, &str, &mut bool)> = vec![("Hide Home", "", &mut s.hide_home)];
         items.extend(pages.iter_mut().map(|(_, l, v)| (l.as_str(), "", v)));
@@ -110,7 +100,7 @@ fn guide_part(ui: &mut Ui, s: &mut Settings, pal: &Pal) {
 impl App {
     pub(super) fn tab_focus(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Videos", "tab-df-videos", |ui| {
+        section(ui, &pal, "Videos", "tab-df-videos", |ui| {
             let mut faces = !s.card_faces;
             let mut all = [
                 ("Hide Shorts", "", &mut s.no_shorts),
@@ -125,8 +115,7 @@ impl App {
             toggle_grid(ui, &pal, &mut all);
             s.card_faces = !faces;
         });
-        ui.add_space(16.0);
-        panel_card(ui, &pal, "Video page", "tab-df-watch", |ui| {
+        section(ui, &pal, "Video page", "tab-df-watch", |ui| {
             let mut all = [
                 ("Hide related videos", "", &mut s.hide_related),
                 ("Hide comments", "", &mut s.hide_comments),
@@ -143,41 +132,36 @@ impl App {
             ];
             toggle_grid(ui, &pal, &mut all);
         });
-        ui.add_space(16.0);
-        panel_card(ui, &pal, "Channels", "tab-df-channels", |ui| {
+        section(ui, &pal, "Channels", "tab-df-channels", |ui| {
             let mut all = [
                 ("Hide subscriber counts", "", &mut s.hide_subs),
                 ("Hide Playlists tab", "", &mut s.hide_channel_lists),
             ];
             toggle_grid(ui, &pal, &mut all);
         });
-        ui.add_space(16.0);
-        panel_card(ui, &pal, "Top bar", "tab-df-top", |ui| {
+        section(ui, &pal, "Top bar", "tab-df-top", |ui| {
             let mut all = [
                 ("Hide logo", "", &mut s.hide_logo),
                 ("Hide notifications", "", &mut s.hide_bell),
             ];
             toggle_grid(ui, &pal, &mut all);
         });
-        ui.add_space(16.0);
         guide_part(ui, s, &pal);
 
-        ui.add_space(16.0);
-        self.limits_cards(ui, s);
+        self.limits_part(ui, s);
 
-        ui.add_space(16.0);
         self.filters_card(ui);
     }
 
     /// Words and channels that are hidden everywhere.
     fn filters_card(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Filters", "tab-filters", |ui| {
+        section(ui, &pal, "Filters", "tab-filters", |ui| {
             let mut words = std::mem::take(&mut self.prefs.keyword);
             let r = field_row(
                 ui,
                 "Blocked words",
-                "Videos with these in the title are hidden. Enter adds one.",
+                "Hides videos with these in the title. Enter adds one.",
                 "Add a word",
                 &mut words,
                 &pal,
@@ -222,10 +206,11 @@ impl App {
         (id, label, steps): (&str, &str, &[u32]),
     ) {
         let counts = if shorts { s.limit_shorts } else { s.limit_day };
-        let about = limit_about(counts, limits::waits(s, shorts), s.limit_strict);
+        let waits = limits::waits(s, shorts).then(|| limit_about(counts));
+        let about = waits.as_deref().map_or("".into(), About::Now);
         let before = limits::chosen(s, shorts);
         let mut new = before;
-        let row = limit(id, label, &about, steps, before);
+        let row = limit(id, label, about, steps, before);
         amount_row(ui, &row, &mut new, &self.pal);
         if new == before {
             return;
@@ -238,16 +223,20 @@ impl App {
         limits::choose(s, shorts, new, was, crate::stats::today());
     }
 
-    /// Settings › Focus: limits, breaks, and whether to count at all.
-    fn limits_cards(&mut self, ui: &mut Ui, s: &mut Settings) {
+    fn limits_part(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Time limits & breaks", "tab-limits", |ui| {
+        section(ui, &pal, "Limits", "tab-limits", |ui| {
             const DAY: [u32; 11] = [0, 15, 30, 45, 60, 90, 120, 180, 240, 300, 360];
             const SHORTS: [u32; 9] = [0, 5, 10, 15, 20, 30, 45, 60, 90];
             const BREAK: [u32; 9] = [5, 10, 15, 20, 30, 45, 60, 90, 120];
-            self.limit_row(ui, s, false, ("limit-day", "Watching per day", &DAY));
+            self.limit_row(ui, s, false, ("limit-day", "Daily limit", &DAY));
             if !s.no_shorts {
-                self.limit_row(ui, s, true, ("limit-shorts", "Shorts per day", &SHORTS));
+                self.limit_row(
+                    ui,
+                    s,
+                    true,
+                    ("limit-shorts", "Daily limit for Shorts", &SHORTS),
+                );
             }
             if s.limit_day > 0 || s.limit_shorts > 0 {
                 toggle_row(
@@ -258,53 +247,21 @@ impl App {
                     &pal,
                 );
             }
-            toggle_row(
-                ui,
-                "Break reminder",
-                "After watching for a while without a rest",
-                &mut s.break_on,
-                &pal,
-            );
+            toggle_row(ui, "Break reminder", "", &mut s.break_on, &pal);
             if s.break_on {
                 amount_row(
                     ui,
-                    &limit("break-every", "Remind me every", "", &BREAK, s.break_every),
+                    &limit(
+                        "break-every",
+                        "Remind me every",
+                        "".into(),
+                        &BREAK,
+                        s.break_every,
+                    ),
                     &mut s.break_every,
                     &pal,
                 );
-                toggle_row(
-                    ui,
-                    "Pause the video for a break",
-                    "",
-                    &mut s.break_pause,
-                    &pal,
-                );
-            }
-        });
-        ui.add_space(16.0);
-        panel_card(ui, &pal, "Stats", "tab-stats", |ui| {
-            toggle_row(
-                ui,
-                "Count what I watch",
-                "Time, channels, Shorts and scrolling. Kept only on this computer.",
-                &mut s.stats,
-                &pal,
-            );
-            let b = action_row(
-                ui,
-                "Your stats",
-                &counted(&self.store.data.stats),
-                &[
-                    (Some(ICON_BAR_CHART), "Open", Tone::Soft),
-                    (Some(ICON_DELETE.outlined()), "Delete", Tone::Danger),
-                ],
-                &pal,
-            );
-            if b[0].clicked() {
-                self.acts.push(Act::Go(Route::Stats));
-            }
-            if b[1].clicked() {
-                self.ask.dialog = Some(Dialog::ClearStats);
+                toggle_row(ui, "Pause for breaks", "", &mut s.break_pause, &pal);
             }
         });
     }
@@ -343,20 +300,9 @@ mod tests {
 
     #[test]
     fn no_limit_is_off_and_not_zero_minutes() {
-        let shown = |now| limit("", "", "", &[0, 90], now).shown;
+        let shown = |now| limit("", "", "".into(), &[0, 90], now).shown;
         assert_eq!(shown(0), "Off");
         assert_eq!(shown(45), "45 min");
         assert_eq!(shown(90), "1 h 30 min");
-    }
-
-    #[test]
-    fn stats_are_counted_in_days() {
-        let row = |day| crate::stats::Row {
-            day,
-            ..Default::default()
-        };
-        assert_eq!(counted(&[]), "Nothing counted yet");
-        assert_eq!(counted(&[row(5), row(5)]), "1 day counted");
-        assert_eq!(counted(&[row(5), row(5), row(9)]), "2 days counted");
     }
 }

@@ -6,6 +6,7 @@
 //! - things to do are buttons at the end of a row that says what they do
 //!
 //! Every control ends at the same right edge. If a row gets too narrow, its control moves below.
+//! A label says enough by itself. What needs more words has them behind a small sign.
 
 use crate::motion;
 use crate::theme::{self, *};
@@ -33,6 +34,8 @@ struct Index {
     learning: Option<usize>,
     card: String,
     rows: Vec<Found>,
+    /// The page has a part already, so the next one has a line above it.
+    begun: bool,
     /// The row to bring into view and light up, and since when.
     show: Option<(String, std::time::Instant, Option<f64>)>,
 }
@@ -116,7 +119,9 @@ fn centred(ui: &Ui, at: egui::Pos2, words: &str, look: &TextSpec) {
 
 /// How wide menus and sliders are.
 const CONTROL_W: f32 = 220.0;
-const CONTROL_H: f32 = 36.0;
+const CONTROL_H: f32 = 34.0;
+/// How high a row is at least.
+const ROW_H: f32 = 42.0;
 
 /// Languages to pick from: code and name.
 pub const LANGS: [(&str, &str); 28] = [
@@ -149,6 +154,36 @@ pub const LANGS: [(&str, &str); 28] = [
     ("uk", "Ukrainian"),
     ("vi", "Vietnamese"),
 ];
+
+/// The name of a page of the settings. Its parts follow.
+pub fn page_title(ui: &mut Ui, title: &str, pal: &Pal) {
+    INDEX.with_borrow_mut(|x| x.begun = false);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    let look = spec(bold(22.0), pal.text, r.width(), 1, 30.0);
+    text(ui.painter(), r.min, title, look);
+}
+
+/// A part of a page of the settings, with a line between it and the one before. The first one
+/// often has no name of its own.
+pub fn section(ui: &mut Ui, pal: &Pal, title: &str, salt: &str, body: impl FnOnce(&mut Ui)) {
+    let begun = INDEX.with_borrow_mut(|x| {
+        x.card = title.into();
+        std::mem::replace(&mut x.begun, true)
+    });
+    if begun {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 33.0), Sense::hover());
+        ui.painter()
+            .hline(r.x_range(), r.center().y, Stroke::new(1.0, pal.line));
+    }
+    ui.push_id(salt, |ui| {
+        if !title.is_empty() {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+            let look = spec(medium(16.0), pal.text, r.width(), 1, 22.0);
+            text(ui.painter(), r.min, title, look);
+        }
+        body(ui);
+    });
+}
 
 pub fn panel_card(ui: &mut Ui, pal: &Pal, title: &str, salt: &str, body: impl FnOnce(&mut Ui)) {
     INDEX.with_borrow_mut(|x| x.card = title.into());
@@ -187,38 +222,116 @@ pub fn sub_heading(ui: &mut Ui, title: &str, pal: &Pal) {
         ui.painter(),
         r.min + vec2(0.0, 2.0),
         title,
-        spec(medium(15.0), pal.text, r.width(), 1, 22.0),
+        spec(medium(13.0), pal.sub, r.width(), 1, 22.0),
     );
 }
 
-/// The label of a row with what is said about it below.
-struct Words {
+/// What a row says besides its label.
+#[derive(Clone, Copy)]
+pub enum About<'a> {
+    /// What the setting does, for those who want to know: behind a small sign.
+    Tip(&'a str),
+    /// How things are right now. Always there, below the label.
+    Now(&'a str),
+}
+
+impl<'a> From<&'a str> for About<'a> {
+    fn from(tip: &'a str) -> Self {
+        Self::Tip(tip)
+    }
+}
+
+impl<'a> About<'a> {
+    fn words(self) -> &'a str {
+        match self {
+            Self::Tip(s) | Self::Now(s) => s,
+        }
+    }
+
+    fn tip(self) -> &'a str {
+        match self {
+            Self::Tip(s) => s,
+            Self::Now(_) => "",
+        }
+    }
+
+    fn now(self) -> &'a str {
+        match self {
+            Self::Now(s) => s,
+            Self::Tip(_) => "",
+        }
+    }
+}
+
+/// How the label of a row is written.
+const LABEL: f32 = 14.0;
+/// How much room the sign behind a label takes.
+const SIGN: f32 = 26.0;
+
+/// The label of a row, with the sign behind it or the line below.
+struct Words<'a> {
+    name: &'a str,
+    tip: &'a str,
     label: std::sync::Arc<egui::Galley>,
-    about: Option<std::sync::Arc<egui::Galley>>,
+    now: Option<std::sync::Arc<egui::Galley>>,
     height: f32,
 }
 
-impl Words {
-    /// As many lines as they need: what a setting does isn't cut off in a small window.
-    fn new(ui: &Ui, label: &str, about: &str, width: f32, pal: &Pal) -> Self {
-        let look = spec(medium(14.5), pal.text, width, 3, 20.0);
-        let label = galley(ui.painter(), label, &look);
+impl<'a> Words<'a> {
+    /// As many lines as they need: nothing is cut off in a small window.
+    fn new(ui: &Ui, name: &'a str, about: About<'a>, width: f32, pal: &Pal) -> Self {
+        let (tip, now) = (about.tip(), about.now());
+        let room = if tip.is_empty() { width } else { width - SIGN };
+        let look = spec(regular(LABEL), pal.text, room.max(60.0), 3, 20.0);
+        let label = galley(ui.painter(), name, &look);
         let look = spec(regular(12.5), pal.sub, width, 12, 17.0);
-        let about = (!about.is_empty()).then(|| galley(ui.painter(), about, &look));
-        let height = label.size().y + about.as_ref().map_or(0.0, |g| g.size().y + 1.0);
+        let now = (!now.is_empty()).then(|| galley(ui.painter(), now, &look));
+        let height = label.size().y + now.as_ref().map_or(0.0, |g| g.size().y + 1.0);
         Self {
+            name,
+            tip,
             label,
-            about,
+            now,
             height,
         }
     }
 
     fn draw(self, ui: &Ui, at: egui::Pos2, pal: &Pal) {
-        let below = self.label.size().y + 1.0;
+        let size = self.label.size();
         ui.painter().galley(at, self.label, pal.text);
-        if let Some(g) = self.about {
-            ui.painter().galley(at + vec2(0.0, below), g, pal.sub);
+        if let Some(g) = self.now {
+            ui.painter()
+                .galley(at + vec2(0.0, size.y + 1.0), g, pal.sub);
         }
+        if !self.tip.is_empty() {
+            let c = at + vec2(size.x + SIGN / 2.0 + 1.0, 10.0);
+            tip_sign(ui, c, self.name, self.tip, pal);
+        }
+    }
+}
+
+/// A small sign that says more when it is pointed at, pressed, or reached with the keyboard.
+fn tip_sign(ui: &Ui, c: egui::Pos2, name: &str, tip: &str, pal: &Pal) {
+    let r = ui
+        .interact(
+            Rect::from_center_size(c, Vec2::splat(22.0)),
+            ui.scope_id().with(("tip", name)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::Help)
+        .button(&format!("{name}: {tip}"));
+    let t = motion::hover(ui, r.id, r.hovered() || r.has_focus());
+    icon(
+        ui.painter(),
+        c,
+        ICON_INFO.outlined(),
+        15.0,
+        mix(pal.sub, pal.text, t),
+    );
+    if r.hovered() || r.has_focus() {
+        egui::Tooltip::for_widget(&r).width(300.0).show(|ui| {
+            ui.label(tip);
+        });
     }
 }
 
@@ -239,7 +352,7 @@ fn spots(width: f32, words: f32, control: Vec2, below: bool) -> Spots {
             control: vec2(0.0, 8.0 + words + 8.0),
         };
     }
-    let height = (words + 16.0).max(control.y + 12.0).max(46.0);
+    let height = (words + 16.0).max(control.y + 8.0).max(ROW_H);
     Spots {
         height,
         words: (height - words) / 2.0,
@@ -248,38 +361,36 @@ fn spots(width: f32, words: f32, control: Vec2, below: bool) -> Spots {
 }
 
 /// Makes room for one row, writes its label, and returns the row and the place for its control.
-fn lay_row(ui: &mut Ui, label: &str, about: &str, control: Vec2, pal: &Pal) -> (Rect, Rect) {
+fn lay_row(ui: &mut Ui, label: &str, about: About, control: Vec2, pal: &Pal) -> (Rect, Rect) {
     let w = ui.available_width();
-    let need = text_width(ui, label, medium(14.5)).max(if about.is_empty() {
-        0.0
-    } else {
-        text_width(ui, about, regular(12.5)).min(150.0)
-    });
+    let sign = if about.tip().is_empty() { 0.0 } else { SIGN };
+    let now = text_width(ui, about.now(), regular(12.5)).min(150.0);
+    let need = (text_width(ui, label, regular(LABEL)) + sign).max(now);
     let beside = w - control.x - 20.0;
     let below = beside < need;
     let words = Words::new(ui, label, about, if below { w } else { beside }, pal);
     let spots = spots(w, words.height, control, below);
     let (r, _) = ui.allocate_exact_size(vec2(w, spots.height), Sense::hover());
-    mark(ui, r, label, about, pal);
+    mark(ui, r, label, about.words(), pal);
     words.draw(ui, r.min + vec2(0.0, spots.words), pal);
     let size = vec2(control.x.min(w), control.y);
     (r, Rect::from_min_size(r.min + spots.control, size))
 }
 
 /// One switch with its label; pressing anywhere on it counts.
-fn toggle_cell(ui: &Ui, r: Rect, label: &str, about: &str, value: &mut bool, pal: &Pal) {
+fn toggle_cell(ui: &Ui, r: Rect, label: &str, about: About, value: &mut bool, pal: &Pal) {
     let id = ui.scope_id().with(("toggle", label));
     let resp = ui
         .interact(r, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .tick(*value, label);
-    mark(ui, r, label, about, pal);
+    mark(ui, r, label, about.words(), pal);
     let t = motion::hover(ui, id, resp.hovered() || resp.has_focus());
     if t > 0.0 {
         ui.painter().rect_filled(
-            r.expand2(vec2(12.0, 0.0)),
-            round(10.0),
-            mix(pal.card, pal.fill_hover, t * 0.45),
+            r.expand2(vec2(10.0, 0.0)),
+            round(8.0),
+            pal.fill_hover.gamma_multiply(t * 0.45),
         );
     }
     let words = Words::new(ui, label, about, beside_switch(r.width()), pal);
@@ -300,12 +411,19 @@ fn beside_switch(width: f32) -> f32 {
     (width - 60.0).max(80.0)
 }
 
-fn toggle_height(ui: &Ui, label: &str, about: &str, width: f32, pal: &Pal) -> f32 {
+fn toggle_height(ui: &Ui, label: &str, about: About, width: f32, pal: &Pal) -> f32 {
     let words = Words::new(ui, label, about, beside_switch(width), pal);
-    (words.height + 18.0).max(46.0)
+    (words.height + 16.0).max(ROW_H)
 }
 
-pub fn toggle_row(ui: &mut Ui, label: &str, about: &str, value: &mut bool, pal: &Pal) {
+pub fn toggle_row<'a>(
+    ui: &mut Ui,
+    label: &'a str,
+    about: impl Into<About<'a>>,
+    value: &mut bool,
+    pal: &Pal,
+) {
+    let about = about.into();
     let w = ui.available_width();
     let h = toggle_height(ui, label, about, w, pal);
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
@@ -315,19 +433,19 @@ pub fn toggle_row(ui: &mut Ui, label: &str, about: &str, value: &mut bool, pal: 
 /// Switches in two columns when there is room, otherwise one below the other.
 pub fn toggle_grid(ui: &mut Ui, pal: &Pal, items: &mut [(&str, &str, &mut bool)]) {
     let avail = ui.available_width();
-    if avail < 560.0 {
+    if avail < 440.0 {
         for (label, about, val) in items.iter_mut() {
-            toggle_row(ui, label, about, val, pal);
+            toggle_row(ui, label, *about, val, pal);
         }
         return;
     }
-    let gap = 48.0;
+    let gap = 40.0;
     let col = (avail - gap) / 2.0;
     for pair in items.chunks_mut(2) {
         let h = pair
             .iter()
-            .map(|(label, about, _)| toggle_height(ui, label, about, col, pal))
-            .fold(46.0, f32::max);
+            .map(|(label, about, _)| toggle_height(ui, label, About::Tip(about), col, pal))
+            .fold(ROW_H, f32::max);
         let (r, _) = ui.allocate_exact_size(vec2(avail, h), Sense::hover());
         for (i, (label, about, val)) in pair.iter_mut().enumerate() {
             let at = pos2(r.left() + i as f32 * (col + gap), r.top());
@@ -335,7 +453,7 @@ pub fn toggle_grid(ui: &mut Ui, pal: &Pal, items: &mut [(&str, &str, &mut bool)]
                 ui,
                 Rect::from_min_size(at, vec2(col, h)),
                 label,
-                about,
+                About::Tip(about),
                 val,
                 pal,
             );
@@ -356,11 +474,11 @@ fn snapped(raw: f32, min: f32, max: f32, step: f32) -> f32 {
     clippy::too_many_arguments,
     reason = "three pages call it like this, and each value is one the row shows"
 )]
-pub fn slider_row(
+pub fn slider_row<'a>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
-    about: &str,
+    about: impl Into<About<'a>>,
     value: &mut f32,
     min: f32,
     max: f32,
@@ -369,7 +487,7 @@ pub fn slider_row(
     pal: &Pal,
 ) -> bool {
     let readout = 64.0;
-    let (_, at) = lay_row(ui, label, about, vec2(CONTROL_W, CONTROL_H), pal);
+    let (_, at) = lay_row(ui, label, about.into(), vec2(CONTROL_W, CONTROL_H), pal);
     let track = Rect::from_min_max(pos2(at.left() + readout, at.top()), at.max);
     let id = ui.scope_id().with(("slider", id_salt));
     let resp = ui
@@ -521,11 +639,11 @@ pub fn sub_preview(ui: &mut Ui, s: &crate::store::Settings, _pal: &Pal) {
 }
 
 /// A size picker: − 100% + and Reset. Returns the new size when a button is clicked.
-pub fn stepper_row(
+pub fn stepper_row<'a>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug + Copy,
     label: &str,
-    about: &str,
+    about: impl Into<About<'a>>,
     value: f32,
     pal: &Pal,
 ) -> Option<f32> {
@@ -534,7 +652,7 @@ pub fn stepper_row(
     let readout_w = 60.0;
     let reset_w = 64.0;
     let right_w = btn + readout_w + btn + 8.0 + reset_w;
-    let (_, r) = lay_row(ui, label, about, vec2(right_w, CONTROL_H), pal);
+    let (_, r) = lay_row(ui, label, about.into(), vec2(right_w, CONTROL_H), pal);
     let cy = r.center().y;
     let x0 = r.left() + reset_w + 8.0;
     let mut out = None;
@@ -644,16 +762,16 @@ fn menu_box(ui: &Ui, at: Rect, id: egui::Id, label: &str, current: &str, pal: &P
     resp
 }
 
-pub fn dropdown_row(
+pub fn dropdown_row<'a>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
-    about: &str,
+    about: impl Into<About<'a>>,
     options: &[&str],
     selected: usize,
     pal: &Pal,
 ) -> Option<usize> {
-    let (_, at) = lay_row(ui, label, about, vec2(CONTROL_W, CONTROL_H), pal);
+    let (_, at) = lay_row(ui, label, about.into(), vec2(CONTROL_W, CONTROL_H), pal);
     let id = ui.scope_id().with(("dd", id_salt));
     let current = options.get(selected).copied().unwrap_or("Custom");
     let resp = menu_box(ui, at, id, label, current, pal);
@@ -671,6 +789,24 @@ pub fn dropdown_row(
             });
     });
     picked
+}
+
+/// A row for a choice that is kept as a short word: `options` are (word, what people see).
+/// Something unknown shows as the first of them.
+pub fn word_row<'a>(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    about: impl Into<About<'a>>,
+    options: &[(&str, &str)],
+    value: &mut String,
+    pal: &Pal,
+) {
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let on = options.iter().position(|(word, _)| word == value);
+    if let Some(i) = dropdown_row(ui, id, label, about, &labels, on.unwrap_or(0), pal) {
+        *value = options[i].0.into();
+    }
 }
 
 /// A line of a menu where one is chosen. The names stay aligned, chosen or not.
@@ -714,11 +850,11 @@ fn languages<'a>(none: Option<&'a str>, own: &'a str) -> (Vec<(&'a str, &'a str)
 }
 
 /// Picks a language. `none` names the choice of no language in particular.
-pub fn language_row(
+pub fn language_row<'a>(
     ui: &mut Ui,
     id_salt: &str,
     label: &str,
-    about: &str,
+    about: impl Into<About<'a>>,
     none: Option<&str>,
     value: &mut String,
     pal: &Pal,
@@ -822,17 +958,17 @@ fn segments(
     picked
 }
 
-pub fn segmented_row(
+pub fn segmented_row<'a>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
-    about: &str,
+    about: impl Into<About<'a>>,
     options: &[&str],
     selected: usize,
     pal: &Pal,
 ) -> Option<usize> {
     let size = segments_size(ui, options, false);
-    let (_, at) = lay_row(ui, label, about, size, pal);
+    let (_, at) = lay_row(ui, label, about.into(), size, pal);
     let id = ui.scope_id().with(("seg", id_salt));
     segments(ui, id, label, at, options, selected, false, pal)
 }
@@ -851,15 +987,15 @@ pub fn kind_row(ui: &mut Ui, i: usize, mode: u8, pal: &Pal) -> Option<u8> {
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(20.0);
-            ui.vertical(|ui| lay_row(ui, k.label, k.about, size, pal))
+            ui.vertical(|ui| lay_row(ui, k.label, k.about.into(), size, pal))
                 .inner
         })
         .inner;
     ui.painter().circle_filled(
-        pos2(row.0.left() - 14.0, row.0.top() + 18.0),
+        pos2(row.0.left() - 14.0, row.0.center().y),
         5.0,
         if mode == 0 {
-            mix(pal.card, k.color, 0.35)
+            k.color.gamma_multiply(0.35)
         } else {
             k.color
         },
@@ -894,7 +1030,7 @@ pub fn swatch_row(
     let n = options.len() as f32;
     let size = vec2(n * dot + (n - 1.0) * gap + 6.0, CONTROL_H);
     let name = options.get(selected).map_or("", |o| o.0);
-    let (_, at) = lay_row(ui, label, name, size, pal);
+    let (_, at) = lay_row(ui, label, About::Now(name), size, pal);
     let mut picked = None;
     for (i, (name, color)) in options.iter().enumerate() {
         let c = pos2(
@@ -1035,15 +1171,21 @@ pub fn theme_tiles(
 pub type Doing<'a> = (Option<MaterialIcon>, &'a str, Tone);
 
 /// A row with one button. True when it was pressed.
-pub fn button_row(ui: &mut Ui, label: &str, about: &str, button: Doing, pal: &Pal) -> bool {
+pub fn button_row<'a>(
+    ui: &mut Ui,
+    label: &str,
+    about: impl Into<About<'a>>,
+    button: Doing,
+    pal: &Pal,
+) -> bool {
     action_row(ui, label, about, &[button], pal)[0].clicked()
 }
 
 /// Says what can be done, with the buttons for it at the end. Returns one response per button.
-pub fn action_row(
+pub fn action_row<'a>(
     ui: &mut Ui,
     label: &str,
-    about: &str,
+    about: impl Into<About<'a>>,
     buttons: &[Doing],
     pal: &Pal,
 ) -> Vec<Response> {
@@ -1053,7 +1195,7 @@ pub fn action_row(
         .collect();
     let gap = 8.0;
     let total = widths.iter().sum::<f32>() + gap * buttons.len().saturating_sub(1) as f32;
-    let (_, at) = lay_row(ui, label, about, vec2(total, CONTROL_H), pal);
+    let (_, at) = lay_row(ui, label, about.into(), vec2(total, CONTROL_H), pal);
     let mut x = at.left();
     let mut out = Vec::new();
     for ((ic, name, tone), w) in buttons.iter().zip(&widths) {
@@ -1075,20 +1217,20 @@ fn field_room(row: f32, label: f32) -> f32 {
 }
 
 fn field_width(ui: &Ui, label: &str) -> f32 {
-    field_room(ui.available_width(), text_width(ui, label, medium(14.5)))
+    field_room(ui.available_width(), text_width(ui, label, regular(LABEL)))
 }
 
 /// A label with a text field at its end.
-pub fn field_row(
+pub fn field_row<'a>(
     ui: &mut Ui,
     label: &str,
-    about: &str,
+    about: impl Into<About<'a>>,
     hint: &str,
     value: &mut String,
     pal: &Pal,
 ) -> Response {
     let w = field_width(ui, label);
-    let (_, at) = lay_row(ui, label, about, vec2(w, 40.0), pal);
+    let (_, at) = lay_row(ui, label, about.into(), vec2(w, 36.0), pal);
     let r = field_at(ui, at, (label, "field"), hint, value, pal);
     name_field(&r, label);
     r
@@ -1096,17 +1238,17 @@ pub fn field_row(
 
 /// Like `field_row`, for things that only count once they are saved: a Save button shows as soon
 /// as the text differs from `saved`. True when it was pressed, or Enter was.
-pub fn saved_field_row(
+pub fn saved_field_row<'a>(
     ui: &mut Ui,
     label: &str,
-    about: &str,
+    about: impl Into<About<'a>>,
     hint: &str,
     value: &mut String,
     saved: &str,
     pal: &Pal,
 ) -> bool {
     let w = field_width(ui, label);
-    let (_, at) = lay_row(ui, label, about, vec2(w, 40.0), pal);
+    let (_, at) = lay_row(ui, label, about.into(), vec2(w, 36.0), pal);
     let changed = value.trim() != saved;
     let id = ui.scope_id().with((label, "save"));
     let t = motion::hover(ui, id, changed);
@@ -1118,7 +1260,7 @@ pub fn saved_field_row(
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let mut press = false;
     if t > 0.5 {
-        let b = Rect::from_min_size(pos2(at.right() - bw, at.top() + 2.0), vec2(bw, 36.0));
+        let b = Rect::from_min_size(pos2(at.right() - bw, at.top() + 1.0), vec2(bw, 34.0));
         let br = ui
             .interact(b, id, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
@@ -1156,7 +1298,7 @@ pub fn field_at(
     pal: &Pal,
 ) -> Response {
     let frame = ui.painter().add(egui::Shape::Noop);
-    let inner = at.shrink2(vec2(12.0, 8.0));
+    let inner = at.shrink2(vec2(12.0, 6.0));
     let mut c = ui.new_child(UiBuilder::new().max_rect(inner).id_salt(salt));
     let edge = field_edge(&c, at);
     let r = c.put(
@@ -1314,7 +1456,7 @@ pub fn keys_row(
     if changed {
         total += 28.0;
     }
-    let (r, at) = lay_row(ui, label, "", vec2(total, 28.0), pal);
+    let (r, at) = lay_row(ui, label, "".into(), vec2(total, 28.0), pal);
     let over = ui.rect_contains_pointer(r);
     let mut out = None;
     let mut x = at.left();
@@ -1437,7 +1579,7 @@ mod tests {
         assert_eq!(beside.words + 38.0 / 2.0, middle);
         assert_eq!(beside.control.y + control.y / 2.0, middle);
         // Even a row with one short word is as high as the others.
-        assert_eq!(spots(600.0, 20.0, vec2(26.0, 20.0), false).height, 46.0);
+        assert_eq!(spots(600.0, 20.0, vec2(26.0, 20.0), false).height, ROW_H);
 
         let below = spots(200.0, 38.0, control, true);
         assert_eq!(below.control.x, 0.0);

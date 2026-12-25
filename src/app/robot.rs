@@ -1247,7 +1247,7 @@ mod tests {
         r.go(Route::Settings);
         let before = r.app.store.data.settings.scroll_speed;
         for _ in 0..200 {
-            if r.focused().is_some_and(|t| t.name == "Scrolling speed") {
+            if r.focused().is_some_and(|t| t.name == "Scroll speed") {
                 break;
             }
             r.key(Key::Tab, Modifiers::NONE);
@@ -1489,11 +1489,8 @@ mod tests {
 
         r.app.prefs.tab = 6;
         r.go(Route::Settings);
-        let server_only = [
-            "Stream through your server",
-            "Never contact YouTube directly",
-        ];
-        assert!(r.says("Where videos come from"), "{:?}", r.words);
+        let server_only = ["Stream through server", "Never contact YouTube directly"];
+        assert!(r.says("Get videos from"), "{:?}", r.words);
         assert!(server_only.iter().all(|t| !r.says(t)));
 
         r.go(Route::Server);
@@ -1594,14 +1591,15 @@ mod tests {
         for tab in [
             "General",
             "Appearance",
-            "Playback",
+            "Player",
+            "Distraction Free",
+            "Privacy",
+            "Data",
             "Downloads",
             "Profiles",
-            "Focus",
-            "Privacy",
-            "SponsorBlock & DeArrow",
+            "SponsorBlock",
+            "Network",
             "Shortcuts",
-            "Advanced",
         ] {
             let t = r.find(tab).unwrap_or_else(|| panic!("no {tab}")).id;
             for _ in 0..60 {

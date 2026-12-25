@@ -748,13 +748,13 @@ impl App {
     /// Settings › Privacy.
     pub fn password_card(&mut self, ui: &mut Ui, s: &mut crate::store::Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Password", "tab-password", |ui| {
+        section(ui, &pal, "", "tab-password", |ui| {
             let mut ask = None;
             if !self.store.has_password() {
                 if button_row(
                     ui,
-                    "Ask for a password",
-                    "Before HomeTube opens. Your library is then kept encrypted.",
+                    "Password",
+                    "Asked before HomeTube opens. Your library is then encrypted.",
                     (Some(ICON_LOCK.outlined()), "Set password", Tone::Strong),
                     &pal,
                 ) {
@@ -764,7 +764,7 @@ impl App {
                 let b = action_row(
                     ui,
                     "Password",
-                    "On. Your library is encrypted.",
+                    About::Now("On"),
                     &[(None, "Change", Tone::Soft), (None, "Remove", Tone::Danger)],
                     &pal,
                 );
@@ -788,7 +788,7 @@ impl App {
                 if let Some(i) = dropdown_row(
                     ui,
                     "lock-after",
-                    "Lock by itself",
+                    "Auto-lock",
                     "When nothing plays and nobody touches it",
                     &names,
                     on,
@@ -799,7 +799,7 @@ impl App {
                 if button_row(
                     ui,
                     "Lock now",
-                    "Closes everything until the password is entered",
+                    "",
                     (Some(ICON_LOCK.outlined()), "Lock", Tone::Soft),
                     &pal,
                 ) {

@@ -167,7 +167,7 @@ impl App {
             toggle_row(
                 ui,
                 "A folder for this playlist",
-                &s.title,
+                About::Now(&s.title),
                 &mut s.opts.playlist_folder,
                 pal,
             );
@@ -177,7 +177,7 @@ impl App {
                 toggle_row(
                     ui,
                     "Skip already downloaded",
-                    &format!("{already} already saved here"),
+                    About::Now(&format!("{already} already saved here")),
                     &mut s.skip_existing,
                     pal,
                 );

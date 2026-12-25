@@ -696,7 +696,7 @@ impl App {
             if button_row(
                 ui,
                 "Limits and breaks",
-                "Decide how much is enough",
+                "",
                 (Some(ICON_TIMER.outlined()), "Set up", Tone::Soft),
                 &pal,
             ) {

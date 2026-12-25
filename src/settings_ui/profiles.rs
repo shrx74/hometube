@@ -53,17 +53,16 @@ impl App {
             self.refresh_account_counts();
         }
         self.accounts_card(ui);
-        ui.add_space(16.0);
         self.groups_card(ui);
     }
 
     fn accounts_card(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Profiles", "tab-accounts", |ui| {
+        section(ui, &pal, "", "tab-accounts", |ui| {
             if button_row(
                 ui,
-                "Separate people or moods",
-                "Each profile has its own subscriptions, history, playlists and settings",
+                "Profiles",
+                "Each has its own subscriptions, history, playlists and settings",
                 (
                     Some(ICON_PERSON_ADD.outlined()),
                     "New profile",
@@ -217,11 +216,11 @@ impl App {
     /// Groups of subscriptions: their colour, name and size.
     fn groups_card(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Channel groups", "tab-sub-groups", |ui| {
+        section(ui, &pal, "Channel groups", "tab-sub-groups", |ui| {
             if button_row(
                 ui,
-                "Sort your subscriptions",
-                "Groups show as filters on the Subscriptions page",
+                "Groups",
+                "They show as filters on the Subscriptions page",
                 (Some(ICON_ADD), "New group", Tone::Soft),
                 &pal,
             ) {

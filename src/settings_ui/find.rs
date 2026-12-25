@@ -18,33 +18,37 @@ pub struct Find {
 }
 
 /// Other words people use for the same thing.
-const ALSO: [(&str, &str); 24] = [
+const ALSO: [(&str, &str); 28] = [
     ("Mode", "dark light night theme colour color"),
     ("Interface size", "zoom scale bigger smaller text dpi"),
     ("Accent color", "colour theme"),
-    ("Less motion", "animations reduce effects"),
+    ("Less motion", "animations reduce effects fades"),
     ("Language", "captions cc subtitles"),
-    ("Turn on by default", "captions cc subtitles"),
+    ("Always on", "captions cc subtitles"),
     ("Lines", "captions two lines subtitles"),
     ("Text size", "captions font bigger"),
     ("Default quality", "resolution 4k hd 1080p"),
-    ("Ask for a password", "lock pin protect encrypt security"),
+    ("Even volume", "normalize loudness sound"),
+    ("Mini-player", "corner pip picture"),
     ("Password", "lock pin protect encrypt security"),
-    ("Lock by itself", "auto idle timeout password"),
+    ("Auto-lock", "idle timeout password"),
     (
-        "Show what I watch on Discord",
-        "rpc rich presence vesktop vencord status",
+        "Show what I watch",
+        "discord rpc rich presence vesktop vencord status",
     ),
-    ("Watching per day", "limit timer screen time wellbeing"),
-    ("Shorts per day", "limit timer screen time wellbeing"),
+    ("Daily limit", "timer screen time wellbeing watching"),
+    ("Daily limit for Shorts", "timer screen time wellbeing"),
     ("Strict limits", "tomorrow extra time screen time wellbeing"),
     ("Break reminder", "rest pause wellbeing timer"),
     ("Count what I watch", "statistics tracking usage"),
-    ("Proxy", "tor vpn socks"),
+    ("Proxy", "tor vpn socks advanced"),
+    ("Video server", "invidious advanced"),
+    ("Get videos from", "youtube invidious server source direct"),
     ("Small jump", "seek skip seconds arrow"),
     ("Big jump", "seek skip seconds"),
     ("Volume steps", "sound louder"),
-    ("Browser extension", "addon add-on plugin redirect"),
+    ("Browser extension", "addon add-on plugin redirect firefox"),
+    ("Hide Shorts", "block"),
     ("Hide Explore", "sidebar side menu topics"),
 ];
 
@@ -103,7 +107,7 @@ fn found(rows: &[Found], typed: &str) -> Vec<Found> {
 /// Where a row is, for the line under it.
 fn place(f: &Found) -> String {
     match label_of(f.tab) {
-        t if t == f.card => t.to_string(),
+        t if f.card.is_empty() || t == f.card => t.to_string(),
         t => format!("{t} › {}", f.card),
     }
 }
@@ -191,7 +195,7 @@ impl App {
         } else {
             "Results"
         };
-        panel_card(ui, &pal, title, "find-results", |ui| {
+        section(ui, &pal, title, "find-results", |ui| {
             if found.is_empty() {
                 note(
                     ui,
@@ -207,7 +211,7 @@ impl App {
                 ui.painter().rect_filled(
                     r.expand2(vec2(12.0, 0.0)),
                     round(10.0),
-                    mix(pal.card, pal.fill_hover, 0.6 * t),
+                    pal.fill_hover.gamma_multiply(0.6 * t),
                 );
                 if let Some(tab) = TABS.iter().find(|x| x.id == f.tab) {
                     icon(
@@ -262,9 +266,9 @@ mod tests {
             about: about.into(),
         };
         let words = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
-        let lock = row("Ask for a password", "Before HomeTube opens");
-        assert_eq!(fits(&lock, "Privacy", &words("ask")), Some(0));
-        assert_eq!(fits(&lock, "Privacy", &words("pass")), Some(1));
+        let lock = row("Password", "Asked before HomeTube opens");
+        assert_eq!(fits(&lock, "Privacy", &words("ask")), Some(3));
+        assert_eq!(fits(&lock, "Privacy", &words("pass")), Some(0));
         assert_eq!(fits(&lock, "Privacy", &words("encrypt")), Some(3));
         assert_eq!(fits(&lock, "Privacy", &words("password privacy")), Some(3));
         assert_eq!(fits(&lock, "Privacy", &words("password volume")), None);
@@ -305,9 +309,9 @@ mod tests {
     fn results_say_where_they_are() {
         assert_eq!(
             place(&row(2, "Subtitles", "Language")),
-            "Playback › Subtitles"
+            "Player › Subtitles"
         );
-        assert_eq!(place(&row(0, "General", "Block Shorts")), "General");
+        assert_eq!(place(&row(0, "", "Tabs")), "General", "a part with no name");
     }
 
     #[test]
@@ -318,7 +322,9 @@ mod tests {
             include_str!("playback.rs"),
             include_str!("focus.rs"),
             include_str!("shortcuts.rs"),
-            include_str!("advanced.rs"),
+            include_str!("network.rs"),
+            include_str!("privacy.rs"),
+            include_str!("data.rs"),
             include_str!("../lock.rs"),
         ]
         .concat();

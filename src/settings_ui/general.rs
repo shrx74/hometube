@@ -1,6 +1,6 @@
 //! Settings › General, with Discord.
 
-use super::{button_row, word_row};
+use super::button_row;
 use crate::app::App;
 use crate::discord::State;
 use crate::rows::*;
@@ -14,7 +14,7 @@ use egui_material_icons::icons::*;
 /// which video it is.
 fn discord_words(on: bool, state: &State, title: bool) -> String {
     match state {
-        _ if !on => "Your profile says \u{201c}Watching\u{201d} and the title of the video".into(),
+        _ if !on => String::new(),
         State::On(name) if !title => {
             format!("Connected as {name}. It says that you watch, not what.")
         }
@@ -28,25 +28,18 @@ fn discord_words(on: bool, state: &State, title: bool) -> String {
 impl App {
     pub(super) fn tab_general(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        let mut extension = false;
-        panel_card(ui, &pal, "General", "tab-general", |ui| {
-            let pace = s.scroll_speed.min(3);
-            let mut picked = pace as f32;
-            if slider_row(
-                ui,
-                "scroll-speed",
-                "Scrolling speed",
-                "",
-                &mut picked,
-                0.0,
-                3.0,
-                1.0,
-                ["Slow", "Normal", "Fast", "Fastest"][pace],
-                &pal,
-            ) {
-                s.scroll_speed = (picked.round() as usize).min(3);
+        // Without tabs "tab" isn't there to choose, but it is kept for when they are back.
+        let place = |ui: &mut Ui, id: &str, label: &str, tabs: bool, saved: &mut String| {
+            let choices = Place::choices(tabs);
+            let known = choices.iter().any(|(id, _)| id == saved);
+            let shown = if known { saved.as_str() } else { "here" };
+            let mut picked = shown.to_string();
+            word_row(ui, id, label, "", choices, &mut picked, &pal);
+            if picked != shown {
+                *saved = picked;
             }
-
+        };
+        section(ui, &pal, "", "tab-general", |ui| {
             let pages = crate::store::landings(s.hide_home);
             let shown = match &*s.landing {
                 "home" if s.hide_home => "subscriptions",
@@ -57,6 +50,8 @@ impl App {
             if first != shown {
                 s.landing = first;
             }
+            place(ui, "videos-in", "Open videos in", s.tabs, &mut s.videos_in);
+            place(ui, "links-in", "Open links in", s.tabs, &mut s.links_in);
             let often = match (s.notify_new, s.notify_daily) {
                 (false, _) => 2,
                 (true, daily) => usize::from(daily),
@@ -64,70 +59,72 @@ impl App {
             if let Some(i) = dropdown_row(
                 ui,
                 "notify",
-                "Notifications for new videos",
+                "Notify about new videos",
                 "",
-                &["At once", "Once a day, at 18:00", "Never"],
+                &["At once", "Daily at 18:00", "Never"],
                 often,
                 &pal,
             ) {
                 s.notify_new = i < 2;
                 s.notify_daily = i == 1;
             }
-            for (id, label, saved) in [
-                ("videos-in", "Open videos in", &mut s.videos_in),
-                (
-                    "links-in",
-                    "Open links from the browser in",
-                    &mut s.links_in,
-                ),
-            ] {
-                // Without tabs "tab" isn't there to choose, but it is kept for when they are back.
-                let choices = Place::choices(s.tabs);
-                let known = choices.iter().any(|(id, _)| id == saved);
-                let shown = if known { saved.as_str() } else { "here" };
-                let mut picked = shown.to_string();
-                word_row(ui, id, label, "", choices, &mut picked, &pal);
-                if picked != shown {
-                    *saved = picked;
-                }
-            }
-            extension = button_row(
+            let pace = s.scroll_speed.min(3);
+            let mut picked = pace as f32;
+            if slider_row(
                 ui,
-                "Browser extension",
-                "Sends videos from Firefox here",
-                (Some(ICON_DOWNLOAD), "Download extension", Tone::Soft),
+                "scroll-speed",
+                "Scroll speed",
+                "",
+                &mut picked,
+                0.0,
+                3.0,
+                1.0,
+                ["Slow", "Normal", "Fast", "Fastest"][pace],
                 &pal,
-            );
-            ui.add_space(6.0);
+            ) {
+                s.scroll_speed = (picked.round() as usize).min(3);
+            }
             toggle_grid(
                 ui,
                 &pal,
                 &mut [
                     ("Tabs", "", &mut s.tabs),
-                    ("Reopen tabs from last time", "", &mut s.keep_tabs),
-                    ("Suggest from watch history", "", &mut s.home_history),
+                    ("Restore tabs", "", &mut s.keep_tabs),
                     (
-                        "Tell me about new versions",
+                        "Suggest from history",
+                        "Home also shows videos like those you watched",
+                        &mut s.home_history,
+                    ),
+                    (
+                        "Check for updates",
                         "Asks GitHub each time HomeTube starts",
                         &mut s.update_check,
                     ),
                 ],
             );
         });
+        let mut extension = false;
+        section(ui, &pal, "", "tab-browser", |ui| {
+            extension = button_row(
+                ui,
+                "Browser extension",
+                "Opens YouTube videos from Firefox in HomeTube",
+                (Some(ICON_DOWNLOAD), "Download extension", Tone::Soft),
+                &pal,
+            );
+        });
         if extension {
             self.acts.push(Act::GetExtension);
         }
-        ui.add_space(16.0);
         self.discord_card(ui, s);
         // A newer HomeTube was found at start: say so where people look for it.
         if let Some(v) = self.new_version.clone() {
-            ui.add_space(16.0);
             let mut get = false;
-            panel_card(ui, &pal, "New version", "tab-new-version", |ui| {
+            section(ui, &pal, "New version", "tab-new-version", |ui| {
                 get = button_row(
                     ui,
                     &format!("HomeTube {v} is out"),
-                    &format!("You have {}", env!("CARGO_PKG_VERSION")),
+                    About::Now(&format!("You have {}", env!("CARGO_PKG_VERSION"))),
                     (Some(ICON_OPEN_IN_NEW), "Get it", Tone::Strong),
                     &pal,
                 );
@@ -142,14 +139,14 @@ impl App {
     pub(super) fn discord_card(&mut self, ui: &mut Ui, s: &mut Settings) {
         use crate::discord::{app_id, is_app_id, PORTAL};
         let pal = self.pal;
-        panel_card(ui, &pal, "Discord", "tab-discord", |ui| {
+        section(ui, &pal, "Discord", "tab-discord", |ui| {
             let ready = is_app_id(app_id(&s.discord_app));
             let state = self.discord.state();
             let about = discord_words(s.discord && ready, &state, s.discord_title);
             toggle_row(
                 ui,
-                "Show what I watch on Discord",
-                &about,
+                "Show what I watch",
+                About::Now(&about),
                 &mut s.discord,
                 &pal,
             );
@@ -159,34 +156,32 @@ impl App {
             if ready && !matches!(state, State::Refused(_)) {
                 let mut parts = vec![(
                     "Title",
-                    "Otherwise only that you're watching",
+                    "Without it, only that you are watching",
                     &mut s.discord_title,
                 )];
                 // These would say what it is without the title too.
                 if *parts[0].2 {
                     parts.extend([
+                        ("Thumbnail", "", &mut s.discord_picture),
+                        ("Channel", "", &mut s.discord_channel),
                         (
-                            "Thumbnail",
-                            "The picture of the video",
-                            &mut s.discord_picture,
-                        ),
-                        ("Channel", "Its name and picture", &mut s.discord_channel),
-                        (
-                            "Invidious links",
-                            "A button that opens the video there",
+                            "Link",
+                            "A button that opens the video on Invidious",
                             &mut s.discord_link,
                         ),
                     ]);
                 }
-                parts.push(("Time", "How far the video is", &mut s.discord_time));
+                parts.push(("Time", "", &mut s.discord_time));
                 toggle_grid(ui, &pal, &mut parts);
                 return;
             }
             // Discord shows nothing from an app it doesn't know, so that is needed once.
             if button_row(
                 ui,
-                "One step is left, once",
-                "Press New Application there, call it HomeTube, and copy the Application ID it shows",
+                "One step is left",
+                About::Now(
+                    "Press New Application there, call it HomeTube, and copy its Application ID",
+                ),
                 (Some(ICON_OPEN_IN_NEW), "Open Discord's page", Tone::Soft),
                 &pal,
             ) {
@@ -196,7 +191,7 @@ impl App {
             if saved_field_row(
                 ui,
                 "Application ID",
-                "Paste it here",
+                "",
                 "18 or 19 digits",
                 &mut typed,
                 &s.discord_app,
@@ -223,8 +218,8 @@ mod tests {
         let on = State::On("sam".into());
         assert_eq!(discord_words(true, &on, true), "Connected as sam");
         assert!(discord_words(true, &on, false).ends_with("not what."));
-        // Switched off, or not set up: what it would do, whatever Discord says.
-        assert!(discord_words(false, &on, true).starts_with("Your profile says"));
+        // Switched off, or not set up: nothing, whatever Discord says.
+        assert_eq!(discord_words(false, &on, true), "");
         let refused = State::Refused("no".into());
         assert_eq!(discord_words(true, &refused, false), "Discord said: no");
     }
