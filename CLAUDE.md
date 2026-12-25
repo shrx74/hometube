@@ -27,6 +27,8 @@ Privacy is the point of it: nothing about the person may leave the computer unas
   `--data-dir` *and* `--download-dir`; one alone isn't enough.
 - An update never changes what somebody has: where videos come from, the start page, privacy. New
   defaults are for new libraries.
+- A new library is plain: whatever hides, limits or slows down is a switch, and off until the person
+  turns it on.
 - Profiles are separate, like Netflix accounts. One never changes another.
 
 **Other people's code**

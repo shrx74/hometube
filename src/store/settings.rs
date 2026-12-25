@@ -201,13 +201,13 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// What a new library begins with: videos without setting anything up, the person's own
-    /// channels first, and nothing that plays by itself. Libraries from before keep what they have, so this isn't the usual value.
+    /// What a new library begins with: videos without setting anything up, and nothing hidden or
+    /// limited. Whoever wants it calmer turns that on. Libraries from before keep what they have,
+    /// so this isn't the usual value.
     pub fn fresh() -> Self {
         Self {
-            landing: "subscriptions".into(),
-            autoplay: false,
             youtube_direct: true,
+            no_shorts: false,
             ..Default::default()
         }
     }

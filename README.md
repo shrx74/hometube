@@ -38,8 +38,8 @@ It is a native app written in Rust, not a website in a window. Videos play throu
 
 - **Watch in peace.** SponsorBlock skips the ads inside videos. DeArrow replaces shouting titles.
   Shorts, comments and related videos can each be hidden.
-- **Calm mode.** One switch hides everything that wants to keep you watching. HomeTube opens with
-  the channels you chose, and can tell you about new videos once a day instead of all day.
+- **Calm mode.** Off until you want it. One switch then hides everything that wants to keep you
+  watching, and HomeTube opens with the channels you chose.
 - **Tabs and windows.** Open videos, channels and playlists side by side, as in a browser. They come
   back the next time.
 - **Subscriptions.** Follow channels without an account, sort them into groups, and hear about new
