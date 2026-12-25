@@ -66,7 +66,7 @@ class Browser {
     ];
     // An empty home, so that neither the person's settings nor their programs have a part in it.
     const env = { PATH: "/usr/bin:/bin", HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir };
-    this.child = spawn(program, flags, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], env });
+    this.child = spawn(program, flags, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], env, detached: true });
     this.next = 0;
     this.waiting = new Map();
     this.events = [];
@@ -92,6 +92,15 @@ class Browser {
         else ok(m.result);
       });
     });
+  }
+
+  /** All that it started is in a group of its own, so nothing else can be hit. */
+  stopHelpers() {
+    try {
+      process.kill(-this.child.pid, "SIGKILL");
+    } catch (e) {
+      if (e.code !== "ESRCH") throw e; // None were left.
+    }
   }
 
   async attach(targetId) {
@@ -147,6 +156,18 @@ async function until(what, done, times = 100) {
   throw new Error(`waited in vain until ${what}`);
 }
 
+/** Tries again for ten seconds: a program that is ending may put a file there meanwhile. */
+async function remove(dir) {
+  for (let left = 50; ; left--) {
+    try {
+      return rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      if (!left) throw e;
+      await new Promise((ok) => setTimeout(ok, 200));
+    }
+  }
+}
+
 async function inBrowser(program, always, trials) {
   const dir = mkdtempSync(join(tmpdir(), "hometube-extension-"));
   const [key, cert] = [join(dir, "key.pem"), join(dir, "cert.pem")];
@@ -174,9 +195,11 @@ async function inBrowser(program, always, trials) {
     const gone = new Promise((ok) => browser.child.on("exit", ok));
     browser.child.kill();
     await gone;
+    // Its helpers go a little later, and until then they still write to the profile.
+    browser.stopHelpers();
     server.closeAllConnections();
     server.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await remove(dir);
   }
 }
 
