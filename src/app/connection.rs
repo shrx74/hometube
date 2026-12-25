@@ -50,6 +50,9 @@ impl App {
     pub(super) fn follow_source(&mut self) {
         let s = &self.store.data.settings;
         self.api.set_direct(s.direct(), &s.proxy);
+        if s.direct() {
+            self.downloads.prepare();
+        }
         self.server.conn = Conn::Checking;
         self.server.checking = None;
         self.server.misses = 0;

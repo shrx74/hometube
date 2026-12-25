@@ -474,7 +474,8 @@ impl App {
             })
             .map(|v| v.id.clone());
         let pressed = ctx.input(|i| i.pointer.primary_down());
-        if self.playing.ahead.over(ctx, v.as_deref(), pressed) {
+        let direct = self.api.is_direct();
+        if self.playing.ahead.over(ctx, v.as_deref(), pressed, direct) {
             if let Some(id) = v {
                 self.playing.ahead.ask(ctx, &self.api, &id, via);
                 if pressed || hover {

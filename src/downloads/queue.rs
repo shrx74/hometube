@@ -366,6 +366,30 @@ impl Downloads {
         self.tools.update(&proxy)
     }
 
+    /// Fetches the video helper if it is missing, so that the first video doesn't wait for it.
+    pub fn prepare(&self) {
+        let rules = self.q.lock().rules.clone();
+        if !self.allowed || !rules.auto_update_tools || self.tools.is_there() {
+            return;
+        }
+        let tools = self.tools.clone();
+        std::thread::spawn(move || {
+            tools
+                .ready(&rules.proxy, true)
+                .may_fail("the first video tries again, and says what is wrong");
+        });
+    }
+
+    /// While the video helper is on its way: how much of it is here, from 0 to 1.
+    pub fn helper_coming(&self) -> Option<f32> {
+        let (got, whole) = (*self.tools.coming.lock())?;
+        Some(if whole > 0 {
+            (got as f64 / whole as f64).min(1.0) as f32
+        } else {
+            0.0
+        })
+    }
+
     /// Has yt-dlp answer one question about a video. Runs on a background thread.
     fn ask(&self, id: &str, how: impl FnOnce(&mut Command, &Rules)) -> Result<Output, String> {
         check_id(id)?;

@@ -178,6 +178,10 @@ impl Tools {
         })
     }
 
+    pub(super) fn is_there(&self) -> bool {
+        self.path("yt-dlp").is_file()
+    }
+
     pub(super) fn version(&self) -> Option<String> {
         self.path("yt-dlp").is_file().then(|| {
             fs::read_to_string(self.dir.join("yt-dlp.version"))
@@ -253,7 +257,7 @@ impl Tools {
         if !own.is_file() {
             if !auto_update {
                 program = find_program("yt-dlp").ok_or_else(|| {
-                    "yt-dlp isn't installed and automatic tool updates are off in Advanced settings."
+                    "The video helper yt-dlp is missing. It is fetched once \"Check for yt-dlp updates automatically\" is on in Settings › Advanced."
                         .to_string()
                 })?;
             } else if let Err(e) = self.update(proxy) {

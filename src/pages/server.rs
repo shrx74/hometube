@@ -110,6 +110,15 @@ fn still(engine: &Engine) -> &'static str {
     }
 }
 
+/// What going without a server means, before somebody chooses it.
+fn without_note(never: bool) -> &'static str {
+    if never {
+        "HomeTube then asks YouTube itself. YouTube sees your internet address and what you watch, and \"Never contact YouTube directly\" is turned off."
+    } else {
+        "HomeTube then asks YouTube itself. YouTube sees your internet address and what you watch."
+    }
+}
+
 /// What to do with an address typed as a backup server.
 #[derive(Debug, PartialEq)]
 enum Backup {
@@ -135,6 +144,9 @@ fn backup(typed: &str, have: &[String]) -> Backup {
 
 impl App {
     pub(super) fn server_page(&mut self, ui: &mut Ui) {
+        if self.api.is_direct() {
+            return self.no_server_page(ui);
+        }
         let up = matches!(self.server.conn, Conn::Up(_));
         let engine = self.server.helper.engine();
         let progress = self.server.helper.progress();
@@ -158,7 +170,7 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width(width);
                     ui.add_space(40.0);
-                    app.server_head(ui, width, up, &progress);
+                    app.server_head(ui, up, &progress);
                     ui.add_space(8.0);
                     if !up {
                         note(
@@ -167,6 +179,8 @@ impl App {
                             &pal,
                         );
                         ui.add_space(20.0);
+                        card(ui, &pal, "direct", |ui| app.without_card(ui));
+                        ui.add_space(16.0);
                     }
                     card(ui, &pal, "helper", |ui| {
                         app.helper_card(ui, &engine, &progress, up)
@@ -175,38 +189,80 @@ impl App {
                     card(ui, &pal, "address", |ui| app.address_card(ui));
                     ui.add_space(16.0);
                     card(ui, &pal, "fallbacks", |ui| app.backups_card(ui));
+                    if up {
+                        ui.add_space(16.0);
+                        card(ui, &pal, "direct", |ui| app.without_card(ui));
+                    }
                 });
             });
         });
     }
 
-    /// Whether the server runs, and where.
-    fn server_head(&self, ui: &mut Ui, width: f32, up: bool, progress: &Progress) {
+    /// The same page while videos come from YouTube itself.
+    fn no_server_page(&mut self, ui: &mut Ui) {
+        self.scroll(ui, |app, ui| {
+            let pal = app.pal;
+            let full = ui.available_width();
+            let width = full.min(760.0);
+            ui.horizontal(|ui| {
+                ui.add_space((full - width) / 2.0);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.add_space(40.0);
+                    let green = Color32::from_rgb(0x1e, 0x8e, 0x3e);
+                    let title = "No server is needed";
+                    let about = "Videos come from YouTube directly.";
+                    page_head(ui, (green, ICON_CHECK, Color32::WHITE), title, about, &pal);
+                    ui.add_space(8.0);
+                    card(ui, &pal, "helper", |ui| {
+                        heading(ui, "Use a server of your own", &pal);
+                        note(
+                            ui,
+                            "An Invidious server asks YouTube in place of this app. On another computer it keeps your internet address from YouTube. On this one it needs Docker and about a gigabyte, and YouTube still sees your address.",
+                            &pal,
+                        );
+                        ui.add_space(12.0);
+                        if button(ui, "Use a server", Tone::Soft, &pal) {
+                            app.come_from_youtube(ui.ctx(), false);
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    /// For people who don't want a server.
+    fn without_card(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        let (r, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
-        let c = pos2(r.left() + 28.0, r.top() + 28.0);
-        let (tint, ic, ink, title) = if up {
+        heading(ui, "Go without a server", &pal);
+        let never = self.store.data.settings.strict_server_only;
+        note(ui, without_note(never), &pal);
+        ui.add_space(12.0);
+        if button(ui, "Use YouTube directly", Tone::Soft, &pal) {
+            self.come_from_youtube(ui.ctx(), true);
+        }
+    }
+
+    fn come_from_youtube(&mut self, ctx: &egui::Context, direct: bool) {
+        let before = self.store.data.settings.clone();
+        self.store.data.settings.come_from_youtube(direct);
+        self.store.touch();
+        self.settings_changed(ctx, &before);
+    }
+
+    /// Whether the server runs, and where.
+    fn server_head(&self, ui: &mut Ui, up: bool, progress: &Progress) {
+        let pal = self.pal;
+        let (sign, title) = if up {
             let green = Color32::from_rgb(0x1e, 0x8e, 0x3e);
             let title = "Your video server is running";
-            (green, ICON_CHECK, Color32::WHITE, title)
+            ((green, ICON_CHECK, Color32::WHITE), title)
         } else {
-            (pal.fill, ICON_DNS, pal.text, "Start your video server")
+            ((pal.fill, ICON_DNS, pal.text), "Start your video server")
         };
-        ui.painter().circle_filled(c, 28.0, tint);
-        icon(ui.painter(), c, ic, 28.0, ink);
-        text(
-            ui.painter(),
-            r.min + vec2(76.0, 0.0),
-            title,
-            spec(bold(24.0), pal.text, width - 80.0, 1, 32.0),
-        );
         let (url, backup) = self.api.active_server();
-        text(
-            ui.painter(),
-            r.min + vec2(76.0, 34.0),
-            &headline(&self.server.conn, progress, &url, backup),
-            spec(regular(14.0), pal.sub, width - 80.0, 1, 20.0),
-        );
+        let about = headline(&self.server.conn, progress, &url, backup);
+        page_head(ui, sign, title, &about, &pal);
     }
 
     /// For people who have a server already.
@@ -548,6 +604,33 @@ impl App {
         ui.add_space(8.0);
         tail(ui, &progress.lines, 0, 6, &pal);
     }
+}
+
+/// A round sign (its colour, picture and ink), a title and one line under it.
+fn page_head(
+    ui: &mut Ui,
+    (tint, ic, ink): (Color32, egui_material_icons::MaterialIcon, Color32),
+    title: &str,
+    about: &str,
+    pal: &Pal,
+) {
+    let width = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
+    let c = pos2(r.left() + 28.0, r.top() + 28.0);
+    ui.painter().circle_filled(c, 28.0, tint);
+    icon(ui.painter(), c, ic, 28.0, ink);
+    text(
+        ui.painter(),
+        r.min + vec2(76.0, 0.0),
+        title,
+        spec(bold(24.0), pal.text, width - 80.0, 1, 32.0),
+    );
+    text(
+        ui.painter(),
+        r.min + vec2(76.0, 34.0),
+        about,
+        spec(regular(14.0), pal.sub, width - 80.0, 1, 20.0),
+    );
 }
 
 fn button(ui: &mut Ui, label: &str, tone: Tone, pal: &Pal) -> bool {

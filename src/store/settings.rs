@@ -204,6 +204,15 @@ impl Settings {
         }
     }
 
+    /// The person chose where videos come from.
+    pub fn come_from_youtube(&mut self, direct: bool) {
+        self.youtube_direct = direct;
+        if direct {
+            // Both at once can't be, and this was chosen last.
+            self.strict_server_only = false;
+        }
+    }
+
     /// Whether YouTube itself is asked for everything, and no server.
     pub fn direct(&self) -> bool {
         self.youtube_direct && !self.strict_server_only

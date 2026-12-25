@@ -1,5 +1,5 @@
-//! Asks the server about videos before they are opened: the one pointed at, the ones waiting in
-//! tabs, and the one that plays next. The answer takes a second or more, so having it early is
+//! Asks about videos before they are opened: the one pointed at, the ones waiting in tabs, and
+//! the one that plays next. The answer takes a second or more, so having it early is
 //! most of what makes a video start quickly.
 
 use crate::api::{Api, Details, Fetch, Load};
@@ -8,10 +8,14 @@ use std::time::{Duration, Instant};
 
 /// Pointing at a video for this long counts as interest; passing over it doesn't.
 const REST: Duration = Duration::from_millis(100);
+/// Without a server each answer starts a program and is one more question to YouTube, which
+/// turns away those who ask a lot.
+const LONGER_REST: Duration = Duration::from_millis(400);
 /// Addresses last about six hours. This leaves plenty for watching.
 const FRESH: Duration = Duration::from_secs(3600);
 const KEPT: usize = 24;
 const AT_ONCE: usize = 4;
+const AT_ONCE_DIRECT: usize = 2;
 /// A video that the server had nothing for isn't asked about again for this long.
 const AGAIN: Duration = Duration::from_secs(60);
 
@@ -41,6 +45,10 @@ impl Ahead {
         {
             return;
         }
+        if api.is_direct() && self.busy.len() >= AT_ONCE_DIRECT {
+            // A program that was started goes on, so the next one waits for its turn.
+            return;
+        }
         if self.busy.len() >= AT_ONCE {
             self.busy.remove(0);
         }
@@ -50,7 +58,8 @@ impl Ahead {
     }
 
     /// Call every frame with the video under the pointer. True once it has rested there.
-    pub fn over(&mut self, ctx: &Context, id: Option<&str>, pressed: bool) -> bool {
+    pub fn over(&mut self, ctx: &Context, id: Option<&str>, pressed: bool, direct: bool) -> bool {
+        let rest = if direct { LONGER_REST } else { REST };
         let Some(id) = id else {
             self.over = None;
             return false;
@@ -62,10 +71,10 @@ impl Ahead {
                 Duration::ZERO
             }
         };
-        if since < REST && !pressed {
-            ctx.request_repaint_after(REST - since);
+        if since < rest && !pressed {
+            ctx.request_repaint_after(rest - since);
         }
-        since >= REST || pressed
+        since >= rest || pressed
     }
 
     pub fn poll(&mut self) {
@@ -197,11 +206,34 @@ mod tests {
     fn passing_over_a_video_is_not_interest() {
         let ctx = Context::default();
         let mut a = Ahead::default();
-        assert!(!a.over(&ctx, Some("a"), false));
-        assert!(!a.over(&ctx, Some("b"), false));
-        assert!(a.over(&ctx, Some("b"), true));
+        assert!(!a.over(&ctx, Some("a"), false, false));
+        assert!(!a.over(&ctx, Some("b"), false, false));
+        assert!(a.over(&ctx, Some("b"), true, false));
         std::thread::sleep(REST);
-        assert!(a.over(&ctx, Some("b"), false));
-        assert!(!a.over(&ctx, None, true));
+        assert!(a.over(&ctx, Some("b"), false, false));
+        assert!(
+            !a.over(&ctx, Some("b"), false, true),
+            "longer without a server"
+        );
+        assert!(!a.over(&ctx, None, true, false));
+    }
+
+    #[test]
+    fn without_a_server_only_two_are_asked_about_at_once() {
+        let (ctx, api) = (Context::default(), Api::with_servers(vec![], ""));
+        api.set_direct(true, "");
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = crate::locks::Mutex::new(wait);
+        api.play_with(move |_| {
+            let _ = wait.lock().recv();
+            Err("no".into())
+        });
+        let mut a = Ahead::default();
+        for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] {
+            a.ask(&ctx, &api, id, false);
+        }
+        assert_eq!(a.busy.len(), 2);
+        assert_eq!(a.busy[0].0, "aaaaaaaaaaa", "the first goes on");
+        drop(go);
     }
 }

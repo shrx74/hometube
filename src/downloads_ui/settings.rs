@@ -116,7 +116,7 @@ impl App {
             ui.add_space(4.0);
             note(
                 ui,
-                "Downloads come straight from YouTube, not through your server. A proxy set in Advanced is used here too.",
+                "Downloads come straight from YouTube, never through a server. A proxy set in Advanced is used here too.",
                 &pal,
             );
             if !downloads::has_ffmpeg() {

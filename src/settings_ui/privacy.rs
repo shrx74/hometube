@@ -1,10 +1,11 @@
 //! Settings › Privacy, with what can be taken along.
 
-use super::button_row;
+use super::{button_row, word_row};
 use crate::api::Fetch;
 use crate::app::{note, App, Dialog};
 use crate::rows::*;
 use crate::store::Settings;
+use crate::theme::Pal;
 use crate::util::count;
 use crate::widgets::*;
 use eframe::egui::Ui;
@@ -24,24 +25,56 @@ struct Save {
 
 const JSON: (&str, &str) = ("JSON", "json");
 
+const YOUTUBE: &str = "youtube";
+const SERVER: &str = "server";
+
+/// Who learns what, with the choice of where videos come from.
+fn source_note(direct: bool, proxy: bool) -> &'static str {
+    match (direct, proxy) {
+        (true, false) => "Works without a server. YouTube sees your internet address and what you search and watch, but no account.",
+        (true, true) => "Works without a server. YouTube sees your proxy's address and what is searched and watched, but no account.",
+        (false, _) => "Your Invidious server asks YouTube, and this app asks your server",
+    }
+}
+
+/// What a server may leave to YouTube.
+fn server_rows(ui: &mut Ui, s: &mut Settings, pal: &Pal) {
+    toggle_row(
+        ui,
+        "Stream through your server",
+        "YouTube is asked by your server and not by this app. If the server can't give a video, you are asked first.",
+        &mut s.through_server,
+        pal,
+    );
+    toggle_row(
+        ui,
+        "Never contact YouTube directly",
+        "What your server can't give doesn't play, and you aren't asked. Downloads still go to YouTube.",
+        &mut s.strict_server_only,
+        pal,
+    );
+}
+
 impl App {
     pub(super) fn tab_privacy(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
         panel_card(ui, &pal, "Privacy", "tab-privacy", |ui| {
-            toggle_row(
+            let mut from = if s.direct() { YOUTUBE } else { SERVER }.to_string();
+            word_row(
                 ui,
-                "Stream through your server",
-                "YouTube is asked by your server and not by this app. If the server can't give a video, you are asked first.",
-                &mut s.through_server,
+                "source",
+                "Where videos come from",
+                source_note(s.direct(), !s.proxy.trim().is_empty()),
+                &[(YOUTUBE, "YouTube"), (SERVER, "Own server")],
+                &mut from,
                 &pal,
             );
-            toggle_row(
-                ui,
-                "Never contact YouTube directly",
-                "What your server can't give doesn't play, and you aren't asked. Downloads still go to YouTube.",
-                &mut s.strict_server_only,
-                &pal,
-            );
+            if (from == YOUTUBE) != s.direct() {
+                s.come_from_youtube(from == YOUTUBE);
+            }
+            if !s.direct() {
+                server_rows(ui, s, &pal);
+            }
             toggle_row(
                 ui,
                 "Save watch and search history",
@@ -52,13 +85,21 @@ impl App {
             toggle_row(
                 ui,
                 "Search suggestions",
-                "Sends the letters you type to your server while you type",
+                if s.direct() {
+                    "Sends the letters you type to YouTube while you type"
+                } else {
+                    "Sends the letters you type to your server while you type"
+                },
                 &mut s.search_suggestions,
                 &pal,
             );
             note(
                 ui,
-                "These are about your server and YouTube. SponsorBlock and DeArrow, Discord and the check for new versions ask others, and have switches of their own. A server on this computer uses your own internet address.",
+                if s.direct() {
+                    "SponsorBlock and DeArrow, Discord and the check for new versions ask others, and have switches of their own."
+                } else {
+                    "These are about your server and YouTube. SponsorBlock and DeArrow, Discord and the check for new versions ask others, and have switches of their own. A server on this computer uses your own internet address."
+                },
                 &pal,
             );
         });

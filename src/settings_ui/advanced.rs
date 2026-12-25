@@ -51,13 +51,15 @@ impl App {
 
         panel_card(ui, &pal, "Servers", "tab-adv-server", |ui| {
             let manage = (Some(ICON_DNS.outlined()), "Manage", Tone::Soft);
-            if button_row(ui, "Video server", &s.server, manage, &pal) {
+            let direct = "None. Videos come from YouTube";
+            let now = if s.direct() { direct } else { &s.server };
+            if button_row(ui, "Video server", now, manage, &pal) {
                 self.acts.push(Act::Go(Route::Server));
             }
             toggle_row(
                 ui,
                 "Faster subscriptions",
-                "Asks your server for each channel's feed, which is shorter than its page",
+                "Asks for each channel's feed, which is shorter than its page",
                 &mut s.rss_feeds,
                 &pal,
             );

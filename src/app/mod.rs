@@ -584,6 +584,9 @@ impl App {
             let dl = downloads.clone();
             move |id| dl.find(id)
         });
+        if api.is_direct() {
+            downloads.prepare();
+        }
         let faces = Faces {
             own: crate::profile::load(store.dir())
                 .map(|p| ctx.load_texture("me", p, egui::TextureOptions::LINEAR)),

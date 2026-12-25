@@ -10,8 +10,8 @@ use crate::theme::*;
 use crate::util::*;
 use crate::widgets::*;
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Ui, UiBuilder,
-    Vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Ui,
+    UiBuilder, Vec2,
 };
 use egui_material_icons::icons::*;
 
@@ -22,6 +22,12 @@ const SKIP_NOTE_SECONDS: f64 = 5.0;
 
 /// Room under the subtitles while nothing is in their way, in the engine's 720-line units.
 pub(super) const SUB_MARGIN: i32 = 22;
+
+/// Under the spinner of the first video: this takes longer once, and why.
+fn helper_note(part: f32) -> String {
+    let done = (part * 100.0) as u32;
+    format!("Getting the video helper ready, only this once… {done}%")
+}
 
 impl App {
     /// "Sponsor skipped", with a way back, or "Jump to highlight" when a POI marker exists.
@@ -107,6 +113,17 @@ impl App {
         let over = w.ended_at.is_some() && !w.stay;
         if !s.loaded || s.buffering {
             spinner(ui, rect.center(), 26.0, WHITE);
+            if let Some(part) = self.downloads.helper_coming().filter(|_| !w.is_local) {
+                let at = rect.center() + vec2(0.0, 52.0);
+                let text = helper_note(part);
+                ui.painter().text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    text,
+                    FontId::proportional(14.0),
+                    WHITE,
+                );
+            }
         }
         self.paint_flash(ui, rect, now);
         if self.playing.held.is_some_and(|h| h.fast) && mode != Mode::Mini {

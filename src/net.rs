@@ -609,6 +609,19 @@ mod tests {
             assert_eq!(Beyond::of(&s, true) == Beyond::Fetch, agreed);
             assert_eq!(Beyond::of(&s, false) == Beyond::Never, never);
         }
+        // Without a server YouTube is asked for everything, unless "never" is on: that wins.
+        (s.youtube_direct, s.through_server) = (true, true);
+        for (never, asked) in [(false, true), (true, false)] {
+            s.strict_server_only = never;
+            assert_eq!((s.direct(), Rule::of(&s).youtube), (asked, asked));
+            assert_eq!(via_server(&s), never);
+            assert_eq!(Beyond::of(&s, false) == Beyond::Fetch, asked);
+        }
+        s.come_from_youtube(true);
+        assert!(s.direct(), "chosen last");
+        s.come_from_youtube(false);
+        assert!(!s.direct() && via_server(&s));
+
         let c = Client::new(&rule("", false), Patience::default());
         let e = c.get("https://youtu.be/x", &[], None).unwrap_err();
         assert!(e.contains("Privacy"), "{e}");

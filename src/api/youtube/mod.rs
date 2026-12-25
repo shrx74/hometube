@@ -295,7 +295,7 @@ fn not_there(why: impl ToString) -> String {
     if why.contains("Privacy settings") || why.contains("proxy") {
         return why;
     }
-    "YouTube can't be reached. Is this computer online?".into()
+    "YouTube can't be reached. Is this computer online, and does the proxy work if one is set?".into()
 }
 
 /// Puts together what stands around a video and how it is played. Without the second it can still

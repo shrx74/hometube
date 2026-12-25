@@ -7,6 +7,7 @@ name the program (or anything it starts) looks up, and everything that arrives, 
 
 - With a proxy, nothing may arrive without it and no name may be looked up here.
 - With a proxy that doesn't work, nothing may arrive at all.
+- Without a server, nothing asks for one.
 - With "Stream through your server" or "Never contact YouTube directly", YouTube is left alone.
 
 A check also fails when the feature it is about wasn't used, so it can't pass by doing nothing.
@@ -296,6 +297,7 @@ ASKS = {"through_server": True}
 NEVER = {"through_server": True, "strict_server_only": True}
 STRICT = {"through_server": False, "strict_server_only": True}
 DIRECT = {"through_server": False}
+NO_SERVER = {"youtube_direct": True}
 SERVICES = {
     "sponsor_block": True,
     "sponsor_server": "https://sponsor.ajay.app",
@@ -327,6 +329,10 @@ FEATURES = {
         frames=800,
         outside=[r"yt-dlp/download", r"googlevideo.*v360"],
     ),
+    "no server, a search": dict(settings=NO_SERVER, page="search:cabin", outside=[r"www\.youtube\.com https"], alone=True),
+    "no server, letters typed": dict(settings=NO_SERVER, page="history", steps="200 click 640 68; 215 type cat", outside=[r"suggestqueries\.google\.com"], alone=True),
+    "no server, a video": dict(settings=NO_SERVER, outside=[r"www\.youtube\.com /yt-dlp/details", r"www\.youtube\.com https", r"googlevideo.*v360"], alone=True),
+    "no server, pictures": dict(settings=NO_SERVER, page="history", subs=FACES, outside=[r"i\.ytimg\.com", r"yt3\."], alone=True),
     "another player": dict(
         does="direct", settings={**DIRECT, "ext_player": "vlc"}, page="subscriptions", steps="200 click 574 573; 240 click 682 488", frames=500, outside=[r"youtu\.be"]
     ),
@@ -344,6 +350,7 @@ SWITCHES = {
     "never, a server that sends away": dict(does="sends away", settings=NEVER, server=["videoplayback"]),
     "never, pointing at a video": dict(does="direct", settings=STRICT, page="subscriptions", steps="200 move 420 450; 215 move 422 452", server=["videoplayback"]),
     "never, imported pictures": dict(settings=NEVER, page="subscriptions", subs=FACES, server=["ggpht"]),
+    "never, though without a server": dict(settings={**NO_SERVER, **NEVER}, server=["/api/v1/videos"]),
     "never, another player": dict(settings={**NEVER, "ext_player": "vlc"}, page="subscriptions", steps="200 click 574 573; 240 click 682 488", server=["ggpht|/vi/"]),
 }
 
@@ -426,6 +433,8 @@ def run(app, spy, name, way, c):
         for want in c.get("outside", []):
             if not any(re.search(want, f"{host} {what}") for _, host, what in outside):
                 bad.append(f"never happened, so nothing was checked: {want}")
+    if c.get("alone"):
+        bad += [f"the server heard: {n[2]}" for n in seen if n[0] == "server"]
     for want in c.get("server", []):
         if not any(re.search(want, what) for how, _, what in seen if how == "server"):
             bad.append(f"the server was never asked, so nothing was checked: {want}")

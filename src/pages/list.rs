@@ -331,7 +331,7 @@ fn when_empty(mine: Option<&str>) -> (MaterialIcon, &'static str, &'static str) 
         None => (
             ICON_PLAYLIST_PLAY,
             "This playlist is empty",
-            "Whoever made it hasn't added a video, or your server can't see them.",
+            "Whoever made it hasn't added a video, or they can't be seen from here.",
         ),
     }
 }

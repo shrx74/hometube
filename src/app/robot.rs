@@ -1024,6 +1024,43 @@ mod tests {
         assert!(!r.says("still getting ready"));
     }
 
+    /// Between YouTube and a server and back. The proxy is dead, so nobody is really asked.
+    #[test]
+    fn where_videos_come_from_can_be_chosen() {
+        const NOWHERE: &str = "127.0.0.1:9";
+        let mut r = Robot::with(Mood::Fine, |app| {
+            app.downloads.allowed = false;
+            app.api.set_proxy(NOWHERE).unwrap();
+            app.store.data.settings.proxy = NOWHERE.into();
+        });
+        r.app.opts.server = None;
+        r.go(Route::Server);
+        assert!(r.says("Go without a server") && !r.app.api.is_direct());
+        r.press("Use YouTube directly");
+        assert!(
+            r.app.api.is_direct() && r.app.up(),
+            "there is nothing to wait for"
+        );
+        assert!(r.says("No server is needed"));
+        assert!(!r.app.store.data.settings.strict_server_only);
+
+        r.app.prefs.tab = 6;
+        r.go(Route::Settings);
+        let server_only = [
+            "Stream through your server",
+            "Never contact YouTube directly",
+        ];
+        assert!(r.says("Where videos come from"), "{:?}", r.words);
+        assert!(server_only.iter().all(|t| !r.says(t)));
+
+        r.go(Route::Server);
+        r.press("Use a server");
+        assert!(!r.app.api.is_direct());
+        r.until("the server answers again", |r| r.says("is running"));
+        r.go(Route::Settings);
+        assert!(server_only.iter().all(|t| r.says(t)));
+    }
+
     #[test]
     fn what_a_deleted_profile_counted_goes_with_it() {
         let mut r = Robot::with(Mood::Fine, library);
