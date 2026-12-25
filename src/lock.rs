@@ -1006,9 +1006,7 @@ impl App {
             return;
         }
         let limit = Duration::from_secs(after as u64 * 60);
-        let s = self.status();
-        let playing = self.playing.watch.is_some() && s.loaded && !s.paused && !s.ended;
-        let busy = playing || self.downloads.busy();
+        let busy = self.plays_anywhere() || self.downloads.busy();
         // Before a new touch counts: the one that wakes the computer comes too late.
         if is_due(
             limit,

@@ -317,7 +317,7 @@ impl App {
         if !self.store.data.settings.notify_daily {
             new.retain(|v| v.published > self.bell.from);
         }
-        if new.is_empty() || ctx.input(|i| i.raw.focused) || self.opts.screenshot.is_some() {
+        if new.is_empty() || self.in_front(ctx) || self.opts.screenshot.is_some() {
             return;
         }
         new.sort_by_key(|v| std::cmp::Reverse(v.published));

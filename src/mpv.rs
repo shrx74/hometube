@@ -831,6 +831,12 @@ impl Player {
         self.load_inner(path_str, None, start, audio_only, Order::default());
     }
 
+    /// A moving picture that the engine draws by itself.
+    #[cfg(test)]
+    pub fn load_pattern(&self) {
+        self.load_raw("av://lavfi:testsrc=size=320x180:rate=30", None, 0.0, false);
+    }
+
     #[cfg(test)]
     fn load_raw(&self, url: &str, audio: Option<&str>, start: f64, audio_only: bool) {
         self.load_inner(url, audio, start, audio_only, Order::default());

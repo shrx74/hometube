@@ -42,6 +42,8 @@ Privacy is the point of it: nothing about the person may leave the computer unas
 - **Deciding is apart from drawing.** What a page decides is a function without egui, with a test.
 - **One process has the library.** One thread writes it, from `DbOp`s. With a password there is no
   database file, only `library.vault`, encrypted as a whole. So never a second process on one library.
+- **`App` works on one window at a time.** What belongs to a window is swapped in from `windows.rs`.
+  What is done once for all of them must ask all of them (`plays_anywhere`, `in_front`).
 - **Every connection obeys one rule.** It goes through `net::Client`, or `bridge.rs` when another
   program makes it, and so respects the proxy and the privacy switches. If it can't, it fails.
 - **What comes from outside is wrong until checked:** servers, links, imported files, yt-dlp. IDs go

@@ -247,6 +247,7 @@ impl App {
         });
         self.bring(FIRST);
         self.others.retain(|w| w.id != id);
+        self.focus_in = self.focus_in.filter(|w| *w != id);
         OPEN.lock().retain(|v| *v != viewport(id));
         wake(ctx);
     }
@@ -268,6 +269,37 @@ impl App {
             self.focus_in = Some(self.window);
         } else if self.focus_in == Some(self.window) {
             self.focus_in = None;
+        }
+    }
+
+    /// Whether the person is in any of the windows. For what is done for all of them, outside of
+    /// drawing one.
+    pub fn in_front(&self, ctx: &egui::Context) -> bool {
+        // `raw`: while the window can't be seen, only that is up to date.
+        self.focus_in.is_some_and(|w| w != FIRST)
+            || ctx.input_for(ViewportId::ROOT, |i| i.raw.focused)
+    }
+
+    /// Whether a video plays, in whichever window and tab.
+    pub fn plays_anywhere(&self) -> bool {
+        self.players().any(|p| {
+            let s = p.status();
+            s.loaded && !s.paused && !s.ended
+        })
+    }
+
+    /// What was just pressed in this window may have changed something that the others show, and
+    /// the first one does what is done once, such as locking.
+    pub fn tell_other_windows(&self, ctx: &egui::Context) {
+        use egui::Event::{Key, PointerButton, Text, Touch};
+        let pressed = |e: &_| {
+            matches!(
+                e,
+                Key { .. } | PointerButton { .. } | Text(_) | Touch { .. }
+            )
+        };
+        if !self.others.is_empty() && ctx.input(|i| i.events.iter().any(pressed)) {
+            wake(ctx);
         }
     }
 
@@ -400,4 +432,76 @@ pub fn window_of(app: &App, which: ViewportId) -> u64 {
     let others = app.others.iter().map(|w| w.id);
     let mut all = [app.window].into_iter().chain(others);
     all.find(|id| viewport(*id) == which).unwrap_or(FIRST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::robot::{Mood, Robot};
+
+    #[test]
+    fn being_in_a_further_window_counts_as_being_in_the_app() {
+        let mut r = Robot::new(Mood::Fine);
+        r.app.acts.push(Act::InWindow(None));
+        r.frames(3);
+        r.window = 1;
+        r.frames(2);
+        // The keys go to that one now, and the first window has heard so.
+        assert!(!r.ctx.input_for(ViewportId::ROOT, |i| i.raw.focused));
+        assert!(r.app.in_front(&r.ctx));
+        r.app.close_window(&r.ctx.clone(), 1);
+        assert!(!r.app.in_front(&r.ctx), "it is gone");
+    }
+
+    #[test]
+    fn what_is_pressed_in_one_window_is_heard_in_the_first() {
+        let mut r = Robot::new(Mood::Fine);
+        r.app.acts.push(Act::InWindow(None));
+        r.frames(3);
+        // Only this window is drawn from here on: the robot itself never lets the first one rest.
+        let heard = std::sync::Arc::new(Mutex::new(false));
+        let ear = heard.clone();
+        r.ctx.set_request_repaint_callback(move |i| {
+            *ear.lock() |= i.viewport_id == ViewportId::ROOT;
+        });
+        let mut draw = |events| {
+            // egui says it once, until that window was drawn. So the first one gets there, empty.
+            while r.ctx.has_requested_repaint() {
+                let mut out = r.ctx.run_ui(Default::default(), |_| ());
+                out.textures_delta.clear();
+            }
+            *heard.lock() = false;
+            let input = egui::RawInput {
+                viewport_id: viewport(1),
+                viewports: [(viewport(1), Default::default())].into_iter().collect(),
+                events,
+                ..Default::default()
+            };
+            let app = &mut r.app;
+            let mut out = r.ctx.run_ui(input, |ui| app.draw_window(ui, 1));
+            out.textures_delta.clear();
+            *heard.lock()
+        };
+        // A thread that was still at work may have news at first.
+        assert!((0..100).any(|_| !draw(vec![])), "it never rests");
+        assert!(draw(vec![egui::Event::Text("a".into())]));
+    }
+
+    /// Otherwise the library is locked in the middle of it.
+    #[test]
+    #[ignore = "Requires libmpv"]
+    fn a_video_in_a_further_window_is_heard_of() {
+        let mut r = Robot::new(Mood::Fine);
+        r.app.acts.push(Act::InWindow(None));
+        r.frames(3);
+        assert!(!r.app.plays_anywhere());
+        let fonts = std::env::temp_dir();
+        let p = Player::new(&r.ctx, true, None, &fonts).unwrap();
+        p.load_pattern();
+        r.app.in_window(1, |app| app.playing.engine = Some(p));
+        r.until("it plays", |r| r.app.plays_anywhere());
+        assert_eq!(r.app.window, FIRST);
+        r.app.close_window(&r.ctx.clone(), 1);
+        assert!(!r.app.plays_anywhere());
+    }
 }

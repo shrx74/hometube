@@ -432,10 +432,9 @@ impl App {
         let break_on = st.break_on;
         let s = self.status();
         let shorts_page = self.route() == Route::Shorts;
+        let in_front = self.in_front(ctx);
         let u = &mut self.usage;
-        // `raw`: while the window can't be seen, only that is up to date.
-        let other = self.focus_in.is_some_and(|w| w != crate::windows::FIRST);
-        if on && (other || ctx.input(|i| i.raw.focused)) {
+        if on && in_front {
             u.tally.add(day, stats::OPEN, "", "", dt);
             // Reading without touching anything counts as well.
             ctx.request_repaint_after(Duration::from_secs(10));
@@ -557,7 +556,7 @@ impl App {
             self.toggle_pause();
         }
         self.ask.dialog = Some(dialog);
-        if !ctx.input(|i| i.raw.focused) && self.opts.screenshot.is_none() {
+        if !self.in_front(ctx) && self.opts.screenshot.is_none() {
             crate::updates::notify(summary, "Open HomeTube to go on watching.");
         }
         ctx.request_repaint();

@@ -6,7 +6,7 @@ mod dialogs;
 mod messages;
 mod moving;
 #[cfg(test)]
-mod robot;
+pub mod robot;
 mod search;
 mod settings;
 mod shortcuts;
@@ -536,6 +536,7 @@ impl App {
         self.show_toast(&ctx, all);
         self.choose_place(&ctx, on_watch);
         self.carry_out(&ctx);
+        self.tell_other_windows(&ctx);
         self.moves.nudge = None;
         self.trial.rehearsed.clear();
         if self.opts.timings {
@@ -716,7 +717,7 @@ impl App {
     }
 
     /// Every player there is, whichever tab has it.
-    fn players(&self) -> impl Iterator<Item = &Player> {
+    pub fn players(&self) -> impl Iterator<Item = &Player> {
         let behind = self.tabs.all.iter().filter_map(|t| t.engine.as_ref());
         self.playing
             .engine
