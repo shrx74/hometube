@@ -416,6 +416,7 @@ impl eframe::App for App {
         self.preview.begin_frame();
         self.img.tick();
         self.keys(&ctx);
+        self.follow_tab_settings(&ctx);
 
         let window = ui.max_rect();
         ui.painter().rect_filled(window, 0, self.pal.bg);
@@ -434,7 +435,8 @@ impl eframe::App for App {
             };
             self.player(ui, all, mode);
         } else {
-            all.min.y += crate::tabs::STRIP;
+            let tabs = self.store.data.settings.tabs;
+            all.min.y += if tabs { crate::tabs::STRIP } else { 0.0 };
             let bar = Rect::from_min_size(all.min, vec2(all.width(), 56.0));
             let gw = self.guide_width(all.width());
             let side = Rect::from_min_max(bar.left_bottom(), pos2(all.left() + gw, all.bottom()));
@@ -457,7 +459,9 @@ impl eframe::App for App {
                 self.mini_guide(ui, side);
             }
             self.masthead(ui, bar);
-            self.tab_strip(ui, window.with_max_y(all.top()));
+            if tabs {
+                self.tab_strip(ui, window.with_max_y(all.top()));
+            }
 
             if self.playing.watch.is_some() && !on_watch && self.route() != Route::Shorts {
                 self.miniplayer(&ctx, page);
@@ -491,15 +495,7 @@ impl eframe::App for App {
         }
         self.show_swipe(&ctx, all);
         self.show_toast(&ctx, all);
-        // Ctrl opens whatever was clicked in a new tab, also where a link doesn't say its name.
-        if ctx.input(|i| i.modifiers.command && i.pointer.primary_released()) {
-            for act in &mut self.acts {
-                if matches!(act, Act::Go(_) | Act::Play { .. }) {
-                    let plain = std::mem::replace(act, Act::NewTab);
-                    *act = Act::InTab(Box::new(plain), String::new());
-                }
-            }
-        }
+        self.choose_tabs(&ctx, on_watch);
         self.carry_out(&ctx);
         self.moves.nudge = None;
         self.trial.rehearsed.clear();

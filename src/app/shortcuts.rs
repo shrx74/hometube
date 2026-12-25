@@ -129,6 +129,11 @@ impl App {
                 }
                 self.lock.now = true;
             }
+            Do::NewTab | Do::CloseTab | Do::ReopenTab | Do::NextTab | Do::PreviousTab
+                if !self.store.data.settings.tabs =>
+            {
+                return false;
+            }
             Do::NewTab => self.new_tab(ctx),
             Do::CloseTab => self.close_tab(ctx, self.tabs.all[self.tabs.here].id),
             Do::ReopenTab => self.reopen_tab(ctx),

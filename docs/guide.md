@@ -8,8 +8,9 @@ Small things that are easy to miss.
   channel or playlist in the background. One video plays at a time, and it goes on while you look
   at other pages. `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+Tab` and `Ctrl+1` to `9` do what you
   expect. Right-click a tab to refresh or pin it. Your tabs come back the next time you open
-  HomeTube, each profile with its own (Settings › General), and links open in the window that is
-  already there.
+  HomeTube, each profile with its own, and links open in the window that is already there. Whether a
+  video or a link gets a new tab, and whether there are tabs at all, is up to you
+  (Settings › General).
 - **Shortcuts**, jump lengths and the entries of the side menu can be changed in Settings.
 - **Shorts**: turn on **Block Shorts** (Settings › General) to remove them from the whole app,
   subscriptions included.

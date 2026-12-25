@@ -165,6 +165,12 @@ pub fn share_menu(button: &Response, id: &str, at: Option<f64>, pal: &Pal, acts:
 /// the right-click menu opens it in a new tab. `name` is for the tab, until its page has loaded.
 pub fn link(r: &Response, pal: &Pal, acts: &mut Vec<Act>, name: &str, act: impl FnOnce() -> Act) {
     r.clone().link_to(name);
+    if crate::tabs::off(&r.ctx) {
+        if r.clicked() {
+            acts.push(act());
+        }
+        return;
+    }
     let mut chosen = false;
     egui::Popup::context_menu(r)
         .frame(menu_frame(pal))
@@ -369,8 +375,10 @@ fn video_choices(
     let file = crate::downloads::local_path(&v.id);
     let mut out = Vec::new();
     let mut add = |ic: MaterialIcon, label: &'static str, act| out.push((ic, label.into(), act));
-    let tab = Act::InTab(Box::new(play(v)), v.title.clone());
-    add(ICON_TAB.outlined(), "Open in new tab", tab);
+    if store.data.settings.tabs {
+        let tab = Act::InTab(Box::new(play(v)), v.title.clone());
+        add(ICON_TAB.outlined(), "Open in new tab", tab);
+    }
     let queue = Act::Enqueue(v.clone());
     add(ICON_QUEUE_MUSIC.outlined(), "Add to queue", queue);
     if let Some(path) = file {

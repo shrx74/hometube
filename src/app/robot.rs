@@ -688,6 +688,68 @@ mod tests {
     }
 
     #[test]
+    fn videos_and_links_open_where_the_person_wants_them() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let ctx = r.ctx.clone();
+        let video = r.app.store.data.later[0].clone();
+        let play = || crate::widgets::play(&video);
+        let watch = Route::Watch(video.id.clone());
+        let link = "hometube://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        let linked = Route::Watch("dQw4w9WgXcQ".into());
+        let tabs = |r: &Robot| r.app.tabs.all.len();
+
+        // As usual: a video here, a link beside it.
+        r.go(Route::Later);
+        r.app.acts.push(play());
+        r.frames(4);
+        assert_eq!((tabs(&r), r.app.route()), (1, watch.clone()));
+        r.app.open_from_outside(&ctx, Some(link));
+        r.frames(4);
+        assert_eq!((tabs(&r), r.app.route()), (2, linked.clone()));
+
+        // The other way round.
+        r.app.store.data.settings.videos_in_tab = true;
+        r.app.store.data.settings.links_in_tab = false;
+        r.app.open_from_outside(&ctx, Some(link));
+        r.frames(4);
+        assert_eq!((tabs(&r), r.app.route()), (2, linked.clone()));
+        r.go(Route::Later);
+        // Not the first one: its name is also on the tab where it plays.
+        let other = r.app.store.data.later[1].clone();
+        r.press(&other.title);
+        r.frames(4);
+        let watch_other = Route::Watch(other.id.clone());
+        assert_eq!((tabs(&r), r.app.route()), (3, watch_other.clone()));
+
+        // Without tabs everything happens here, and what was open can be had again.
+        r.app.store.data.settings.links_in_tab = true;
+        assert!(r.find("New tab").is_some());
+        r.app.store.data.settings.tabs = false;
+        r.frames(4);
+        assert_eq!((tabs(&r), r.app.route()), (1, watch_other));
+        assert!(r.find("New tab").is_none());
+        r.go(Route::Later);
+        for act in [play(), Act::InTab(Box::new(play()), String::new())] {
+            r.go(Route::Later);
+            r.app.acts.push(act);
+            r.frames(4);
+            assert_eq!((tabs(&r), r.app.route()), (1, watch.clone()));
+        }
+        r.app.open_from_outside(&ctx, Some(link));
+        r.app.open_from_outside(&ctx, None);
+        r.key(egui::Key::T, egui::Modifiers::COMMAND);
+        r.frames(4);
+        assert_eq!((tabs(&r), r.app.route()), (1, linked));
+        r.app.store.data.settings.tabs = true;
+        r.key(
+            egui::Key::T,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        );
+        r.frames(4);
+        assert_eq!(tabs(&r), 2);
+    }
+
+    #[test]
     fn a_web_page_cannot_make_the_app_do_more_than_show_a_page() {
         let mut r = Robot::with(Mood::Fine, library);
         let ctx = r.ctx.clone();

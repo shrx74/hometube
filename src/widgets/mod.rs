@@ -83,6 +83,8 @@ pub enum Act {
     Go(Route),
     /// Open that page or video in a tab of its own; the name shows until it has loaded.
     InTab(Box<Act>, String),
+    /// The same, but the new tab is shown.
+    InNewTab(Box<Act>),
     NewTab,
     /// Ask whether to open Home for a while, where it is hidden.
     LookAround,

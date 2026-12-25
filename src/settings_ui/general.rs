@@ -71,11 +71,28 @@ impl App {
                 s.notify_new = i < 2;
                 s.notify_daily = i == 1;
             }
+            if s.tabs {
+                let places = ["This tab", "A new tab"];
+                for (id, label, in_tab) in [
+                    ("videos-in", "Open videos in", &mut s.videos_in_tab),
+                    (
+                        "links-in",
+                        "Open links from the browser in",
+                        &mut s.links_in_tab,
+                    ),
+                ] {
+                    let on = usize::from(*in_tab);
+                    if let Some(i) = dropdown_row(ui, id, label, "", &places, on, &pal) {
+                        *in_tab = i == 1;
+                    }
+                }
+            }
             ui.add_space(6.0);
             toggle_grid(
                 ui,
                 &pal,
                 &mut [
+                    ("Tabs", "", &mut s.tabs),
                     ("Reopen tabs from last time", "", &mut s.keep_tabs),
                     ("Block Shorts", "", &mut s.no_shorts),
                     ("Suggest from watch history", "", &mut s.home_history),

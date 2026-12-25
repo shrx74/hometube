@@ -32,11 +32,17 @@ impl App {
     }
 
     pub fn carry_out(&mut self, ctx: &egui::Context) {
+        let tabs = self.store.data.settings.tabs;
         for act in std::mem::take(&mut self.acts) {
+            let act = match act {
+                Act::InTab(act, _) | Act::InNewTab(act) if !tabs => *act,
+                act => act,
+            };
             match act {
                 Act::Go(r) => self.go(ctx, r),
                 Act::PopOut => self.toggle_popout(ctx),
                 Act::InTab(act, name) => self.open_behind(ctx, *act, name),
+                Act::InNewTab(act) => self.open_in_front(ctx, *act),
                 Act::NewTab => self.new_tab(ctx),
                 Act::LookAround => self.ask_look_around(),
                 Act::Import if self.import_job.is_none() => {

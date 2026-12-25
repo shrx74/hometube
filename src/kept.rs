@@ -230,10 +230,20 @@ impl App {
 
     /// Another start of HomeTube asked for this: an address or a page, or nothing.
     pub fn open_from_outside(&mut self, ctx: &egui::Context, what: Option<&str>) {
+        let st = &self.store.data.settings;
+        let (tabs, in_tab) = (st.tabs, st.tabs && st.links_in_tab);
         let Some(what) = what else {
-            self.new_tab(ctx);
+            if tabs {
+                self.new_tab(ctx);
+            }
             return;
         };
+        if !in_tab {
+            self.open_named(what);
+            // At once: what is chosen on a page may be meant for a new tab, but this isn't.
+            self.carry_out(ctx);
+            return;
+        }
         match self.add_tab_for(ctx, what).map(|i| self.tabs.all[i].id) {
             Some(id) => self.select_tab(ctx, id),
             None => self.acts_in_new_tab(ctx),

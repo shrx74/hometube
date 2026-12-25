@@ -16,6 +16,13 @@ use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
 
 /// Height of the row of tabs.
+/// Where the drawing finds out that there are no tabs.
+const OFF: &str = "no-tabs";
+
+pub fn off(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::unique(OFF)).unwrap_or(false))
+}
+
 pub const STRIP: f32 = 40.0;
 /// Videos that stay loaded, so going back to one is instant. Older ones load again.
 const PLAYERS: usize = 3;
@@ -465,6 +472,60 @@ impl App {
         }
         self.pick_up_video(ctx);
         ctx.request_repaint();
+    }
+
+    /// Without tabs only the page on screen stays. The others can be reopened once tabs are on.
+    pub fn follow_tab_settings(&mut self, ctx: &egui::Context) {
+        let on = self.store.data.settings.tabs;
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OFF), !on));
+        let others = self.tabs.all.len() - 1;
+        if on || others == 0 {
+            return;
+        }
+        for i in (0..self.tabs.all.len()).rev() {
+            if i != self.tabs.here {
+                self.put_aside(i);
+                if i < self.tabs.here {
+                    self.tabs.here -= 1;
+                }
+            }
+        }
+        self.tabs.stage = self.tabs.all[self.tabs.here].id;
+        self.toast(&format!(
+            "Closed {}",
+            crate::util::count(others, "other tab")
+        ));
+    }
+
+    /// Which of the things just chosen go to a tab of their own.
+    pub fn choose_tabs(&mut self, ctx: &egui::Context, on_watch: bool) {
+        let st = &self.store.data.settings;
+        // Ctrl opens whatever was clicked in a new tab, also where a link doesn't say its name.
+        let ctrl = ctx.input(|i| i.modifiers.command && i.pointer.primary_released());
+        // Beside a video, the next one takes its place.
+        let videos = st.videos_in_tab && !on_watch && self.route() != Route::Shorts;
+        if !st.tabs {
+            return;
+        }
+        for act in &mut self.acts {
+            let video = matches!(act, Act::Play { .. });
+            if ctrl && (video || matches!(act, Act::Go(_))) {
+                let plain = std::mem::replace(act, Act::NewTab);
+                *act = Act::InTab(Box::new(plain), String::new());
+            } else if videos && video {
+                let plain = std::mem::replace(act, Act::NewTab);
+                *act = Act::InNewTab(Box::new(plain));
+            }
+        }
+    }
+
+    /// Opens a video in a tab of its own and shows it.
+    pub fn open_in_front(&mut self, ctx: &egui::Context, act: Act) {
+        let before = self.tabs.all.len();
+        self.open_behind(ctx, act, String::new());
+        if self.tabs.all.len() > before {
+            self.select_tab(ctx, self.tabs.ids);
+        }
     }
 
     /// Opens an empty tab at the end and shows it.

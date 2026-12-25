@@ -144,6 +144,12 @@ pub struct Settings {
     pub round_corners: bool,
     /// Default page on startup: "home", "subscriptions", "playlists", "later", "history".
     pub landing: String,
+    /// Whether there are tabs at all.
+    pub tabs: bool,
+    /// A video chosen on a page opens in a tab of its own, which is shown at once.
+    pub videos_in_tab: bool,
+    /// The same for what the browser or another program sends.
+    pub links_in_tab: bool,
     /// Open the tabs from last time again.
     pub keep_tabs: bool,
     /// Active subscription profile ID (empty = All Subscriptions).
@@ -439,6 +445,9 @@ impl Default for Settings {
             card_faces: true,
             round_corners: true,
             landing: "home".into(),
+            tabs: true,
+            videos_in_tab: false,
+            links_in_tab: true,
             keep_tabs: true,
             active_profile: String::new(),
             download_dir: String::new(),
