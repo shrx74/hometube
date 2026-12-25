@@ -539,6 +539,9 @@ impl App {
     /// has a place for them even before the first one.
     pub fn notes_panel(&mut self, ui: &mut Ui) {
         let Some(w) = &self.playing.watch else { return };
+        if self.store.data.settings.hide_notes {
+            return;
+        }
         let own = crate::downloads::online(&w.video);
         let shown = w.video.clone();
         let notes = self.store.notes_of(&own.id);

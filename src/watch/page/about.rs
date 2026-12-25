@@ -43,7 +43,9 @@ impl App {
         ui.add_space(12.0);
         channel_and_buttons(ui, cx, width, w, pos);
         ui.add_space(12.0);
-        description(ui, cx, width, w, &chapters);
+        if !cx.store.data.settings.hide_description {
+            description(ui, cx, width, w, &chapters);
+        }
     }
 }
 
@@ -203,19 +205,26 @@ fn channel_and_buttons(ui: &mut Ui, cx: &mut Cx, width: f32, w: &Watch, pos: Opt
     let v = &w.video;
     let kept = Kept::new(cx.dl, v);
     let likes = w.details.ready().map_or(0, |d| d.likes);
-    let like = like_label(likes, cx.store.data.settings.hide_likes);
-    let like_w = pill_width(ui, true, &like);
-    let share_w = pill_width(ui, true, "Share");
-    let save_w = pill_width(ui, true, "Save");
+    let st = &cx.store.data.settings;
+    let (no_like, no_share, no_save) = (st.hide_like, st.hide_share, st.hide_save);
+    let no_download = st.hide_download;
+    let like = like_label(likes, st.hide_likes);
+    // How far it is from each button to the next; nothing for one that is hidden.
+    let step = |hidden: bool, label: &str| match hidden {
+        true => 0.0,
+        false => pill_width(ui, true, label) + 8.0,
+    };
+    let like_w = step(no_like, &like);
+    let share_w = step(no_share, "Share");
+    let save_w = step(no_save, "Save");
     // A livestream can't be saved until it is over.
-    let download = (kept.file.is_some() || (!v.live && !v.upcoming)).then(|| {
+    let can = kept.file.is_some() || (!v.live && !v.upcoming);
+    let download = (can && !no_download).then(|| {
         let job = kept.job.as_ref().map(|j| (j.state, j.part()));
         download_label(job, kept.path().is_some())
     });
-    let download_w = download
-        .as_ref()
-        .map_or(0.0, |label| pill_width(ui, true, label) + 8.0);
-    let right_w = like_w + 8.0 + share_w + 8.0 + download_w + save_w + 8.0 + 36.0;
+    let download_w = download.as_ref().map_or(0.0, |label| step(false, label));
+    let right_w = like_w + share_w + download_w + save_w + 36.0;
     let two_lines = width < right_w + 380.0;
     let (area, _) = ui.allocate_exact_size(
         vec2(width, if two_lines { 88.0 } else { 40.0 }),
@@ -233,31 +242,31 @@ fn channel_and_buttons(ui: &mut Ui, cx: &mut Cx, width: f32, w: &Watch, pos: Opt
     } else {
         pos2(area.right() - right_w, area.top() + 2.0)
     };
-    like_button(ui, cx, at, &like, &kept.own);
-    at.x += like_w + 8.0;
-    let r = pill(
-        ui,
-        at,
-        Some(ICON_SHARE.outlined()),
-        "Share",
-        Tone::Soft,
-        &pal,
-    );
-    share_menu(&r, &v.id, pos.filter(|_| !v.live), &pal, cx.acts);
-    at.x += share_w + 8.0;
+    if !no_like {
+        like_button(ui, cx, at, &like, &kept.own);
+        at.x += like_w;
+    }
+    if !no_share {
+        let ic = Some(ICON_SHARE.outlined());
+        let r = pill(ui, at, ic, "Share", Tone::Soft, &pal);
+        share_menu(&r, &v.id, pos.filter(|_| !v.live), &pal, cx.acts);
+        at.x += share_w;
+    }
     if let Some(label) = download {
         download_button(ui, cx, at, &label, v, &kept);
         at.x += download_w;
     }
-    let saved = cx.store.is_saved_anywhere(&kept.own.id);
-    let ic = if saved {
-        ICON_BOOKMARK
-    } else {
-        ICON_BOOKMARK.outlined()
-    };
-    let r = pill(ui, at, Some(ic), "Save", Tone::Soft, &pal);
-    save_to_menu(&r, cx, &kept.own);
-    at.x += save_w + 8.0;
+    if !no_save {
+        let saved = cx.store.is_saved_anywhere(&kept.own.id);
+        let ic = if saved {
+            ICON_BOOKMARK
+        } else {
+            ICON_BOOKMARK.outlined()
+        };
+        let r = pill(ui, at, Some(ic), "Save", Tone::Soft, &pal);
+        save_to_menu(&r, cx, &kept.own);
+        at.x += save_w;
+    }
     let r = pill(ui, at, Some(ICON_MORE_HORIZ), "", Tone::Soft, &pal).button("More");
     more_menu(&r, cx, w, &kept, pos.unwrap_or(0.0));
 }
@@ -510,14 +519,16 @@ fn more_line(
 
 /// The first line of the description: how many watched it and when it came out, in full once the
 /// description is open.
-fn facts(v: &Video, open: bool, hide_views: bool) -> String {
+fn facts(v: &Video, open: bool, hide_views: bool, hide_dates: bool) -> String {
     let views = match v.views.filter(|n| *n > 0 && !hide_views) {
         None => String::new(),
         Some(n) if v.live => format!("{} watching now", commas(n)),
         Some(n) if open => viewed(n, commas(n)),
         Some(n) => viewed(n, short(n)),
     };
-    let day = if open && v.published > 0 {
+    let day = if hide_dates {
+        String::new()
+    } else if open && v.published > 0 {
         date(v.published)
     } else {
         when(v)
@@ -541,7 +552,8 @@ fn description(ui: &mut Ui, cx: &mut Cx, width: f32, w: &mut Watch, chapters: &[
     };
     let open = w.desc_open;
     let body = d.desc.trim();
-    let head = facts(&w.video, open, cx.store.data.settings.hide_views);
+    let st = &cx.store.data.settings;
+    let head = facts(&w.video, open, st.hide_views, st.hide_dates);
     if head.is_empty() && body.is_empty() && chapters.is_empty() {
         ui.add_space(12.0);
         return;
@@ -726,14 +738,18 @@ mod tests {
             published_text: "2 days ago".into(),
             ..Default::default()
         };
-        assert_eq!(facts(&v, false, false), "1.2M views  2 days ago");
-        assert_eq!(facts(&v, true, false), "1,234,567 views  Dec 21, 2026");
-        assert_eq!(facts(&v, true, true), "Dec 21, 2026");
+        assert_eq!(facts(&v, false, false, false), "1.2M views  2 days ago");
+        assert_eq!(
+            facts(&v, true, false, false),
+            "1,234,567 views  Dec 21, 2026"
+        );
+        assert_eq!(facts(&v, true, true, false), "Dec 21, 2026");
+        assert_eq!(facts(&v, true, false, true), "1,234,567 views");
         // Without a real date the words have to do.
         v.published = 0;
-        assert_eq!(facts(&v, true, true), "2 days ago");
+        assert_eq!(facts(&v, true, true, false), "2 days ago");
         v.views = Some(0);
-        assert_eq!(facts(&v, false, false), "2 days ago");
+        assert_eq!(facts(&v, false, false, false), "2 days ago");
     }
 
     #[test]
@@ -743,10 +759,10 @@ mod tests {
             views: Some(1500),
             ..Default::default()
         };
-        assert_eq!(facts(&v, false, false), "1,500 watching now");
-        assert_eq!(facts(&v, false, true), "");
+        assert_eq!(facts(&v, false, false, false), "1,500 watching now");
+        assert_eq!(facts(&v, false, true, false), "");
         v.views = None;
-        assert_eq!(facts(&v, false, false), "");
+        assert_eq!(facts(&v, false, false, false), "");
     }
 
     #[test]

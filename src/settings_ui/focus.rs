@@ -1,10 +1,12 @@
-//! Settings › Focus.
+//! Settings › Distraction Free: one switch for each thing that can be hidden, then limits.
 
 use super::{amount_row, button_row, Amount};
 use crate::app::{App, Dialog};
 use crate::limits;
+use crate::pages::TOPICS;
 use crate::rows::*;
 use crate::store::Settings;
+use crate::theme::Pal;
 use crate::widgets::*;
 use eframe::egui::{Key, Ui};
 use egui_material_icons::icons::*;
@@ -49,28 +51,116 @@ fn counted(rows: &[crate::stats::Row]) -> String {
     }
 }
 
+/// An entry of the side menu that can be hidden: its id, what the switch says, and whether it is.
+type Entry = (&'static str, String, bool);
+
+/// The pages, then the topics.
+fn guide_entries(s: &Settings) -> Vec<Entry> {
+    let topics = TOPICS.iter().map(|t| (t.name, t.name));
+    crate::app::GUIDE
+        .into_iter()
+        // Shorts are hidden everywhere at once, further up.
+        .filter(|(id, _)| *id != "shorts" || !s.no_shorts)
+        .chain(topics)
+        .map(|(id, name)| {
+            let hidden = s.guide_hide.iter().any(|h| h == id);
+            (id, format!("Hide {name}"), hidden)
+        })
+        .collect()
+}
+
+/// What doesn't show. What was hidden before and isn't among the entries now stays hidden.
+fn hidden(entries: &[Entry], before: &[String]) -> Vec<String> {
+    let gone = |id: &&String| entries.iter().all(|e| e.0 != id.as_str());
+    let kept = before.iter().filter(gone).cloned();
+    entries
+        .iter()
+        .filter(|(_, _, hidden)| *hidden)
+        .map(|(id, _, _)| id.to_string())
+        .chain(kept)
+        .collect()
+}
+
+/// What the menu on the left has.
+fn guide_part(ui: &mut Ui, s: &mut Settings, pal: &Pal) {
+    let mut on = guide_entries(s);
+    let cut = on.len() - TOPICS.len();
+    panel_card(ui, pal, "Side menu", "tab-guide", |ui| {
+        let (pages, topics) = on.split_at_mut(cut);
+        let mut items: Vec<(&str, &str, &mut bool)> = vec![("Hide Home", "", &mut s.hide_home)];
+        items.extend(pages.iter_mut().map(|(_, l, v)| (l.as_str(), "", v)));
+        items.push(("Hide my channels", "", &mut s.hide_channels));
+        items.push(("Hide Explore", "", &mut s.hide_explore));
+        toggle_grid(ui, pal, &mut items);
+        if !s.hide_explore {
+            sub_heading(ui, "Explore", pal);
+            let mut items: Vec<(&str, &str, &mut bool)> = topics
+                .iter_mut()
+                .map(|(_, l, v)| (l.as_str(), "", v))
+                .collect();
+            toggle_grid(ui, pal, &mut items);
+        }
+    });
+    let hide = hidden(&on, &s.guide_hide);
+    if hide != s.guide_hide {
+        s.guide_hide = hide;
+    }
+}
+
 impl App {
     pub(super) fn tab_focus(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Hide", "tab-df", |ui| {
-            toggle_grid(
-                ui,
-                &pal,
-                &mut [
-                    (
-                        "Home",
-                        "HomeTube begins with Subscriptions",
-                        &mut s.hide_home,
-                    ),
-                    ("Related videos", "", &mut s.hide_related),
-                    ("Comments", "", &mut s.hide_comments),
-                    ("Live chat", "", &mut s.hide_chat),
-                    ("View counts", "", &mut s.hide_views),
-                    ("Like counts", "", &mut s.hide_likes),
-                    ("Subscriber counts", "", &mut s.hide_subs),
-                ],
-            );
+        panel_card(ui, &pal, "Videos", "tab-df-videos", |ui| {
+            let mut faces = !s.card_faces;
+            let mut all = [
+                ("Hide Shorts", "", &mut s.no_shorts),
+                ("Hide livestreams", "", &mut s.hide_live),
+                ("Hide upcoming videos", "", &mut s.hide_upcoming),
+                ("Hide view counts", "", &mut s.hide_views),
+                ("Hide dates", "", &mut s.hide_dates),
+                ("Hide lengths", "", &mut s.hide_lengths),
+                ("Hide progress bars", "", &mut s.hide_progress),
+                ("Hide channel pictures", "", &mut faces),
+            ];
+            toggle_grid(ui, &pal, &mut all);
+            s.card_faces = !faces;
         });
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Video page", "tab-df-watch", |ui| {
+            let mut all = [
+                ("Hide related videos", "", &mut s.hide_related),
+                ("Hide comments", "", &mut s.hide_comments),
+                ("Hide comment pictures", "", &mut s.hide_comment_faces),
+                ("Hide live chat", "", &mut s.hide_chat),
+                ("Hide description", "", &mut s.hide_description),
+                ("Hide chapters", "", &mut s.hide_chapters),
+                ("Hide notes", "", &mut s.hide_notes),
+                ("Hide like count", "", &mut s.hide_likes),
+                ("Hide like button", "", &mut s.hide_like),
+                ("Hide share button", "", &mut s.hide_share),
+                ("Hide download button", "", &mut s.hide_download),
+                ("Hide save button", "", &mut s.hide_save),
+            ];
+            toggle_grid(ui, &pal, &mut all);
+        });
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Channels", "tab-df-channels", |ui| {
+            let mut all = [
+                ("Hide subscriber counts", "", &mut s.hide_subs),
+                ("Hide Playlists tab", "", &mut s.hide_channel_lists),
+            ];
+            toggle_grid(ui, &pal, &mut all);
+        });
+        ui.add_space(16.0);
+        panel_card(ui, &pal, "Top bar", "tab-df-top", |ui| {
+            let mut all = [
+                ("Hide logo", "", &mut s.hide_logo),
+                ("Hide notifications", "", &mut s.hide_bell),
+            ];
+            toggle_grid(ui, &pal, &mut all);
+        });
+        ui.add_space(16.0);
+        guide_part(ui, s, &pal);
 
         ui.add_space(16.0);
         self.limits_cards(ui, s);
@@ -223,6 +313,33 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_side_menu_keeps_what_was_hidden() {
+        let mut s = Settings {
+            guide_hide: vec!["history".into(), "Music".into()],
+            no_shorts: false,
+            ..Default::default()
+        };
+        let all = guide_entries(&s);
+        assert_eq!(hidden(&all, &s.guide_hide), ["history", "Music"]);
+        assert_eq!(all.len(), crate::app::GUIDE.len() + TOPICS.len());
+        assert_eq!(
+            all[all.len() - TOPICS.len()].0,
+            TOPICS[0].name,
+            "topics come last"
+        );
+        s.no_shorts = true;
+        s.guide_hide.push("shorts".into());
+        let fewer = guide_entries(&s);
+        assert!(fewer.iter().all(|e| e.0 != "shorts"));
+        let still = hidden(&fewer, &s.guide_hide);
+        assert_eq!(
+            still,
+            ["history", "Music", "shorts"],
+            "also while Shorts are blocked"
+        );
+    }
 
     #[test]
     fn no_limit_is_off_and_not_zero_minutes() {

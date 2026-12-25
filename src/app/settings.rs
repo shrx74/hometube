@@ -9,7 +9,6 @@ use crate::theme::{self, *};
 use crate::widgets::*;
 use eframe::egui::{self, Align2, Color32, Rect, Ui, Vec2};
 use egui_material_icons::icons::*;
-use std::sync::atomic::Ordering;
 
 impl App {
     /// Makes pages and the player follow changed settings live.
@@ -98,15 +97,15 @@ impl App {
         if now.rss_feeds != before.rss_feeds {
             self.feed.videos = Load::Idle;
         }
-        let shorts = now.no_shorts != before.no_shorts;
+        let kinds = now.unwanted() != before.unwanted();
         if now.hide_home != before.hide_home {
             self.each_window(Self::close_home);
         }
-        if !shorts && now.home_history == before.home_history {
+        if !kinds && now.home_history == before.home_history {
             return;
         }
-        self.api.no_shorts.store(now.no_shorts, Ordering::Relaxed);
-        if shorts {
+        *self.api.unwanted.write() = now.unwanted();
+        if kinds {
             self.feed.videos = Load::Idle;
         }
         self.each_window(|app| {

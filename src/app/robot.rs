@@ -1151,7 +1151,9 @@ mod tests {
             all.find(|t| t.name == name).and_then(|t| t.on)
         };
         assert_eq!((on("Subscriptions"), on("Home")), (Some(true), Some(false)));
-        let shorts = r.find("Block Shorts").expect("a switch");
+        r.app.prefs.tab = 5;
+        r.go(Route::Settings);
+        let shorts = r.find("Hide Shorts").expect("a switch");
         assert_eq!((shorts.role, shorts.on), (Role::CheckBox, Some(true)));
     }
 
@@ -1953,5 +1955,41 @@ mod tests {
         }
         assert!(r.says("Invented video 1"), "the video itself is there");
         assert!(!r.says("Invented video 5"), "and none of those beside it");
+    }
+
+    #[test]
+    fn each_switch_hides_its_own_part_of_the_video_page() {
+        type Switch = fn(&mut crate::store::Settings) -> &mut bool;
+        let all: [(&str, Switch); 11] = [
+            ("Share", |s| &mut s.hide_share),
+            ("Download", |s| &mut s.hide_download),
+            ("Save", |s| &mut s.hide_save),
+            ("1", |s| &mut s.hide_like),
+            ("Notifications", |s| &mut s.hide_bell),
+            ("Your notes", |s| &mut s.hide_notes),
+            ("https://example.org", |s| &mut s.hide_description),
+            ("The part at 0:30", |s| &mut s.hide_comments),
+            ("Invented video 5", |s| &mut s.hide_related),
+            ("1.2M subscribers", |s| &mut s.hide_subs),
+            ("LIVE", |s| &mut s.hide_live),
+        ];
+        let mut r = Robot::with(Mood::Fine, library);
+        r.size.y = 2000.0;
+        let there =
+            |r: &Robot, what: &str| r.find(what).is_some() || (what.len() > 1 && r.says(what));
+        for (what, switch) in all {
+            for hide in [false, true, false] {
+                let before = r.app.store.data.settings.clone();
+                *switch(&mut r.app.store.data.settings) = hide;
+                let c = r.ctx.clone();
+                r.app.settings_changed(&c, &before);
+                r.go(Route::History);
+                r.go(Route::Watch("demo0000001".into()));
+                r.until("the answer is there", |r| r.app.playing.watch.is_some());
+                std::thread::sleep(Duration::from_millis(60));
+                r.frames(8);
+                assert_eq!(there(&r, what), !hide, "{what}, hidden: {hide}");
+            }
+        }
     }
 }

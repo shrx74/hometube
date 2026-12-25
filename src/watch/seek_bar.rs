@@ -43,8 +43,9 @@ impl Track {
 
 impl App {
     pub(super) fn effective_chapters(&self) -> Vec<(f64, String)> {
-        let community = self.store.data.settings.sponsor_block;
-        let watch = self.playing.watch.as_ref();
+        let st = &self.store.data.settings;
+        let community = st.sponsor_block;
+        let watch = self.playing.watch.as_ref().filter(|_| !st.hide_chapters);
         watch.map_or_else(Vec::new, |w| chapters_of(w, community))
     }
 

@@ -42,11 +42,19 @@ fn order(tab: &str, sort: usize) -> &'static str {
 
 /// Whether a tab shows, given what the server says the channel has. If it says nothing, all may
 /// be there. The open one stays, except Shorts for people who don't want them.
-fn tab_shows(i: usize, open: usize, has: &[String], no_shorts: bool) -> bool {
-    if i == SHORTS_TAB && no_shorts {
+fn tab_shows(i: usize, open: usize, has: &[String], st: &Settings) -> bool {
+    let what = TABS[i].1;
+    if i == SHORTS_TAB && st.no_shorts {
         return false;
     }
-    let what = TABS[i].1;
+    let hidden = match what {
+        "streams" => st.hide_live,
+        "playlists" => st.hide_channel_lists,
+        _ => false,
+    };
+    if hidden && i != open {
+        return false;
+    }
     let named = |t: &String| t == what || (what == "streams" && t == "live");
     i == open || has.is_empty() || what.is_empty() || has.iter().any(named)
 }
@@ -343,7 +351,7 @@ impl App {
         let mut go = None;
         let on = self.entry_mut().tab;
         for (i, (label, _)) in TABS.iter().enumerate() {
-            if !tab_shows(i, on, &ch.tabs, self.no_shorts()) {
+            if !tab_shows(i, on, &ch.tabs, &self.store.data.settings) {
                 continue;
             }
             let ink = if i == on { pal.text } else { pal.sub };
@@ -444,9 +452,17 @@ mod tests {
     const ABOUT: usize = 4;
 
     fn shown(open: usize, has: &[&str], no_shorts: bool) -> Vec<&'static str> {
+        let st = Settings {
+            no_shorts,
+            ..Default::default()
+        };
+        shown_with(open, has, &st)
+    }
+
+    fn shown_with(open: usize, has: &[&str], st: &Settings) -> Vec<&'static str> {
         let has: Vec<String> = has.iter().map(|t| t.to_string()).collect();
         (0..TABS.len())
-            .filter(|i| tab_shows(*i, open, &has, no_shorts))
+            .filter(|i| tab_shows(*i, open, &has, st))
             .map(|i| TABS[i].0)
             .collect()
     }
@@ -473,6 +489,18 @@ mod tests {
             ["Videos", "Live", "About"],
             "the open one stays"
         );
+    }
+
+    #[test]
+    fn hidden_tabs_are_gone_unless_one_is_open() {
+        let st = Settings {
+            hide_live: true,
+            hide_channel_lists: true,
+            ..Default::default()
+        };
+        let has = ["videos", "live", "playlists"];
+        assert_eq!(shown_with(VIDEOS, &has, &st), ["Videos", "About"]);
+        assert_eq!(shown_with(LIVE, &has, &st), ["Videos", "Live", "About"]);
     }
 
     #[test]

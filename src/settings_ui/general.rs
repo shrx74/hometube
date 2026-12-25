@@ -105,7 +105,6 @@ impl App {
                 &mut [
                     ("Tabs", "", &mut s.tabs),
                     ("Reopen tabs from last time", "", &mut s.keep_tabs),
-                    ("Block Shorts", "", &mut s.no_shorts),
                     ("Suggest from watch history", "", &mut s.home_history),
                     (
                         "Tell me about new versions",

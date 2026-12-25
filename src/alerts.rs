@@ -160,7 +160,7 @@ pub struct Bell {
     /// Uploads after this moment are also told on the desktop: HomeTube was open by then.
     from: i64,
     /// What was gone through last, so the same list isn't read every frame.
-    mark: (usize, usize, usize, bool, usize),
+    mark: (usize, usize, usize, crate::api::Kinds, usize),
     /// Channels outside the chosen group; the Subscriptions page doesn't fetch those.
     others: Option<Fetch<Vec<Video>>>,
     /// The evening whose news were told last.
@@ -226,12 +226,12 @@ impl App {
             Load::Ready(l) => l,
             _ => &[],
         };
-        let no_shorts = self.store.data.settings.no_shorts;
+        let unwanted = self.store.data.settings.unwanted();
         let mark = (
             feed.as_ptr() as usize,
             feed.len(),
             self.store.data.subs.len(),
-            no_shorts,
+            unwanted,
             self.store.data.alerts.since.len(),
         );
         if mark == self.bell.mark && others.is_empty() {
@@ -241,10 +241,7 @@ impl App {
         let checked: Vec<(&Video, bool)> = feed
             .iter()
             .chain(&others)
-            .map(|v| {
-                let short = no_shorts && crate::api::is_short(v);
-                (v, !short && !blocked.has(v))
-            })
+            .map(|v| (v, !unwanted.has(v) && !blocked.has(v)))
             .collect();
         let Data { alerts, subs, .. } = &mut self.store.data;
         let mut changed = alerts.follow(subs, clock);

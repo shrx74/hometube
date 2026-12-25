@@ -39,7 +39,6 @@ pub use settings::tint_color;
 pub use side_menu::GUIDE;
 pub use state::*;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 pub use testing::{rehearse, Shot};
 pub use top_bar::house;
@@ -605,8 +604,7 @@ impl App {
         }
         let api = Api::with_servers(servers, &store.data.settings.proxy);
         api.set_direct(store.data.settings.direct(), &store.data.settings.proxy);
-        api.no_shorts
-            .store(store.data.settings.no_shorts, Ordering::Relaxed);
+        *api.unwanted.write() = store.data.settings.unwanted();
         match &opts.setup {
             Some(step) => helper.pretend(step),
             None => helper.check(ctx),

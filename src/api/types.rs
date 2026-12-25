@@ -245,6 +245,20 @@ pub enum ConditionalResponse {
     },
 }
 
+/// Kinds of videos somebody doesn't want to see in any list.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Kinds {
+    pub shorts: bool,
+    pub live: bool,
+    pub upcoming: bool,
+}
+
+impl Kinds {
+    pub fn has(self, v: &Video) -> bool {
+        self.live && v.live || self.upcoming && v.upcoming || self.shorts && is_short(v)
+    }
+}
+
 /// The server doesn't mark shorts, so this goes by what gives them away: they last up to a
 /// minute, or their title carries the tag.
 pub fn is_short(v: &Video) -> bool {

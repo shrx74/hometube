@@ -143,7 +143,9 @@ impl App {
             if !self.store.data.profiles.is_empty() {
                 self.group_switch(ui);
             }
-            self.guide_subs(ui);
+            if !self.store.data.settings.hide_channels {
+                self.guide_subs(ui);
+            }
         }
         line(ui, &pal);
         jump = heading(ui, "You", Some(Route::You), &pal).or(jump);

@@ -1,7 +1,6 @@
 //! Settings › Appearance.
 
 use crate::app::App;
-use crate::pages::TOPICS;
 use crate::rows::*;
 use crate::store::Settings;
 use crate::theme;
@@ -20,39 +19,11 @@ fn set_mode(s: &mut Settings, mode: usize, system: Option<bool>) {
     s.dark = dark;
 }
 
-/// Something the side menu can have: its id, its name, and whether it shows.
-type Entry = (&'static str, &'static str, bool);
-
-/// The pages, then the topics.
-fn guide_entries(s: &Settings) -> Vec<Entry> {
-    let topics = TOPICS.iter().map(|t| (t.name, t.name));
-    crate::app::GUIDE
-        .into_iter()
-        .chain(topics)
-        .filter(|(id, _)| *id != "shorts" || !s.no_shorts)
-        .map(|(id, label)| (id, label, !s.guide_hide.iter().any(|h| h == id)))
-        .collect()
-}
-
-/// What doesn't show. What was hidden before and isn't among the entries now stays hidden.
-fn hidden(entries: &[Entry], before: &[String]) -> Vec<String> {
-    let gone = |id: &&String| entries.iter().all(|e| e.0 != id.as_str());
-    let kept = before.iter().filter(gone).cloned();
-    entries
-        .iter()
-        .filter(|(_, _, shows)| !shows)
-        .map(|(id, _, _)| id.to_string())
-        .chain(kept)
-        .collect()
-}
-
 impl App {
     pub(super) fn tab_appearance(&mut self, ui: &mut Ui, s: &mut Settings) {
         self.theme_card(ui, s);
         ui.add_space(16.0);
         self.layout_card(ui, s);
-        ui.add_space(16.0);
-        self.guide_card(ui, s);
     }
 
     fn theme_card(&mut self, ui: &mut Ui, s: &mut Settings) {
@@ -141,13 +112,10 @@ impl App {
                 s.grid_density = i;
             }
             ui.add_space(6.0);
-            let mut show_logo = !s.hide_logo;
             toggle_grid(
                 ui,
                 &pal,
                 &mut [
-                    ("Logo in the top bar", "", &mut show_logo),
-                    ("Channel pictures on videos", "", &mut s.card_faces),
                     ("Rounded corners", "", &mut s.round_corners),
                     ("Previews when hovering", "", &mut s.hover_previews),
                     (
@@ -157,39 +125,6 @@ impl App {
                     ),
                 ],
             );
-            s.hide_logo = !show_logo;
-        });
-    }
-
-    /// What the menu on the left has.
-    fn guide_card(&mut self, ui: &mut Ui, s: &mut Settings) {
-        let pal = self.pal;
-        panel_card(ui, &pal, "Side menu", "tab-guide", |ui| {
-            let mut on = guide_entries(s);
-            let cut = on.len() - TOPICS.len();
-            let (pages, topics) = on.split_at_mut(cut);
-            let grid = |ui: &mut Ui, part: &mut [(&str, &str, bool)]| {
-                let mut items: Vec<(&str, &str, &mut bool)> =
-                    part.iter_mut().map(|(_, l, v)| (*l, "", v)).collect();
-                toggle_grid(ui, &pal, &mut items);
-            };
-            grid(ui, pages);
-            let mut explore = !s.hide_explore;
-            toggle_row(
-                ui,
-                "Explore",
-                "Topics such as music and gaming",
-                &mut explore,
-                &pal,
-            );
-            s.hide_explore = !explore;
-            if explore {
-                grid(ui, topics);
-            }
-            let hide = hidden(&on, &s.guide_hide);
-            if hide != s.guide_hide {
-                s.guide_hide = hide;
-            }
         });
     }
 }
@@ -233,32 +168,5 @@ mod tests {
             set_mode(&mut s, 2, None);
             assert_eq!(s.dark, dark);
         }
-    }
-
-    #[test]
-    fn the_side_menu_keeps_what_was_hidden() {
-        let mut s = Settings {
-            guide_hide: vec!["history".into(), "Music".into()],
-            no_shorts: false,
-            ..Default::default()
-        };
-        let all = guide_entries(&s);
-        assert_eq!(hidden(&all, &s.guide_hide), ["history", "Music"]);
-        assert_eq!(all.len(), crate::app::GUIDE.len() + TOPICS.len());
-        assert_eq!(
-            all[all.len() - TOPICS.len()].0,
-            TOPICS[0].name,
-            "topics come last"
-        );
-        s.no_shorts = true;
-        s.guide_hide.push("shorts".into());
-        let fewer = guide_entries(&s);
-        assert!(fewer.iter().all(|e| e.0 != "shorts"));
-        let still = hidden(&fewer, &s.guide_hide);
-        assert_eq!(
-            still,
-            ["history", "Music", "shorts"],
-            "also while Shorts are blocked"
-        );
     }
 }

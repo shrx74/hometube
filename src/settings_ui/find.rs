@@ -45,7 +45,7 @@ const ALSO: [(&str, &str); 24] = [
     ("Big jump", "seek skip seconds"),
     ("Volume steps", "sound louder"),
     ("Browser extension", "addon add-on plugin redirect"),
-    ("Explore", "sidebar side menu topics hide"),
+    ("Hide Explore", "sidebar side menu topics"),
 ];
 
 /// How well a row fits what is typed; nothing if it doesn't.

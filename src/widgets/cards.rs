@@ -13,7 +13,12 @@ fn channel_link(r: &Response, cx: &mut Cx, v: &Video) {
 
 /// How often a video was watched, and when it came out.
 fn numbers(cx: &Cx, v: &Video) -> String {
-    join_dots(&[cx.video_views(v), when(v)])
+    let day = if cx.store.data.settings.hide_dates {
+        String::new()
+    } else {
+        when(v)
+    };
+    join_dots(&[cx.video_views(v), day])
 }
 
 /// One line of small print.

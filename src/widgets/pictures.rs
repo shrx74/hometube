@@ -308,10 +308,14 @@ fn thumb_ex(ui: &Ui, cx: &mut Cx, rect: Rect, v: &Video, radius: f32, allow_prev
         let size = (rect.height() * 0.35).min(56.0);
         icon(ui.painter(), rect.center(), ic, size, cx.pal.sub);
     }
-    if let Some((label, live)) = label_of(v) {
+    let st = &cx.store.data.settings;
+    let (no_length, no_bar) = (st.hide_lengths, st.hide_progress);
+    // Without lengths it still says what can't be watched like any other video.
+    if let Some((label, live)) = label_of(v).filter(|_| !no_length || v.live || v.upcoming) {
         badge(ui, rect, &label, live);
     }
-    if let Some(done) = cx.store.progress(v).filter(|d| *d > 0.01) {
+    let done = cx.store.progress(v).filter(|d| *d > 0.01 && !no_bar);
+    if let Some(done) = done {
         let rest = Color32::from_white_alpha(90);
         bar(ui, rect, corners, 4.0, rest, done, cx.pal.red);
     }

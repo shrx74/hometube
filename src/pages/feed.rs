@@ -18,7 +18,7 @@ const FACES_AHEAD: f32 = 900.0;
 struct Narrow {
     /// What is searched for, in small letters.
     find: String,
-    shorts: bool,
+    unwanted: Kinds,
     watched: bool,
     live: bool,
 }
@@ -31,7 +31,7 @@ impl Narrow {
         blocked: impl Fn(&Video) -> bool,
         watched: impl Fn(&Video) -> bool,
     ) -> bool {
-        !(self.shorts && is_short(v)
+        !(self.unwanted.has(v)
             || blocked(v)
             || self.watched && watched(v)
             || self.live && (v.live || v.upcoming))
@@ -350,7 +350,7 @@ impl App {
             Load::Ready(list) => {
                 let narrow = Narrow {
                     find: self.feed.search.trim().to_lowercase(),
-                    shorts: self.no_shorts(),
+                    unwanted: self.store.data.settings.unwanted(),
                     watched: self.feed.hide_watched,
                     live: self.feed.hide_live,
                 };
@@ -487,17 +487,31 @@ mod tests {
         };
         let none = || Narrow {
             find: String::new(),
-            shorts: false,
+            unwanted: Kinds::default(),
             watched: false,
             live: false,
         };
         assert_eq!(left(none()), ["a", "seen", "tiny", "live", "soon"]);
         assert_eq!(
             left(Narrow {
-                shorts: true,
+                unwanted: Kinds {
+                    shorts: true,
+                    ..Default::default()
+                },
                 ..none()
             }),
             ["a", "seen", "live", "soon"]
+        );
+        // One of the two alone, which the chip on the page can't do.
+        assert_eq!(
+            left(Narrow {
+                unwanted: Kinds {
+                    upcoming: true,
+                    ..Default::default()
+                },
+                ..none()
+            }),
+            ["a", "seen", "tiny", "live"]
         );
         assert_eq!(
             left(Narrow {

@@ -125,7 +125,9 @@ impl App {
         if theme_change {
             self.set_dark(ui.ctx(), !dark);
         }
-        self.bell(ui, pos2(right - 72.0, mid));
+        if !self.store.data.settings.hide_bell {
+            self.bell(ui, pos2(right - 72.0, mid));
+        }
 
         // Search, centred like the web page's.
         let lo = if hide_logo {

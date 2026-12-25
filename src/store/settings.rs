@@ -129,6 +129,27 @@ pub struct Settings {
     pub hide_explore: bool,
     /// Hide the HomeTube logo in the top bar.
     pub hide_logo: bool,
+    /// Videos of these kinds are left out of every list, as Shorts are with `no_shorts`.
+    pub hide_live: bool,
+    pub hide_upcoming: bool,
+    /// What stands on and below the picture of a video.
+    pub hide_dates: bool,
+    pub hide_lengths: bool,
+    pub hide_progress: bool,
+    /// Parts of the page of a video.
+    pub hide_description: bool,
+    pub hide_chapters: bool,
+    pub hide_notes: bool,
+    pub hide_like: bool,
+    pub hide_share: bool,
+    pub hide_download: bool,
+    pub hide_save: bool,
+    pub hide_comment_faces: bool,
+    /// The tab with a channel's playlists.
+    pub hide_channel_lists: bool,
+    /// The bell in the top bar, and the channels in the side menu.
+    pub hide_bell: bool,
+    pub hide_channels: bool,
     /// No fades and slides.
     pub less_motion: bool,
     /// Light or dark follows the computer's own setting.
@@ -215,6 +236,15 @@ impl Settings {
         if direct {
             // Both at once can't be, and this was chosen last.
             self.strict_server_only = false;
+        }
+    }
+
+    /// The kinds of videos that are left out of every list.
+    pub fn unwanted(&self) -> crate::api::Kinds {
+        crate::api::Kinds {
+            shorts: self.no_shorts,
+            live: self.hide_live,
+            upcoming: self.hide_upcoming,
         }
     }
 
@@ -432,6 +462,22 @@ impl Default for Settings {
             hide_subs: false,
             hide_explore: false,
             hide_logo: false,
+            hide_live: false,
+            hide_upcoming: false,
+            hide_dates: false,
+            hide_lengths: false,
+            hide_progress: false,
+            hide_description: false,
+            hide_chapters: false,
+            hide_notes: false,
+            hide_like: false,
+            hide_share: false,
+            hide_download: false,
+            hide_save: false,
+            hide_comment_faces: false,
+            hide_channel_lists: false,
+            hide_bell: false,
+            hide_channels: false,
             less_motion: false,
             follow_system: false,
             grid_density: 1,

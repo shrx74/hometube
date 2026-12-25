@@ -59,7 +59,8 @@ pub struct Api {
     servers: Arc<RwLock<Vec<String>>>,
     active_idx: Arc<AtomicUsize>,
     /// While set, no list contains a short.
-    pub no_shorts: Arc<AtomicBool>,
+    /// Kept in step with the settings, for the threads that fetch lists.
+    pub unwanted: Arc<RwLock<Kinds>>,
 }
 
 pub fn is_http_url(url: &str) -> bool {
@@ -144,7 +145,7 @@ impl Api {
             finder: Arc::default(),
             servers: Arc::new(RwLock::new(cleaned)),
             active_idx: Arc::new(AtomicUsize::new(0)),
-            no_shorts: Arc::default(),
+            unwanted: Arc::default(),
         }
     }
 
@@ -214,9 +215,8 @@ impl Api {
     }
 
     fn sift(&self, mut items: Vec<Item>) -> Vec<Item> {
-        if self.no_shorts.load(Ordering::Relaxed) {
-            items.retain(|i| !matches!(i, Item::Video(v) if is_short(v)));
-        }
+        let unwanted = *self.unwanted.read();
+        items.retain(|i| !matches!(i, Item::Video(v) if unwanted.has(v)));
         items
     }
 
@@ -541,9 +541,8 @@ impl Api {
         if !crate::util::is_id(&d.video.id) {
             d.video.id = id.to_string();
         }
-        if self.no_shorts.load(Ordering::Relaxed) {
-            d.related.retain(|v| !is_short(v));
-        }
+        let unwanted = *self.unwanted.read();
+        d.related.retain(|v| !unwanted.has(v));
         Ok(d)
     }
 
@@ -560,9 +559,8 @@ impl Api {
         };
         let around = around.join().unwrap_or(Err(String::new()));
         let mut d = youtube::together(around, how)?;
-        if self.no_shorts.load(Ordering::Relaxed) {
-            d.related.retain(|v| !is_short(v));
-        }
+        let unwanted = *self.unwanted.read();
+        d.related.retain(|v| !unwanted.has(v));
         Ok(d)
     }
 

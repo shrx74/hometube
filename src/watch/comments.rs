@@ -292,10 +292,13 @@ fn comment_row(
     salt: u64,
 ) -> bool {
     let pal = cx.pal;
+    let faces = !cx.store.data.settings.hide_comment_faces;
     let width = ui.available_width();
     let o = ui.cursor().min;
     // Off-screen comments keep the height they had when last drawn.
-    let id = ui.scope_id().with(("comment", salt, open, width as i32));
+    let id = ui
+        .scope_id()
+        .with(("comment", salt, open, faces, width as i32));
     if let Some(h) = ui.data(|d| d.get_temp::<f32>(id)) {
         let r = Rect::from_min_size(o, vec2(width, h));
         if !ui.is_rect_visible(r.expand(50.0)) {
@@ -303,10 +306,17 @@ fn comment_row(
             return false;
         }
     }
-    let at = Rect::from_min_size(o, Vec2::splat(face_size));
-    face(ui, cx, at, &c.avatar, &c.author);
-    let x = o.x + face_size + 16.0;
-    let w = width - face_size - 16.0;
+    let (side, indent) = if faces {
+        (face_size, face_size + 16.0)
+    } else {
+        (0.0, 0.0)
+    };
+    let at = Rect::from_min_size(o, Vec2::splat(side));
+    if faces {
+        face(ui, cx, at, &c.avatar, &c.author);
+    }
+    let x = o.x + indent;
+    let w = width - indent;
     let mut y = o.y;
     if c.pinned {
         icon(
