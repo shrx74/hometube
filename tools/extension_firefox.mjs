@@ -22,8 +22,7 @@ const video = (id) => `hometube://www.youtube.com/watch?v=${id}`;
 const PAGE = `<!doctype html><title>Invented YouTube</title><video></video>
 <p><a id="video" href="/watch?v=aaaaaaaaaaa&pp=x"><span>A video</span></a>
 <p><a id="tab" target="_blank" href="${YOUTUBE}/watch?v=ccccccccccc">A new tab</a>
-<p><a id="channel" href="/@name">A channel</a>
-<script>window.played = true;</script>`;
+<p><a id="channel" href="/@name">A channel</a>`;
 
 /** Without a screen no window ever loses the focus, so this says it did. */
 const COME_BACK = "window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'))";
@@ -94,6 +93,14 @@ class Browser {
 
   go(url) {
     return this.send("WebDriver:Navigate", { url });
+  }
+
+  /** Goes to a site and waits for it. All of them have the same page, so the name decides. */
+  async visit(url) {
+    await this.go(url);
+    const { host } = new URL(url);
+    const there = "return location.host === arguments[0] && document.readyState === 'complete' && !!document.querySelector('#video')";
+    await until(`${host} is there`, () => this.run(there, host));
   }
 
   async click(what) {
@@ -190,8 +197,7 @@ async function trials(browser, opened) {
   await wait(500);
 
   // From another site to a video: nothing of it plays, and HomeTube gets it.
-  await browser.go("https://other.example/");
-  await until("the other site is there", () => browser.run("return document.querySelector('#video') !== null"));
+  await browser.visit("https://other.example/");
   assert.equal(await browser.question(), null);
   await browser.go(`${YOUTUBE}/watch?v=bbbbbbbbbbb&t=42&pp=track`);
   await until("the browser asks", async () => (await browser.question()) !== null);
@@ -207,8 +213,7 @@ async function trials(browser, opened) {
   console.log("ok  the page from before comes back");
 
   // Without another question from now on, and in one's own tab, which goes again.
-  await browser.go(YOUTUBE);
-  await until("YouTube is there", () => browser.run("return window.wrappedJSObject?.played ?? window.played"));
+  await browser.visit(YOUTUBE);
   await browser.click("#video span");
   await until("HomeTube has the second", () => opened().length === 2);
   assert.equal(opened()[1], video("aaaaaaaaaaa"));
@@ -216,8 +221,7 @@ async function trials(browser, opened) {
   console.log("ok  a video that is clicked on YouTube");
 
   // A tab that was only opened for a video goes again.
-  await browser.go("https://other.example/");
-  await until("the other site is there", () => browser.run("return location.host === 'other.example' && !!document.querySelector('#tab')"));
+  await browser.visit("https://other.example/");
   const [first] = await browser.send("WebDriver:GetWindowHandles");
   await browser.click("#tab");
   await until("HomeTube has the third", () => opened().length === 3);
@@ -230,8 +234,7 @@ async function trials(browser, opened) {
   console.log("ok  a video in a new tab");
 
   // YouTube changes the address without loading the page.
-  await browser.go(YOUTUBE);
-  await until("YouTube is there", () => browser.run("return document.querySelector('video') !== null"));
+  await browser.visit(YOUTUBE);
   const count = opened().length;
   await browser.run(`history.pushState(null, "", "/watch?v=ddddddddddd");
     document.dispatchEvent(new CustomEvent("yt-navigate-finish", { bubbles: true }))`);
