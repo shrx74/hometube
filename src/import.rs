@@ -93,7 +93,7 @@ pub fn parse_takeout_csv(content: &str) -> Result<Vec<Sub>, String> {
     Ok(out)
 }
 
-fn split_csv_row(line: &str) -> Vec<String> {
+pub(crate) fn split_csv_row(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -219,7 +219,7 @@ fn collect_subs_from_value(v: &Value, out: &mut Vec<Sub>, seen: &mut HashSet<Str
     }
 }
 
-fn sub_from_object(map: &serde_json::Map<String, Value>) -> Option<Sub> {
+pub(crate) fn sub_from_object(map: &serde_json::Map<String, Value>) -> Option<Sub> {
     let mut id = map
         .get("id")
         .or_else(|| map.get("channelId"))
@@ -534,7 +534,7 @@ pub fn sanitize_backup(
 // ---------------------------------------------------------------- file dialog workers (off UI thread)
 
 pub enum ImportOutcome {
-    Subs(Vec<Sub>),
+    Brought(Box<crate::bring::Brought>),
     Backup(Box<Data>),
     Saved(String),
 }
@@ -547,20 +547,27 @@ pub fn dialog_closed(asked: Instant) -> String {
     }
 }
 
-pub fn pick_import_subs() -> Result<ImportOutcome, String> {
+/// Asks for files, or for a folder, with things from elsewhere.
+pub fn pick_things(folder: bool) -> Result<ImportOutcome, String> {
     let asked = Instant::now();
-    let Some(path) = rfd::FileDialog::new()
-        .set_title("Import subscriptions")
-        .add_filter(
-            "Subscriptions (CSV, OPML, JSON, FreeTube .db)",
-            &["csv", "opml", "xml", "json", "db"],
-        )
-        .pick_file()
-    else {
+    let window = rfd::FileDialog::new();
+    let picked = if folder {
+        let window = window.set_title("Choose the folder");
+        window.pick_folder().map(|f| vec![f])
+    } else {
+        window
+            .set_title("Choose one or more files")
+            .add_filter(
+                "Subscriptions, playlists and history",
+                &["csv", "opml", "xml", "json", "db", "html"],
+            )
+            .pick_files()
+    };
+    let Some(picked) = picked else {
         return Err(dialog_closed(asked));
     };
-    let content = read_text(&path)?;
-    Ok(ImportOutcome::Subs(parse_subscriptions(&content)?))
+    let all = crate::bring::read_files(picked)?;
+    Ok(ImportOutcome::Brought(Box::new(all)))
 }
 
 pub fn pick_restore_backup(key: Option<Key>) -> Result<ImportOutcome, String> {
@@ -599,10 +606,6 @@ pub fn pick_save_text(
     crate::util::write_private_file(&path, content)
         .map_err(|e| format!("Couldn't save file: {e}"))?;
     Ok(ImportOutcome::Saved(done_msg.into()))
-}
-
-fn read_text(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("That file couldn't be read: {e}"))
 }
 
 #[cfg(test)]

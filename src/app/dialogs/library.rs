@@ -1,11 +1,10 @@
 //! Windows about the library as a whole: damage, backups, imports and deleting.
 
-use super::{either, note, note_of, one, text_field, title, two, App, Dialog, Then, WIDE};
-use crate::api::Load;
+use super::{either, note, note_of, one, title, two, App, Dialog, Then};
 use crate::db::Trouble;
 use crate::downloads;
 use crate::import::Sifted;
-use crate::store::{Data, Sub};
+use crate::store::Data;
 use crate::theme::*;
 use crate::util::*;
 use eframe::egui::{self, Ui};
@@ -65,38 +64,6 @@ impl App {
             Some(false) => Then::Close,
             None => Then::Stay,
         }
-    }
-
-    pub(super) fn ask_import(&mut self, ui: &mut Ui, subs: &[Sub]) -> Then {
-        let pal = self.pal;
-        let channels = count(subs.len(), "channel");
-        title(ui, &format!("Import {channels}"), &pal);
-        note(
-            ui,
-            "They are added to your subscriptions. Type a name to put them in a new group as well.",
-            &pal,
-        );
-        ui.add_space(10.0);
-        let hint = "New group (optional)";
-        text_field(ui, &mut self.ask.text, hint, WIDE, &pal);
-        let Some(yes) = two(ui, "Import", true, &pal) else {
-            return Then::Stay;
-        };
-        if yes {
-            let name = self.ask.text.trim().to_string();
-            let group = if name.is_empty() {
-                // The one that is chosen, if there is one.
-                Some(self.store.data.settings.active_profile.clone()).filter(|id| !id.is_empty())
-            } else {
-                Some(self.make_group(&name))
-            };
-            let added = self
-                .store
-                .merge_imported_subs(subs.to_vec(), group.as_deref());
-            self.feed.videos = Load::Idle;
-            self.toast(&format!("Added {}", count(added, "new subscription")));
-        }
-        Then::Close
     }
 
     pub(super) fn ask_clear_history(&mut self, ui: &mut Ui) -> Then {

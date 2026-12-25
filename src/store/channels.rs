@@ -70,27 +70,6 @@ impl Store {
         }
     }
 
-    /// Merges imported subscriptions into the library and optionally into a specific profile.
-    pub fn merge_imported_subs(&mut self, subs: Vec<Sub>, profile_id: Option<&str>) -> usize {
-        let mut added = 0;
-        let now = crate::util::now();
-        for s in subs {
-            if s.id.is_empty() {
-                continue;
-            }
-            if !self.is_sub(&s.id) {
-                self.db.send(DbOp::UpsertSub(s.clone(), now));
-                self.data.subs.push(s.clone());
-                added += 1;
-            }
-            if let Some(pid) = profile_id {
-                self.set_sub_in_profile(pid, &s.id, true);
-            }
-        }
-        self.data.subs.sort_by_key(|s| s.name.to_lowercase());
-        added
-    }
-
     pub fn active_profile(&self) -> Option<&Profile> {
         let id = &self.data.settings.active_profile;
         if id.is_empty() {

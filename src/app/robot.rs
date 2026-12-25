@@ -411,15 +411,44 @@ mod tests {
         r.frames(4);
         r.write("a long thought");
         r.app.import_job = Some(crate::api::Fetch::run(&r.ctx, || {
-            Ok(super::super::ImportOutcome::Subs(vec![]))
+            Ok(super::super::ImportOutcome::Brought(Default::default()))
         }));
         std::thread::sleep(Duration::from_millis(300));
         r.frames(5);
         assert_eq!(r.app.ask.text, "a long thought");
         r.app.ask.dialog = None;
         r.until("import", |r| {
-            matches!(r.app.ask.dialog, Some(Dialog::ImportSubs(_)))
+            matches!(r.app.ask.dialog, Some(Dialog::Brought(_)))
         });
+    }
+
+    /// Two playlists of Google's, whose videos have no titles, and what becomes of them.
+    #[test]
+    fn things_from_elsewhere_are_added_and_get_their_titles() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.app.acts.push(Act::Import);
+        r.frames(4);
+        assert!(r.find("Choose files").is_some() && r.find("Choose a folder").is_some());
+        r.press("Close");
+        let mut all = crate::bring::Brought::default();
+        let row = |n: u32| format!("demo{n:07},2024-05-01T10:00:00+00:00\n");
+        assert!(all.read("Trips-videos.csv", &(row(3) + &row(4))));
+        let (had, lists) = (r.app.store.data.history.len(), r.app.store.data.lists.len());
+        r.app.import_job = Some(crate::api::Fetch::run(&r.ctx, move || {
+            Ok(super::super::ImportOutcome::Brought(Box::new(all)))
+        }));
+        r.until("it asks", |r| r.find("1 playlist").is_some());
+        assert!(r.find("0 channels").is_none(), "only what is there");
+        r.press("Add");
+        let data = &r.app.store.data;
+        assert_eq!((data.lists.len(), data.history.len()), (lists + 1, had));
+        let id = data.lists[0].id.clone();
+        r.go(Route::List(id));
+        r.until("the title is there", |r| r.says("Invented video 3"));
+        assert!(
+            !r.app.store.data.lists[0].videos[0].title.is_empty(),
+            "and it stays"
+        );
     }
 
     #[test]

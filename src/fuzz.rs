@@ -302,6 +302,7 @@ fn imported_files() {
             let _ = crate::import::parse_subscriptions(t);
             let _ = crate::import::parse_backup_json(t);
             crate::kept::read_anything(t);
+            bring(t);
         },
     );
     let settings = serde_json::to_value(crate::store::Settings::default()).unwrap();
@@ -321,8 +322,39 @@ fn imported_files() {
         |t| {
             let _ = crate::import::parse_backup_json(t);
             crate::kept::read_anything(t);
+            bring(t);
         },
     );
+    let watched = json!([{"header": "YouTube", "title": "Watched A", "titleUrl": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "subtitles": [{"name": "A", "url": "https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa"}], "time": "2024-05-01T10:00:00Z"}]);
+    let list = json!({"_id": "x", "playlistName": "P", "videos": [{"videoId": "dQw4w9WgXcQ", "title": "T", "lengthSeconds": 60, "published": 1_700_000_000_000_i64}]});
+    let seen = json!({"_id": "y", "videoId": "dQw4w9WgXcQ", "title": "T", "lengthSeconds": "60", "watchProgress": 5.5, "timeWatched": 1_700_000_000_000_i64});
+    let group = json!({"_id": "z", "name": "G", "subscriptions": [{"id": "UCaaaaaaaaaaaaaaaaaaaaaa", "name": "A"}]});
+    feed(
+        |d| {
+            broken_json(
+                &[watched.clone(), list.clone(), seen.clone(), group.clone()],
+                d,
+            )
+            .to_string()
+        },
+        |t| bring(t),
+    );
+}
+
+/// Whatever is brought along, only real videos and channels arrive.
+fn bring(text: &str) {
+    use crate::util::is_id;
+    let mut all = crate::bring::Brought::default();
+    all.read("Some-videos.csv", text);
+    let mut data = crate::store::Data::default();
+    all.merge(Default::default(), Some("G"), &mut data);
+    assert!(data.subs.iter().all(|s| s.id.len() == 24));
+    assert!(data
+        .history
+        .iter()
+        .all(|h| is_id(&h.video.id) && h.pos.is_finite()));
+    let lists = data.lists.iter().flat_map(|l| &l.videos);
+    assert!(lists.chain(&data.later).all(|v| is_id(&v.id)));
 }
 
 #[test]

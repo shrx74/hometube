@@ -22,6 +22,8 @@ pub enum Why {
     Update,
     /// Before a backup took the library's place.
     Restore,
+    /// Before things from elsewhere were added.
+    Import,
     /// A readable library that differed from the encrypted one beside it.
     Found,
 }
@@ -32,6 +34,7 @@ impl Why {
             Why::Daily => "library",
             Why::Update => "before-update",
             Why::Restore => "before-restore",
+            Why::Import => "before-import",
             Why::Found => "found",
         }
     }
@@ -40,7 +43,7 @@ impl Why {
     fn most(self) -> usize {
         match self {
             Why::Daily => 5,
-            Why::Update | Why::Restore | Why::Found => 3,
+            Why::Update | Why::Restore | Why::Import | Why::Found => 3,
         }
     }
 }
@@ -113,7 +116,7 @@ fn when(path: &Path) -> (bool, String) {
 fn usable(dir: &Path) -> Vec<PathBuf> {
     let mut out = all(dir);
     out.retain(|p| {
-        [Why::Daily, Why::Update, Why::Restore]
+        [Why::Daily, Why::Update, Why::Restore, Why::Import]
             .iter()
             .any(|w| name_of(p).starts_with(w.name()))
     });

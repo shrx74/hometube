@@ -125,7 +125,10 @@ impl App {
                 &if busy {
                     "Working…".to_string()
                 } else {
-                    count(subs, "channel")
+                    format!(
+                        "{}. Import also takes playlists and history.",
+                        count(subs, "channel")
+                    )
                 },
                 &[
                     (Some(ICON_UPLOAD_FILE.outlined()), "Import", Tone::Soft),

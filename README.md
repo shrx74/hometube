@@ -43,7 +43,9 @@ It is a native app written in Rust, not a website in a window. Videos play throu
 - **Tabs.** Open videos, channels and playlists side by side, as in a browser. They come back the
   next time.
 - **Subscriptions.** Follow channels without an account, sort them into groups, and hear about new
-  videos. Import them from YouTube, FreeTube, NewPipe or Invidious.
+  videos.
+- **Bring your things.** Channels, playlists and watch history from YouTube, FreeTube and others
+  [come along](docs/import.md).
 - **Downloads.** Keep videos, playlists, a part of a video or only the sound.
 - **Notes.** Save a video for later and write down why, down to the second.
 - **Profiles.** Separate subscriptions, history and settings for everyone who shares the computer.

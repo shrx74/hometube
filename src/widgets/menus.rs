@@ -233,7 +233,7 @@ pub fn save_to_menu(button: &Response, cx: &mut Cx<'_>, v: &Video) {
 }
 
 /// A line that is on or off, with how many videos are in it.
-fn check_line(ui: &mut Ui, label: &str, count: Option<usize>, on: bool, pal: &Pal) -> bool {
+pub fn check_line(ui: &mut Ui, label: &str, count: Option<usize>, on: bool, pal: &Pal) -> bool {
     let width = ui.available_width().max(200.0);
     let (rect, r, _) = menu_line(ui, width, pal);
     let r = r.tick(on, label);

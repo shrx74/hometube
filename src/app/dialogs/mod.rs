@@ -1,6 +1,7 @@
 //! The windows that ask or tell something. What they have in common is here; each window is a
 //! method in one of the files below.
 
+mod bring;
 mod library;
 mod lists;
 mod profiles;
@@ -82,7 +83,8 @@ impl App {
             Dialog::Closed(why, copy) => self.tell_closed(ui, why, copy.as_ref()),
             Dialog::Notes(notes) => tell_notes(ui, notes, &self.pal),
             Dialog::Restore(data, sifted) => self.ask_restore(ui, data, sifted),
-            Dialog::ImportSubs(subs) => self.ask_import(ui, subs),
+            Dialog::Bring(freetube) => self.ask_bring(ui, freetube.as_deref()),
+            Dialog::Brought(all) => self.ask_brought(ui, all),
             Dialog::NewAccount => self.ask_new_account(ui),
             Dialog::EditAccount(id) => self.ask_edit_account(ui, id),
             Dialog::DeleteFile(path, ask) => self.ask_delete_file(ui, path, ask),

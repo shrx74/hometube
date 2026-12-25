@@ -110,6 +110,8 @@ pub struct Asking {
     pub bio: String,
     pub tint: usize,
     pub new_list: bool,
+    /// What of the things from elsewhere to take.
+    pub picks: crate::bring::Picks,
     /// The note being written belongs to a moment, not to the whole video.
     pub note_timed: bool,
 }

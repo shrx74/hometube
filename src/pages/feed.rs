@@ -198,7 +198,7 @@ impl App {
         );
         // The message leaves room for a button of its own.
         ui.add_space(-48.0);
-        let (bring, find) = ("Import subscriptions", "Search for a channel");
+        let (bring, find) = ("Bring your things", "Search for a channel");
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
         let wide = [bring, find].map(|l| pill_width(ui, true, l));
         // Below each other where there is no room beside.

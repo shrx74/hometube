@@ -40,7 +40,7 @@ impl App {
                 Act::NewTab => self.new_tab(ctx),
                 Act::LookAround => self.ask_look_around(),
                 Act::Import if self.import_job.is_none() => {
-                    self.import_job = Some(Fetch::run(ctx, crate::import::pick_import_subs));
+                    self.ask.dialog = Some(Dialog::Bring(crate::bring::freetube()));
                 }
                 Act::Import => {}
                 Act::ShowTab(id) => self.select_tab(ctx, id),

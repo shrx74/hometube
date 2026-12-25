@@ -29,7 +29,7 @@ use crate::pages::Filters;
 use crate::preview::HoverPreview;
 use crate::scroll::SwipeDir;
 use crate::server::Helper;
-use crate::store::{Data, Settings, Store, Sub};
+use crate::store::{Data, Settings, Store};
 use crate::theme::{self, *};
 use crate::watch::Mode;
 use crate::widgets::*;
@@ -158,7 +158,10 @@ pub enum Dialog {
     NewProfile,
     RenameProfile(String),
     DeleteGroup(String),
-    ImportSubs(Vec<Sub>),
+    /// Where to bring things from; with the folder of FreeTube, if that is on this computer.
+    Bring(Option<PathBuf>),
+    /// What was found there, to choose from.
+    Brought(Box<crate::bring::Brought>),
     /// The library can't be used, and what can be done about it.
     Closed(Trouble, Option<(PathBuf, String)>),
     /// What happened to the library. It stays until it is closed.
@@ -286,9 +289,14 @@ impl eframe::App for App {
         {
             self.import_job = None;
             match r {
-                Ok(ImportOutcome::Subs(subs)) => {
+                Ok(ImportOutcome::Brought(all)) => {
                     self.ask.text.clear();
-                    self.ask.dialog = Some(Dialog::ImportSubs(subs));
+                    self.ask.picks = crate::bring::Picks {
+                        // Somebody who keeps no history may not want an old one either.
+                        history: self.store.data.settings.keep_history,
+                        ..Default::default()
+                    };
+                    self.ask.dialog = Some(Dialog::Brought(all));
                 }
                 Ok(ImportOutcome::Backup(mut data)) => {
                     let sifted = crate::import::sanitize_backup(

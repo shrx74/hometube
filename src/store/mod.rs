@@ -349,13 +349,30 @@ impl Store {
     /// Replaces the entire library with a backup. What was there before is kept as a backup of
     /// its own first, and without that nothing is replaced.
     pub fn replace_all(&mut self, data: Data) -> Result<(), String> {
+        self.put_in_place(data, Why::Restore)
+    }
+
+    /// Adds things from elsewhere, all of them or none. There is a copy from before.
+    pub fn bring(
+        &mut self,
+        all: &crate::bring::Brought,
+        picks: crate::bring::Picks,
+        group: Option<&str>,
+    ) -> Result<crate::bring::Added, String> {
+        let mut data = self.data.clone();
+        let added = all.merge(picks, group, &mut data);
+        if added != Default::default() || group.is_some() {
+            self.put_in_place(data, Why::Import)?;
+        }
+        Ok(added)
+    }
+
+    fn put_in_place(&mut self, data: Data, why: Why) -> Result<(), String> {
         if self.read_only || self.unsaved() {
             return Err("The library can't be written right now.".into());
         }
-        backups::keep(&self.dir, self.key.as_ref(), Why::Restore, &self.data).map_err(|e| {
-            format!(
-                "A copy of your library couldn't be saved first, so nothing was replaced. ({e})"
-            )
+        backups::keep(&self.dir, self.key.as_ref(), why, &self.data).map_err(|e| {
+            format!("A copy of your library couldn't be saved first, so nothing was changed. ({e})")
         })?;
         self.data = data;
         self.settings_dirty = false;
