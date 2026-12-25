@@ -100,7 +100,6 @@ impl App {
         }
         let shorts = now.no_shorts != before.no_shorts;
         if now.hide_home != before.hide_home {
-            self.looking = None;
             self.each_window(Self::close_home);
         }
         if !shorts && now.home_history == before.home_history {
@@ -236,7 +235,6 @@ impl App {
         self.feed.refresh = None;
         self.feed.cached.clear();
         self.forget_bell();
-        self.looking = None;
         self.tabs.past.clear();
         self.tabs.future.clear();
         for t in &mut self.tabs.all {

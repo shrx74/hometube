@@ -52,19 +52,6 @@ fn counted(rows: &[crate::stats::Row]) -> String {
 impl App {
     pub(super) fn tab_focus(&mut self, ui: &mut Ui, s: &mut Settings) {
         let pal = self.pal;
-        panel_card(ui, &pal, "Calm mode", "tab-calm", |ui| {
-            let mut on = s.calm;
-            toggle_row(
-                ui,
-                "Only what I chose",
-                "Begins with your subscriptions. Home, related videos, Shorts, previews and view counts are hidden, and no video starts by itself. Turning it off brings everything back.",
-                &mut on,
-                &pal,
-            );
-            crate::calm::set(s, on);
-        });
-
-        ui.add_space(16.0);
         panel_card(ui, &pal, "Hide", "tab-df", |ui| {
             toggle_grid(
                 ui,

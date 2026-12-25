@@ -620,7 +620,7 @@ fn a_new_library_hides_and_limits_nothing() {
             let (db, d) = Db::open(&dir, false, key.as_ref());
             let s = d.settings;
             assert_eq!((&*s.landing, s.autoplay), ("home", true), "start {start}");
-            assert!(s.youtube_direct && !s.calm && !s.hide_home && !s.hide_related);
+            assert!(s.youtube_direct && !s.hide_home && !s.hide_related);
             assert!(!s.no_shorts && !s.break_on && !s.limit_strict);
             assert_eq!((s.limit_day, s.limit_shorts), (0, 0));
             db.flush();

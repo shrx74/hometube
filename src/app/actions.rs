@@ -52,7 +52,6 @@ impl App {
                 | Act::PinTab(_)) => self.tab_act(ctx, act),
                 Act::Go(r) => self.go(ctx, r),
                 Act::PopOut => self.toggle_popout(ctx),
-                Act::LookAround => self.ask_look_around(),
                 Act::Import => self.ask_what_to_bring(),
                 Act::Transcript => self.toggle_transcript(ctx),
                 Act::Play {

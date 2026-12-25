@@ -1917,12 +1917,14 @@ mod tests {
         assert!(!all.contains(&Route::Home), "{all:?}");
     }
 
-    /// With calm mode on, nothing that others recommend is anywhere, unless it is asked for.
+    /// With all of it hidden, nothing that others recommend is anywhere, unless it is asked for.
     #[test]
-    fn calm_mode_recommends_nothing() {
+    fn what_is_hidden_is_hidden_on_every_page() {
         let mut r = Robot::with(Mood::Fine, |app| {
             library(app);
-            crate::calm::set(&mut app.store.data.settings, true);
+            let s = &mut app.store.data.settings;
+            (s.hide_home, s.hide_related) = (true, true);
+            (s.hide_explore, s.no_shorts) = (true, true);
         });
         let explore: Vec<&str> = crate::pages::TOPICS.iter().map(|t| t.name).collect();
         let pages = [
@@ -1945,33 +1947,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             r.frames(8);
             assert_eq!(r.app.route(), page);
-            for name in explore.iter().chain(&["Home", "Shorts"]) {
+            for name in explore.iter().chain(&["Home", "Shorts", "Look around"]) {
                 assert!(r.find(name).is_none(), "{name} on {page:?}");
             }
         }
         assert!(r.says("Invented video 1"), "the video itself is there");
         assert!(!r.says("Invented video 5"), "and none of those beside it");
-    }
-
-    #[test]
-    fn a_hidden_home_opens_on_purpose_and_closes_again() {
-        let mut r = Robot::with(Mood::Fine, library);
-        crate::calm::set(&mut r.app.store.data.settings, true);
-        r.go(Route::Subscriptions);
-        r.press("Look around");
-        assert!(r.find("Open Home").is_none(), "not at once");
-        r.press("Not now");
-        assert!(r.app.ask.dialog.is_none() && !r.app.home_open());
-        r.press("Look around");
-        r.until("the wait is over", |r| r.find("Open Home").is_some());
-        r.press("Open Home");
-        assert_eq!(r.app.route(), Route::Home);
-        r.app.looked_for(14.0 * 60.0);
-        r.frames(4);
-        assert_eq!(r.app.route(), Route::Home);
-        r.app.looked_for(60.0);
-        r.frames(6);
-        assert_eq!(r.app.route(), Route::Subscriptions);
-        assert!(!pages(&r).contains(&Route::Home));
     }
 }

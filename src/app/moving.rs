@@ -27,6 +27,21 @@ impl App {
         }
     }
 
+    pub fn home_open(&self) -> bool {
+        !self.store.data.settings.hide_home
+    }
+
+    /// Takes a Home that is hidden now out of every tab.
+    pub(super) fn close_home(&mut self) {
+        if self.home_open() {
+            return;
+        }
+        self.change_pages(|_, e| e.route != Some(Route::Home));
+        if self.route() == Route::Home {
+            self.acts.push(Act::Go(self.landing()));
+        }
+    }
+
     /// Opens a page named on the command line: a video address or "search:cats", "history"…
     pub fn open_named(&mut self, what: &str) {
         if is_from_browser(what) {

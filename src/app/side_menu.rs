@@ -181,16 +181,6 @@ impl App {
         if self.in_guide("server") {
             self.guide_row(ui, &mut go, ICON_DNS, "Video server", Route::Server);
         }
-        if !self.home_open() {
-            self.guide_line(
-                ui,
-                &mut go,
-                ICON_EXPLORE,
-                "Look around",
-                false,
-                Act::LookAround,
-            );
-        }
         ui.add_space(24.0);
         self.acts.append(&mut go);
         self.acts.extend(jump.map(Act::Go));

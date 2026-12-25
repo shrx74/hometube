@@ -4,7 +4,7 @@
 
 # HomeTube
 
-**A calm desktop app for YouTube.**<br>
+**A private desktop app for YouTube.**<br>
 No account, no ads, and your library stays on your computer.
 
 [![Release](https://img.shields.io/github/v/release/shrx74/hometube?style=flat-square&label=release&color=ff0033)](https://github.com/shrx74/hometube/releases/latest)
@@ -37,9 +37,8 @@ It is a native app written in Rust, not a website in a window. Videos play throu
 ## Features
 
 - **Watch in peace.** SponsorBlock skips the ads inside videos. DeArrow replaces shouting titles.
-  Shorts, comments and related videos can each be hidden.
-- **Calm mode.** Off until you want it. One switch then hides everything that wants to keep you
-  watching, and HomeTube opens with the channels you chose.
+- **Show what you want.** Home, Shorts, comments, related videos, counts and much more each have a
+  switch. Nothing is hidden until you hide it.
 - **Tabs and windows.** Open videos, channels and playlists side by side, as in a browser. They come
   back the next time.
 - **Subscriptions.** Follow channels without an account, sort them into groups, and hear about new

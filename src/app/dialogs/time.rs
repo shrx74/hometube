@@ -1,12 +1,8 @@
 //! Windows about the time spent watching.
 
-use super::{either, note, one, title, two, App, Then, WIDE};
-use crate::calm;
-use crate::lock::Since;
-use crate::theme::{regular, spec, text};
+use super::{either, note, one, title, two, App, Then};
 use crate::widgets::*;
-use eframe::egui::{pos2, vec2, Sense, Ui};
-use std::time::Duration;
+use eframe::egui::Ui;
 
 impl App {
     pub(super) fn ask_clear_stats(&mut self, ui: &mut Ui) -> Then {
@@ -55,35 +51,6 @@ impl App {
             });
         }
         Then::Close
-    }
-
-    /// Home can be opened only after a moment. The way out is there at once, and is the bigger one.
-    pub(super) fn ask_look(&mut self, ui: &mut Ui, since: &Since) -> Then {
-        let pal = self.pal;
-        title(ui, "Look around for a while?", &pal);
-        note(
-            ui,
-            "Home opens for 15 minutes and goes away again by itself.",
-            &pal,
-        );
-        ui.add_space(16.0);
-        let (r, _) = ui.allocate_exact_size(vec2(WIDE, 36.0), Sense::hover());
-        let no = "Not now";
-        let at = pos2(r.right() - pill_width(ui, false, no), r.top());
-        let left = calm::seconds_left(since.awake());
-        if pill(ui, at, None, no, Tone::Strong, &pal).clicked() {
-            return Then::Close;
-        }
-        if left > 0 {
-            let words = format!("Opens in {left}");
-            let look = spec(regular(14.0), pal.sub, 160.0, 1, 20.0);
-            text(ui.painter(), r.min + vec2(16.0, 8.0), &words, look);
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        } else if pill(ui, r.min, None, "Open Home", Tone::Plain, &pal).clicked() {
-            self.look_around();
-            return Then::Close;
-        }
-        Then::Stay
     }
 
     /// `paused` is whether the video was paused for this.

@@ -90,8 +90,6 @@ pub enum Act {
     /// This tab leaves for a window of its own.
     TabToWindow(u64),
     NewTab,
-    /// Ask whether to open Home for a while, where it is hidden.
-    LookAround,
     /// Choose a file with subscriptions.
     Import,
     ShowTab(u64),
