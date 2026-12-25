@@ -110,8 +110,13 @@ class Browser {
     const { targetId } = await this.send("Target.createTarget", { url: "about:blank" });
     const page = await this.attach(targetId);
     await page.say("Page.enable");
-    await page.say("Page.navigate", { url });
-    await until("the page is there", () => page.run("document.readyState === 'complete' && location.href !== 'about:blank'"));
+    const there = () => page.run("document.readyState === 'complete' && location.href !== 'about:blank'");
+    // The empty page the tab begins with sometimes comes after this one and takes its place.
+    for (let tries = 0; tries < 5 && !(await there().catch(() => false)); tries++) {
+      await page.say("Page.navigate", { url });
+      await until("the page is there", there, 20).catch(() => {});
+    }
+    assert.ok(await there(), `${url} doesn't open`);
     return page;
   }
 
@@ -134,8 +139,8 @@ class Browser {
 
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-async function until(what, done) {
-  for (let i = 0; i < 100; i++) {
+async function until(what, done, times = 100) {
+  for (let i = 0; i < times; i++) {
     if (await Promise.resolve(done()).catch(() => false)) return;
     await wait(100);
   }

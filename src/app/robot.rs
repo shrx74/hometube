@@ -465,7 +465,12 @@ mod tests {
             std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
             std::fs::write(root.join(f), f).unwrap();
         }
-        let id = |f: &str| format!("{}{}", crate::downloads::FILE, root.join(f).display());
+        // Part by part, as Windows has another sign between them.
+        let id = |f: &str| {
+            let at: std::path::PathBuf =
+                root.iter().chain(f.split('/').map(AsRef::as_ref)).collect();
+            format!("{}{}", crate::downloads::FILE, at.display())
+        };
         let loose = crate::api::Video {
             id: id("Loose.mp4"),
             length: 1000,
