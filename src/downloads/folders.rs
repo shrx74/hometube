@@ -12,7 +12,7 @@ use crate::util::MayFail;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// How many folders deep downloads are looked for.
 pub(super) const DEEP: usize = 6;
@@ -38,7 +38,11 @@ pub struct Folder {
 
 impl Folder {
     pub(super) fn read(dir: &Path, path: &str) -> Option<Self> {
-        let mut f: Self = serde_json::from_slice(&fs::read(dir.join(NOTE)).ok()?).ok()?;
+        Self::from_note(&fs::read(dir.join(NOTE)).ok()?, path)
+    }
+
+    pub fn from_note(note: &[u8], path: &str) -> Option<Self> {
+        let mut f: Self = serde_json::from_slice(note).ok()?;
         f.path = path.into();
         f.videos.retain(|v| crate::util::is_id(&v.id));
         Some(f)
@@ -103,9 +107,14 @@ fn within(path: &str, folder: &str) -> bool {
 }
 
 /// The place on disk, with this system's own strokes between the folders.
+/// Always inside `root`: a part that would lead out of it is left out.
 fn place(root: &Path, inside: &str) -> PathBuf {
+    let plain = |s: &&str| {
+        let mut parts = Path::new(s).components();
+        matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none()
+    };
     let mut p = root.to_path_buf();
-    p.extend(inside.split('/').filter(|s| !s.is_empty()));
+    p.extend(inside.split('/').filter(plain));
     p
 }
 
@@ -257,6 +266,13 @@ impl Finder {
             root: root.into(),
             ways: ways(root),
         }
+    }
+
+    /// Where the way log leads to from there, for the test with broken input.
+    #[cfg(test)]
+    pub fn leads_to(root: &Path, log: &str, from: &str) -> PathBuf {
+        let ways: Vec<Way> = serde_json::from_str(log).unwrap_or_default();
+        place(root, &follow(&ways, from))
     }
 
     /// Where a download is now, if it isn't where its id says.

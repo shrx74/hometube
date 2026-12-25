@@ -363,6 +363,38 @@ fn bring(text: &str) {
     assert!(lists.chain(&data.later).all(|v| is_id(&v.id)));
 }
 
+/// The two files that HomeTube keeps in the download folder, where other programs can write too.
+#[test]
+fn folders_of_downloads() {
+    use crate::downloads::{Finder, Folder};
+    let root = std::path::Path::new("/v/hometube");
+    let inside = |to: std::path::PathBuf| {
+        let rest = to.strip_prefix(root).unwrap_or_else(|_| panic!("{to:?}"));
+        let plain = |c| matches!(c, std::path::Component::Normal(_));
+        assert!(rest.components().all(plain), "{to:?}");
+    };
+    for log in [
+        r#"[["a","../../etc"]]"#,
+        r#"[["a","/etc"]]"#,
+        r#"[["a","b/../../c"],["b","./x"]]"#,
+        r#"[["a","C:/x"],["C:","..\\.."]]"#,
+    ] {
+        inside(Finder::leads_to(root, log, "a/film.mp4"));
+    }
+    text(
+        &[
+            r#"[["a","b"],["b/film.mp4","c/d/film.mp4"],["c","a"]]"#,
+            r#"{"own":true,"videos":[{"id":"dQw4w9WgXcQ","title":"T","length":60}]}"#,
+        ],
+        |t| {
+            inside(Finder::leads_to(root, t, "a/film.mp4"));
+            if let Some(f) = Folder::from_note(t.as_bytes(), "a") {
+                assert!(f.videos.iter().all(|v| crate::util::is_id(&v.id)));
+            }
+        },
+    );
+}
+
 #[test]
 fn answers_of_the_server() {
     let video = json!({
