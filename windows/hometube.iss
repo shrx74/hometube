@@ -25,7 +25,7 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Tasks]
-Name: "docker"; Description: "Install Docker Desktop (needed for the video server; free for personal use)"; GroupDescription: "Also download and install:"; Check: Offer and not HasDocker
+Name: "docker"; Description: "Install Docker Desktop (only to run a video server of your own; free for personal use)"; GroupDescription: "Also download and install:"; Flags: unchecked; Check: Offer and not HasDocker
 Name: "ffmpeg"; Description: "Install ffmpeg (for the best download quality)"; GroupDescription: "Also download and install:"; Check: Offer and not HasFfmpeg
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -37,7 +37,7 @@ Name: "{autoprograms}\HomeTube"; Filename: "{app}\hometube.exe"; IconFilename: "
 Name: "{autodesktop}\HomeTube"; Filename: "{app}\hometube.exe"; IconFilename: "{app}\hometube.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{code:DockerDesktop}"; Description: "Open Docker Desktop (it must be running for the video server)"; Flags: nowait postinstall skipifsilent; Check: HasDockerDesktop
+Filename: "{code:DockerDesktop}"; Description: "Open Docker Desktop (it must be running for a video server of your own)"; Flags: nowait postinstall skipifsilent unchecked; Check: HasDockerDesktop
 Filename: "{app}\hometube.exe"; Description: "{cm:LaunchProgram,HomeTube}"; Flags: nowait postinstall skipifsilent
 
 [Code]
@@ -361,7 +361,7 @@ begin
     if HasDocker then
       SuppressibleMsgBox('Docker Desktop is installed.' + #13#10#13#10 +
         'Open it once and accept its terms. If it asks you to restart the computer, do that first. ' +
-        'Then open HomeTube, go to Server settings and start the server.', mbInformation, MB_OK, IDOK)
+        'Then open HomeTube, go to Video server and start the server.', mbInformation, MB_OK, IDOK)
     else
       Missed('Docker Desktop', 'https://docs.docker.com/desktop/setup/install/windows-install/');
   end;

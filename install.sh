@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Installs HomeTube on Linux: the packages it needs, Docker, the app, and a local Invidious server.
+# Installs HomeTube on Linux: the packages it needs and the app. With --server also Docker and an
+# Invidious server on this computer.
 #
 #   curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | bash
 #
-# Run it again to update. Options: --no-server, --build, --verbose, --uninstall, --help
+# Run it again to update. Options: --server, --no-server, --build, --verbose, --uninstall, --help
 set -euo pipefail
 
 REPO="shrx74/hometube"
@@ -12,6 +13,8 @@ BIN="/usr/local/bin/hometube"
 DESKTOP="/usr/local/share/applications/hometube.desktop"
 ICON="/usr/local/share/icons/hicolor/scalable/apps/hometube.svg"
 STATS="http://127.0.0.1:28473/api/v1/stats"
+# There once the app or this script has set up a server.
+SERVER_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/hometube/invidious/docker-compose.yml"
 LOG="${XDG_CACHE_HOME:-$HOME/.cache}/hometube-install.log"
 
 VERBOSE=no
@@ -64,7 +67,8 @@ usage() {
     cat <<'TEXT'
 Installs or updates HomeTube on Linux.
 
-  --no-server   only install the app, without Docker and the Invidious server
+  --server      also set up Docker and an Invidious server on this computer
+  --no-server   only update the app, and leave a server you have as it is
   --build       build from source instead of downloading the ready-made app
   --verbose, -v show full command output (also saved to the log file)
   --uninstall   remove the app and stop its server; your library is kept
@@ -475,7 +479,7 @@ install_app() {
 [Desktop Entry]
 Type=Application
 Name=HomeTube
-Comment=Watch videos through your own Invidious server
+Comment=Watch YouTube without an account
 Exec=$BIN %u
 Icon=hometube
 Terminal=false
@@ -508,7 +512,7 @@ start_server() {
 }
 
 stop_server_if_present() {
-    local file="${XDG_DATA_HOME:-$HOME/.local/share}/hometube/invidious/docker-compose.yml"
+    local file="$SERVER_FILE"
     [ -f "$file" ] || return 0
     if have docker; then
         sudo docker compose -f "$file" down </dev/null || note "The server couldn't be stopped."
@@ -532,7 +536,7 @@ print_notes() {
 }
 
 uninstall() {
-    local file="${XDG_DATA_HOME:-$HOME/.local/share}/hometube/invidious/docker-compose.yml"
+    local file="$SERVER_FILE"
     local total=1 idx=1
     if [ -f "$file" ] && { have docker || have podman; }; then
         total=2
@@ -545,9 +549,10 @@ uninstall() {
 }
 
 main() {
-    local server=yes remove=no
+    local server="" remove=no
     while [ $# -gt 0 ]; do
         case "$1" in
+            --server)      server=yes ;;
             --no-server)   server=no ;;
             --build)       FORCE_BUILD=yes ;;
             --verbose | -v) VERBOSE=yes ;;
@@ -583,7 +588,16 @@ main() {
     FAMILY="$(find_family)"
     [ "$FAMILY" != unknown ] || die "This script knows Arch, Debian, Ubuntu, Fedora, openSUSE and systems based on them. For others, see 'Build it yourself' in the README."
 
-    echo "This installs HomeTube, the packages it needs and (unless you chose --no-server) Docker with an Invidious server."
+    # Without a word about it, a server that is here is updated too, and none is added.
+    if [ -z "$server" ]; then
+        server=no
+        if [ -f "$SERVER_FILE" ]; then server=yes; fi
+    fi
+    if [ "$server" = yes ]; then
+        echo "This installs HomeTube, the packages it needs, and Docker with an Invidious server."
+    else
+        echo "This installs HomeTube and the packages it needs."
+    fi
     sudo -v </dev/null || die "sudo didn't accept that."
 
     # Not /tmp, which is often too small for a build.

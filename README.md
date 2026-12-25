@@ -24,10 +24,12 @@ No account, no ads, and your library stays on your computer.
 
 ## About
 
-HomeTube gives you YouTube in a window of its own, laid out the way you know it. It gets everything
-through [Invidious](https://invidious.io), a small server that the installer sets up on your own
-computer. You don't sign in anywhere. Your subscriptions, history and playlists are kept on your own
-disk.
+HomeTube gives you YouTube in a window of its own, laid out the way you know it. You don't sign in
+anywhere, and there is nothing to set up. Your subscriptions, history and playlists are kept on your
+own disk.
+
+Videos come from YouTube directly. If you'd rather have a server in between, HomeTube also works with
+[Invidious](https://invidious.io), your own or one you trust.
 
 It is a native app written in Rust, not a website in a window. Videos play through
 [mpv](https://mpv.io).
@@ -36,6 +38,8 @@ It is a native app written in Rust, not a website in a window. Videos play throu
 
 - **Watch in peace.** SponsorBlock skips the ads inside videos. DeArrow replaces shouting titles.
   Shorts, comments and related videos can each be hidden.
+- **Calm mode.** One switch hides everything that wants to keep you watching. HomeTube opens with
+  the channels you chose, and can tell you about new videos once a day instead of all day.
 - **Tabs.** Open videos, channels and playlists side by side, as in a browser. They come back the
   next time.
 - **Subscriptions.** Follow channels without an account, sort them into groups, and hear about new
@@ -71,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | b
 ```
 
 For Arch, Debian, Ubuntu, Fedora, openSUSE and their relatives. It installs HomeTube and what it
-needs, and sets up the server in Docker. Then open **HomeTube** from your app menu.
+needs. Then open **HomeTube** from your app menu.
 
 ### Windows
 
@@ -86,8 +90,8 @@ check that a download is genuine.
 
 HomeTube has no account, no statistics service and no crash reports. Its makers learn nothing from it.
 
-One thing to know: a server on your own computer uses your own internet connection. YouTube sees your
-address and which videos are fetched, but no account and no browser.
+One thing to know: YouTube sees your internet address and which videos are fetched, but no account and
+no browser. A proxy, a VPN or a server on another computer hides the address too.
 [PRIVACY.md](PRIVACY.md) lists everyone who is contacted, when, what they learn, and how to turn it off.
 
 ## Build it yourself
@@ -99,8 +103,6 @@ git clone https://github.com/shrx74/hometube.git
 cd hometube
 cargo run --release
 ```
-
-If no server is running yet, HomeTube shows you how to set one up.
 
 ## License
 

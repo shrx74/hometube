@@ -8,15 +8,31 @@ your proxy's if you use one.
 
 ## In short
 
-- Pages, searches, pictures and videos come from **your own server** (Invidious). YouTube sees the
-  server, not the app.
+- You choose where pages, searches, pictures and videos come from (Settings › Privacy › **Where
+  videos come from**). New libraries start with YouTube. An update never changes the choice.
+- **From YouTube directly:** YouTube sees your address and what you search and watch. It sees no
+  account, and HomeTube sends no cookies and nothing else to know you by.
+- **From your own server** (Invidious): YouTube sees the server, not the app.
 - **A server on your own computer uses your own internet connection.** YouTube then sees your
   address and which videos are fetched from it, though no account and no browser. To hide the
   address too, use a VPN for the whole computer, or a server somewhere else.
 - **Downloads come from YouTube itself**, not through your server.
-- If your server can't give a video, HomeTube **asks you** before getting it from YouTube.
+- If your server can't give a video or livestream, HomeTube **asks you** before getting it from YouTube.
 
 ## Who is contacted
+
+### YouTube, without a server
+
+Only with **Where videos come from** set to YouTube. With your own server, the next two parts count
+instead of this one.
+
+| What | Who | When | They learn |
+|---|---|---|---|
+| Pages, searches, comments, chats, and what a video is about | `www.youtube.com` | While you use the app | Your address, what you look at |
+| Letters you type in the search bar | `suggestqueries.google.com` | While typing | Your address, your searches. Off: Settings › Privacy › **Search suggestions** |
+| Pictures | `i.ytimg.com`, `yt3.ggpht.com` and others of Google's | While a page shows them | Your address, what you look at |
+| New videos of the channels you follow | `www.youtube.com` | While the app is open | Your address, your subscriptions |
+| Videos, livestreams and subtitles | YouTube and `googlevideo.com`, through yt-dlp | While watching, and when you rest the pointer on a video | Your address, what you watch |
 
 ### Your server
 
@@ -33,7 +49,7 @@ and learn the same things. There are none unless you add them.
 The server gets everything from YouTube and Google. If it runs on your computer, that happens from
 your address, **also when a proxy is set in HomeTube**.
 
-### YouTube and Google
+### YouTube and Google, beside your server
 
 | What | When | They learn | How to turn it off |
 |---|---|---|---|
@@ -51,7 +67,7 @@ your address, **also when a proxy is set in HomeTube**.
 | `sponsor.ajay.app` | DeArrow: better titles | Off by default | The same | The **DeArrow** switch there |
 | `dearrow-thumb.ajay.app` | DeArrow: better thumbnails | Off by default | Your address and the **full video ID** | **Clean thumbnails** there |
 | `github.com` | Is there a new HomeTube? | Each time it starts. On by default | Your address, and that HomeTube runs | Settings › General › **Tell me about new versions** |
-| `github.com` and GitHub's downloads | yt-dlp and its helper, used to play and download videos | At the first use, then once a week | Your address, and that yt-dlp is fetched | Settings › Advanced › **Check for yt-dlp updates automatically**. The first time it is always needed |
+| `github.com` and GitHub's downloads | yt-dlp and its helper, used to play and download videos | At the first start without a server or the first download, then once a week | Your address, and that yt-dlp is fetched | Settings › Advanced › **Check for yt-dlp updates automatically**. The first time it is always needed |
 | Discord, through its program on your computer | Shows what you watch on your profile | Off by default | The title, channel, thumbnail, time and a link with the video. Each can be turned off; without the title only that you watch something | Settings › General › **Discord** |
 
 You can enter other servers for SponsorBlock and DeArrow in Settings › Advanced.
@@ -59,7 +75,7 @@ You can enter other servers for SponsorBlock and DeArrow in Settings › Advance
 ### Installing and updating
 
 The installer gets HomeTube from GitHub, missing programs from your system's own package servers,
-and the server's three parts from `quay.io` and `docker.io`. They see your address and what is
+and, only if you want a server, its three parts from `quay.io` and `docker.io`. They see your address and what is
 fetched. If it has to compile HomeTube itself, it also asks `crates.io`, and `sh.rustup.rs` when there is
 no Rust that is new enough. Updating the server, or starting it for the first time from the app, asks the last two again.
 The proxy set in HomeTube doesn't cover this.

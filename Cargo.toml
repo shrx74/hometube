@@ -4,7 +4,7 @@ version = "0.3.2"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
-description = "A desktop video front end that talks to your own Invidious server"
+description = "A desktop app for watching YouTube without an account"
 
 [dependencies]
 eframe = { version = "0.38.1", features = ["glow"] }

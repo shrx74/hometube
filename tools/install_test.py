@@ -207,20 +207,20 @@ class Install(unittest.TestCase):
         self.both("install .*hometube.svg", done=["Downloading ready-made HomeTube"])
 
     def test_ctrl_c_while_setting_up_docker(self):
-        self.both("install -y docker-compose-plugin", done=["Installing HomeTube"])
+        self.both("install -y docker-compose-plugin", "--server", done=["Installing HomeTube"])
 
     def test_ctrl_c_while_joining_the_group(self):
-        self.both("groupadd", done=["Installing HomeTube"])
+        self.both("groupadd", "--server", done=["Installing HomeTube"])
 
     def test_ctrl_c_while_being_added_to_the_group_still_says_so(self):
         for how in ([], ["--verbose"]):
             with self.subTest(how=how):
                 (self.dir / "calls").write_text("")
                 (self.dir / "compose").unlink(missing_ok=True)
-                self.assertIn("added to the 'docker' group", self.stop_at("usermod", *how))
+                self.assertIn("added to the 'docker' group", self.stop_at("usermod", "--server", *how))
 
     def test_ctrl_c_while_starting_the_server(self):
-        self.both("docker compose .* up ", done=["Setting up Docker"])
+        self.both("docker compose .* up ", "--server", done=["Setting up Docker"])
 
     def test_ctrl_c_while_uninstalling(self):
         file = self.dir / "home/.local/share/hometube/invidious/docker-compose.yml"
@@ -244,12 +244,29 @@ class Install(unittest.TestCase):
             with self.subTest(how=how):
                 (self.dir / "calls").write_text("")
                 (self.dir / "compose").unlink(missing_ok=True)
-                self.start(*how)
+                self.start("--server", *how)
                 self.assertEqual(self.end(), 0, self.screen)
                 self.assertIn("Done. Open HomeTube", self.screen)
                 self.assertIn("usermod -aG docker kim", self.calls())
                 self.assertTrue((self.dir / "usr/bin/hometube").exists())
                 self.assertEqual(self.left(), [])
+
+    def test_a_server_is_only_set_up_for_those_who_want_one(self):
+        docker = lambda: [c for c in self.calls() if re.search("docker|usermod", c)]
+        self.start()
+        self.assertEqual(self.end(), 0, self.screen)
+        self.assertIn("Done. Open HomeTube", self.screen)
+        self.assertEqual(docker(), [])
+        # Somebody who has one from before gets the newest of that too, unless they say no.
+        file = self.dir / "home/.local/share/hometube/invidious/docker-compose.yml"
+        file.parent.mkdir(parents=True)
+        file.touch()
+        self.start("--no-server")
+        self.assertEqual(self.end(), 0, self.screen)
+        self.assertEqual(docker(), [])
+        self.start()
+        self.assertEqual(self.end(), 0, self.screen)
+        self.assertTrue([c for c in docker() if " up " in c], self.calls())
 
     def test_a_slow_connection_still_gets_the_ready_made_app(self):
         (self.dir / "slow-line").touch()
@@ -260,7 +277,7 @@ class Install(unittest.TestCase):
     def test_after_a_new_kernel_it_says_to_restart(self):
         (self.dir / "no-service").touch()
         (self.dir / "modules/9.9.9-newer").mkdir(parents=True)
-        self.start()
+        self.start("--server")
         self.assertEqual(self.end(), 0, self.screen)
         self.assertIn("Restart the computer", self.screen)
         self.assertNotIn("Starting Invidious server", self.screen)
@@ -270,7 +287,7 @@ class Install(unittest.TestCase):
         sudo = self.dir / "bin/sudo"
         fails = '#!/bin/bash\n[ "$1" = usermod ] && exit 10\n'
         sudo.write_text(sudo.read_text().replace("#!/bin/bash\n", fails, 1))
-        self.start()
+        self.start("--server")
         self.assertEqual(self.end(), 0, self.screen)
         self.assertNotIn("You were added", self.screen)
         self.assertIn("couldn't be added to the 'docker' group", self.screen)
@@ -318,7 +335,7 @@ class Install(unittest.TestCase):
     def test_a_dead_package_source_is_named_when_docker_fails(self):
         self.dead_source()
         (self.dir / "missing").write_text("docker")
-        self.start()
+        self.start("--server")
         self.assertEqual(self.end(), 0, self.screen)
         self.assertIn(GONE, self.screen.split("Worth knowing")[1])
 

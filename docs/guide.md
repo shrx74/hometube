@@ -34,6 +34,8 @@ Small things that are easy to miss.
   encrypted (XChaCha20-Poly1305, with a key made from your password by Argon2id). Nobody can open
   the library without it, so don't lose it. Downloaded videos, the list of downloads, and the names
   and pictures of profiles are not encrypted, and neither are backups you export.
+- **Where videos come from** (Settings › Privacy): YouTube directly, or an Invidious server of your
+  own. On another computer, a server keeps your internet address from YouTube.
 - **Proxy** (Settings › Advanced): covers HomeTube itself, **not the Invidious server on your own
   computer**. That one runs in Docker and asks YouTube for everything from your own address, also
   when a proxy is set.

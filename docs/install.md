@@ -20,10 +20,16 @@ What it does:
 2. Downloads the ready-made HomeTube app (x86_64). If unavailable, installs build tools and builds
    HomeTube from source using a temporary copy of Rust if yours is older than 1.96.
 3. Puts the app in `/usr/local/bin` and adds it to your app menu.
+
+Only with `--server`, or when the script or the app set up a server here before:
+
 4. Installs Docker if it's missing, and turns it on at startup.
 5. Adds you to the `docker` group, so the app can start and stop the server. Members of this group
    can effectively act as administrator on the computer.
 6. Starts Invidious in Docker, reachable only from your own computer on port 28473.
+
+You don't need a server: HomeTube gets videos from YouTube directly. You can also set one up later in
+the app, under **Video server**.
 
 You can [read the script](../install.sh) before running it.
 
@@ -32,12 +38,13 @@ You can [read the script](../install.sh) before running it.
 Options go after `bash -s --`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | bash -s -- --no-server
+curl -fsSL https://raw.githubusercontent.com/shrx74/hometube/main/install.sh | bash -s -- --server
 ```
 
 | Option | What it does |
 |---|---|
-| `--no-server` | Installs only the app, for example because you already have an Invidious server. Type its address in HomeTube, under **Server settings** |
+| `--server` | Also sets up Docker and an Invidious server on this computer. A new library then uses it |
+| `--no-server` | Updates only the app and leaves a server you have here as it is |
 | `--build` | Compiles HomeTube on your own computer instead of downloading it ready-made |
 | `--verbose` | Shows everything the script does |
 | `--uninstall` | Removes the app and stops its server. Your library stays |
@@ -48,10 +55,11 @@ For 64-bit Windows 10 or 11:
 
 1. Download and open
    **[HomeTube-Setup.exe](https://github.com/shrx74/hometube/releases/latest/download/HomeTube-Setup.exe)**.
-   Keep **Install Docker Desktop** ticked: Docker runs the Invidious server. Windows asks for
-   permission while it installs.
-2. Open Docker Desktop once and accept its terms. If it asks you to restart the computer, do that.
-3. Open HomeTube, go to **Server settings**, and start the server from there.
+   Windows asks for permission while it installs.
+2. Open HomeTube. There is nothing to set up.
+
+For a video server of your own, tick **Install Docker Desktop**, open that once and accept its terms,
+and restart the computer if it asks you to. Then start the server in HomeTube, under **Video server**.
 
 The Docker and ffmpeg options download them with `winget`, which comes with Windows. If that
 doesn't work, install [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
@@ -65,7 +73,7 @@ The Windows version is new and has had little testing on real computers. Please
 
 ## Update
 
-On Linux, run the install command again. It updates both the app and the server. On Windows,
+On Linux, run the install command again. It updates the app, and the server if there is one. On Windows,
 download and open the newest installer.
 
 HomeTube tells you when a new version is out (Settings › General). To install the code from your own
