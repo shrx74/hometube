@@ -172,6 +172,12 @@ pub enum Dialog {
     EditAccount(String),
     DeleteAccount(String),
     DeleteFile(PathBuf, String),
+    /// A new folder in this one, and what goes into it.
+    NewFolder(String, Option<Moving>),
+    RenameFolder(String),
+    /// With what to say about it.
+    DeleteFolder(String, String),
+    Move(Moving),
     Note(Box<crate::notes::Draft>),
     ClearStats,
     Password(crate::lock::PassDo),

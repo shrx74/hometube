@@ -93,6 +93,8 @@ pub enum DbOp {
     ClearHistory,
     UpsertLiked(Video, i64),
     DeleteLiked(String),
+    /// The one with this id is now this video, and keeps its place.
+    MoveLiked(String, Video),
     UpsertLater(Video, i64),
     DeleteLater(String),
     UpsertPlaylist {

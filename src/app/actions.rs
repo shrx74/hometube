@@ -177,6 +177,7 @@ impl App {
                         }
                     }
                 }
+                Act::Tidy(t) => self.tidy(ctx, t),
                 Act::DeleteFile(path) => {
                     let ask = downloads::delete_question(&self.download_root(), &path);
                     self.ask.dialog = Some(Dialog::DeleteFile(path, ask));
@@ -193,6 +194,7 @@ impl App {
         title: String,
         start: Option<f64>,
     ) {
+        self.find_moved(&mut video);
         // Without the server, a downloaded copy is as good as the original.
         if matches!(self.server.conn, Conn::Down(_)) {
             if let Some(i) = self.downloads.library.find(&video.id) {

@@ -38,6 +38,7 @@ PAGES = {
     "later": "later",
     "liked": "liked",
     "downloads": "downloads",
+    "folder": "downloads:Slow trips",
     "stats": "stats",
     "shorts": "shorts",
     "channel": CHANNEL,

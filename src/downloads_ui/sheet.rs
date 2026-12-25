@@ -13,6 +13,8 @@ pub struct Sheet {
     pub(super) remember: bool,
     pub skip_existing: bool,
     pub(super) problem: String,
+    /// The name being typed for one, once that was chosen.
+    pub(super) new_folder: Option<String>,
 }
 
 /// What was pressed at the bottom of the window.
@@ -27,13 +29,14 @@ impl Sheet {
         self.videos.len() == 1
     }
 
-    /// The folder for the playlist inside the download folder; empty for none of its own.
+    #[cfg(test)]
+    pub fn goes_to(&self) -> &str {
+        &self.opts.into
+    }
+
+    /// The folder for the playlist inside the download folder.
     fn folder(&self) -> String {
-        if self.opts.playlist_folder {
-            downloads::clean_name(&self.title)
-        } else {
-            String::new()
-        }
+        self.opts.folder_for(&self.title)
     }
 
     /// How many are left to download when `already` of them are here.
@@ -128,7 +131,7 @@ impl App {
                     );
                     ui.add_space(6.0);
                 }
-                self.sheet_folder(ui, width, &pal);
+                self.sheet_folder(ui, &mut s, width, &pal);
                 if !s.problem.is_empty() {
                     let (r, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
                     text(
@@ -192,7 +195,7 @@ impl App {
     }
 
     /// Where it goes, and a link to change that.
-    fn sheet_folder(&mut self, ui: &mut Ui, width: f32, pal: &Pal) {
+    fn sheet_folder(&mut self, ui: &mut Ui, s: &mut Sheet, width: f32, pal: &Pal) {
         let (r, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
         icon(
             ui.painter(),
@@ -209,15 +212,78 @@ impl App {
         let cr = Rect::from_min_size(pos2(r.right() - g.size().x, r.center().y - 10.0), g.size());
         ui.painter().galley(cr.min, g, pal.link);
         let change = hit(ui, cr.expand(6.0), "dl-change").button("Change the folder");
-        if change.clicked() {
-            self.change_download_folder(ui.ctx());
-        }
+        let root = self.download_root();
+        dropdown(&change, 300.0, pal, |ui| {
+            let library = &self.downloads.library;
+            let all = downloads::targets(&library.items(), &library.folders());
+            for to in [String::new()].into_iter().chain(all) {
+                let name = match to.as_str() {
+                    "" => "Downloads".to_string(),
+                    to => to.replace('/', " › "),
+                };
+                let ic = if to == s.opts.into {
+                    ICON_CHECK
+                } else {
+                    ICON_FOLDER.outlined()
+                };
+                if menu_item(ui, Some(ic), &name, pal) {
+                    s.opts.into = to;
+                }
+            }
+            let ic = Some(ICON_FOLDER_OPEN.outlined());
+            if menu_item(
+                ui,
+                Some(ICON_CREATE_NEW_FOLDER.outlined()),
+                "New folder",
+                pal,
+            ) {
+                s.new_folder = Some(String::new());
+            }
+            if menu_item(ui, ic, "Another place on this computer", pal) {
+                s.opts.into.clear();
+                self.change_download_folder(ui.ctx());
+            }
+        });
+        let there = match downloads::clean_folder(&s.opts.into) {
+            into if into.is_empty() => root.clone(),
+            into => root.join(into),
+        };
         text(
             ui.painter(),
             pos2(r.left() + 28.0, r.center().y - 10.0),
-            &downloads::short_path(&self.download_root()),
+            &downloads::short_path(&there),
             spec(regular(14.0), pal.sub, cr.left() - r.left() - 44.0, 1, 20.0),
         );
+        self.sheet_new_folder(ui, s, width, pal);
+    }
+
+    /// The field for a new folder. It is made at once, so that it can be chosen like the others.
+    fn sheet_new_folder(&mut self, ui: &mut Ui, s: &mut Sheet, width: f32, pal: &Pal) {
+        let Some(name) = &mut s.new_folder else {
+            return;
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+        let bw = pill_width(ui, true, "Create");
+        let area = Rect::from_min_size(r.min, vec2(width - bw - 12.0, 44.0));
+        let mut c = ui.new_child(UiBuilder::new().max_rect(area).id_salt("dl-new-folder"));
+        let f = text_field(&mut c, name, "Name of the new folder", area.width(), pal);
+        crate::focus::begin_in(&f);
+        let enter = f.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let ic = Some(ICON_CREATE_NEW_FOLDER.outlined());
+        let at = pos2(r.right() - bw, r.top() + 4.0);
+        let make = pill(ui, at, ic, "Create", Tone::Soft, pal).clicked();
+        if (make || enter) && !name.trim().is_empty() {
+            let root = self.download_root();
+            match downloads::new_folder(&root, &s.opts.into, name) {
+                Ok(to) => {
+                    s.opts.into = to;
+                    s.new_folder = None;
+                    s.problem.clear();
+                    self.downloads.library.look(&root, 0);
+                }
+                Err(e) => s.problem = e,
+            }
+        }
     }
 
     fn sheet_buttons(
@@ -325,6 +391,7 @@ mod tests {
             remember: false,
             skip_existing: true,
             problem: String::new(),
+            new_folder: None,
         }
     }
 

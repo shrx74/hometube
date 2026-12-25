@@ -157,6 +157,12 @@ pub struct Saving {
     pub list: Option<Fetch<Playlist>>,
     pub pick: Option<Fetch<PathBuf>>,
     pub update: Option<Fetch<String>>,
+    /// The files that are picked to be moved together, while they are.
+    pub picked: Option<std::collections::HashSet<PathBuf>>,
+    /// What is being dragged to another folder.
+    pub drag: Option<crate::widgets::Moving>,
+    /// The files the library was last compared with, for those that were moved.
+    pub followed: std::sync::Arc<Vec<crate::downloads::Item>>,
 }
 
 impl Saving {
@@ -168,6 +174,9 @@ impl Saving {
             list: None,
             pick: None,
             update: None,
+            picked: None,
+            drag: None,
+            followed: Default::default(),
         }
     }
 }

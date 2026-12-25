@@ -49,7 +49,30 @@ pub enum Route {
     Settings,
     Server,
     Downloads,
+    /// A folder inside the download folder.
+    Folder(String),
     Stats,
+}
+
+/// Downloads that go to another folder.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Moving {
+    Files(Vec<std::path::PathBuf>),
+    Folder(String),
+}
+
+/// What can be done with the folders in Downloads. They are named by their place in there.
+#[derive(Clone, Debug)]
+pub enum Tidy {
+    /// Ask for the name of a new one in this one.
+    New(String),
+    Rename(String),
+    Delete(String),
+    /// Get what isn't there of a playlist.
+    Missing(String),
+    /// Ask where these should go.
+    Move(Moving),
+    Put(Moving, String),
 }
 
 /// What the person asked for; carried out after the frame is drawn.
@@ -115,6 +138,7 @@ pub enum Act {
     Download(Vec<Video>, String),
     Reveal(std::path::PathBuf),
     DeleteFile(std::path::PathBuf),
+    Tidy(Tidy),
 }
 
 pub fn play(video: &Video) -> Act {

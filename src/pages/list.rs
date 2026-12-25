@@ -531,7 +531,7 @@ impl App {
         let mut out = Vec::new();
         if !videos.is_empty() {
             let folder = crate::downloads::clean_name(&sheet.title);
-            let saved = self.downloads.library.saved_in_folder(&folder, videos);
+            let saved = self.downloads.library.saved_as(&folder, videos);
             let (ic, label) = download_label(videos.len(), saved);
             out.push(button(ICON_PLAY_ARROW, "Play all".into(), Does::Play));
             out.push(button(ICON_SHUFFLE, "Shuffle".into(), Does::Shuffle));

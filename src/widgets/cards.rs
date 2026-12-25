@@ -268,7 +268,7 @@ pub fn video_grid(ui: &mut Ui, cx: &mut Cx, videos: &[&Video]) {
 }
 
 /// Makes room for `total` cards, and has those drawn that are on screen.
-fn cells(
+pub fn cells(
     ui: &mut Ui,
     cx: &mut Cx,
     total: usize,

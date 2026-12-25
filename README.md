@@ -46,7 +46,7 @@ It is a native app written in Rust, not a website in a window. Videos play throu
   videos.
 - **Bring your things.** Channels, playlists and watch history from YouTube, FreeTube and others
   [come along](docs/import.md).
-- **Downloads.** Keep videos, playlists, a part of a video or only the sound.
+- **Downloads.** Keep videos, playlists, a part of a video or only the sound, in folders of your own.
 - **Notes.** Save a video for later and write down why, down to the second.
 - **Profiles.** Separate subscriptions, history and settings for everyone who shares the computer.
 - **Password.** Keeps your whole library encrypted, and can lock by itself.

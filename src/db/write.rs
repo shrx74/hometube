@@ -43,6 +43,11 @@ pub(super) fn apply_op(conn: &mut Connection, op: &DbOp) -> rusqlite::Result<()>
         DbOp::ClearHistory => wipe(conn, "DELETE FROM history; DELETE FROM searches;"),
         DbOp::UpsertLiked(v, now) => put_liked(conn, v, *now),
         DbOp::DeleteLiked(id) => run(conn, "DELETE FROM liked WHERE video_id = ?1", [id]),
+        DbOp::MoveLiked(old, v) => run(
+            conn,
+            "UPDATE OR REPLACE liked SET video_id = ?1, video_json = ?2 WHERE video_id = ?3",
+            params![v.id, json(v)?, old],
+        ),
         DbOp::UpsertLater(v, now) => put_later(conn, v, *now),
         DbOp::DeleteLater(id) => run(conn, "DELETE FROM watch_later WHERE video_id = ?1", [id]),
         DbOp::ReplaceLater(videos) => replace_later(conn, videos),

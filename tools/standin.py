@@ -360,13 +360,19 @@ def library(folder, port, big=False, settings=None):
 
 
 def downloads(folder):
-    """Two finished downloads for that library."""
+    """Finished downloads for that library: two single ones, a playlist and a folder."""
     make_media()
     there = os.path.join(folder, "downloads")
-    os.makedirs(there, exist_ok=True)
-    for name, file in (("Night train to the coast.mp4", "v360.mp4"), ("Rain sounds.m4a", "a.m4a")):
-        shutil.copy(os.path.join(MEDIA, file), os.path.join(there, name))
-        os.utime(os.path.join(there, name), (NOW - 9000, NOW - 9000))
+    trips = [f"Slow trips/{n:02} - {name}/{name} [demo{n:07}].mp4" for n, name in enumerate(("The first bridge", "Fog", "Home again"), 1)]
+    for name in ["Night train to the coast.mp4", "Rain sounds.m4a", *trips, "For the kids/Paper boats.mp4"]:
+        path = os.path.join(there, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.copy(os.path.join(MEDIA, "a.m4a" if name.endswith("m4a") else "v360.mp4"), path)
+        os.utime(path, (NOW - 9000, NOW - 9000))
+    wanted = [{"id": f"demo{n:07}"} for n in range(1, 6)]
+    for at, note in (("Slow trips", {"videos": wanted}), ("For the kids", {"own": True})):
+        with open(os.path.join(there, at, ".hometube-folder"), "w") as f:
+            json.dump(note, f)
 
 
 class Server(ThreadingHTTPServer):

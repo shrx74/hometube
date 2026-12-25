@@ -1,6 +1,7 @@
 //! The Downloads tab, the window that asks how to save a video, and its part of the settings.
 
 mod choices;
+mod folders;
 mod jobs;
 mod page;
 mod settings;
@@ -18,9 +19,11 @@ use crate::util::*;
 use crate::widgets::*;
 use eframe::egui::{self, pos2, vec2, Id, Rect, Sense, Stroke, Ui, UiBuilder};
 use egui_material_icons::{icons::*, MaterialIcon};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use choices::{options_form, Row};
+pub use folders::folder_route;
 pub use sheet::Sheet;
 
 fn can_be_saved(v: &Video) -> bool {
@@ -53,7 +56,14 @@ impl App {
             self.toast("Live and upcoming videos can't be downloaded yet");
             return;
         }
-        let opts = self.store.data.settings.dl.clone();
+        let mut opts = self.store.data.settings.dl.clone();
+        if !self
+            .download_root()
+            .join(downloads::clean_folder(&opts.into))
+            .is_dir()
+        {
+            opts.into.clear();
+        }
         if !self.store.data.settings.dl_ask {
             self.start_downloads(videos, opts, &title, true);
             return;
@@ -73,6 +83,7 @@ impl App {
             remember: false,
             skip_existing: true,
             problem: String::new(),
+            new_folder: None,
         });
     }
 
@@ -101,7 +112,8 @@ impl App {
         let Some(v) = videos.into_iter().next() else {
             return;
         };
-        match self.downloads.add(v, opts, root, "") {
+        let into = opts.into.clone();
+        match self.downloads.add(v, opts, root, &into) {
             Ok(()) => self.toast("Download started. See it in Downloads"),
             Err(e) => self.toast(&e),
         }
@@ -126,6 +138,16 @@ impl App {
                     self.toast(&format!("{name} didn't download. See Downloads"));
                 }
             }
+        }
+        // Files may have been moved while another profile was open.
+        let items = self.downloads.library.items();
+        if !std::sync::Arc::ptr_eq(&items, &self.saving.followed) {
+            let there: HashSet<&str> = items.iter().map(|i| &*i.video.id).collect();
+            let gone = self.store.files().any(|id| !there.contains(id));
+            if gone {
+                self.follow_moved();
+            }
+            self.saving.followed = items;
         }
         if let Some(r) = self.saving.pick.as_ref().and_then(|p| p.take()) {
             self.saving.pick = None;

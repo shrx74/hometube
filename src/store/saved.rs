@@ -250,6 +250,77 @@ impl Store {
         }
     }
 
+    /// The ids of every file on this computer that the library knows.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        let d = &self.data;
+        let lists = d.lists.iter().flat_map(|l| &l.videos);
+        let videos = d.history.iter().map(|h| &h.video).chain(lists);
+        let ids = videos.chain(&d.later).chain(&d.liked).map(|v| &*v.id);
+        ids.chain(d.notes.iter().map(|n| &*n.video))
+            .filter(|id| id.starts_with(crate::downloads::FILE))
+    }
+
+    /// Downloads that were moved keep their place in the history, the playlists and the notes.
+    /// `now` says where one is, if that isn't where its id says.
+    pub fn follow_moved(&mut self, now: impl Fn(&str) -> Option<String>) {
+        let file = |id: &str| id.starts_with(crate::downloads::FILE);
+        let new = |v: &Video| file(&v.id).then(|| now(&v.id)).flatten();
+        let changed = self.data.history.iter().any(|h| new(&h.video).is_some());
+        let seen = self.data.history.iter().filter(|_| changed).cloned();
+        let seen: Vec<Seen> = seen.collect();
+        let seen = seen.into_iter().map(|mut h| {
+            if let Some(id) = new(&h.video) {
+                let old = std::mem::replace(&mut h.video.id, id);
+                // First the new one: broken off here, there are two and none is lost.
+                let newer = self.data.history.find(&h.video.id);
+                if newer.is_none_or(|n| n.at < h.at) {
+                    self.db.send(DbOp::UpsertHistory(h.clone()));
+                }
+                self.db.send(DbOp::DeleteHistory(old));
+            }
+            h
+        });
+        let mut seen: Vec<Seen> = seen.collect();
+        if changed {
+            seen.sort_by_key(|h| std::cmp::Reverse(h.at));
+            self.data.history = seen.into();
+        }
+        for n in &mut self.data.notes {
+            if let Some(id) = file(&n.video).then(|| now(&n.video)).flatten() {
+                n.video = id;
+                self.db.send(DbOp::UpsertNote(n.clone()));
+            }
+        }
+        let follow = |all: &mut Vec<Video>| {
+            let mut any = false;
+            for v in all {
+                if let Some(id) = new(v) {
+                    v.id = id;
+                    any = true;
+                }
+            }
+            any
+        };
+        if follow(&mut self.data.later) {
+            self.db.send(DbOp::ReplaceLater(self.data.later.clone()));
+        }
+        for l in &mut self.data.lists {
+            if follow(&mut l.videos) {
+                self.db.send(DbOp::ReplacePlaylistItems {
+                    playlist_id: l.id.clone(),
+                    videos: l.videos.clone(),
+                    now: crate::util::now(),
+                });
+            }
+        }
+        for v in &mut self.data.liked {
+            if let Some(id) = new(v) {
+                let old = std::mem::replace(&mut v.id, id);
+                self.db.send(DbOp::MoveLiked(old, v.clone()));
+            }
+        }
+    }
+
     pub fn delete_list(&mut self, id: &str) {
         self.data.lists.retain(|l| l.id != id);
         self.db.send(DbOp::DeletePlaylist(id.into()));

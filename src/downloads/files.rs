@@ -1,6 +1,7 @@
 //! Files: moving a finished download to its place, naming and deleting.
 
 use super::answers::{chapters_of, first_text, friendly, lines_of, whole};
+use super::folders::{clean_folder, remove_empty};
 use super::library::{is_audio, is_kind, is_media, measure, record_name, short_path, Record};
 use super::options::DlOptions;
 use super::queue::Job;
@@ -276,7 +277,7 @@ pub(super) fn finish(job: &Job, info: &Value, work: &Path) -> Result<String, Str
     } else {
         format!("{name}.{kind}")
     };
-    let mut base = job.root.join(clean_name(&job.folder));
+    let mut base = job.root.join(clean_folder(&job.folder));
     base.extend(inside.parent());
     let dir = free_folder(&base, &folder_for(job, &name), &file);
     fs::create_dir_all(&dir).map_err(|e| friendly(&e.to_string()))?;
@@ -332,7 +333,7 @@ pub fn path_inside(root: &Path, path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn is_link(path: &Path) -> bool {
+pub(super) fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
@@ -454,7 +455,7 @@ pub fn delete(root: &Path, path: &Path) -> Result<(), String> {
             .may_fail("a note about a file that is gone is never shown");
         // The video's own folder and the playlist's. One that isn't empty can't be removed.
         for dir in video.ancestors().skip(1).take(2) {
-            if dir == root || !dir.starts_with(&root) || fs::remove_dir(dir).is_err() {
+            if dir == root || !dir.starts_with(&root) || !remove_empty(dir, false) {
                 break;
             }
         }

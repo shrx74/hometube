@@ -379,6 +379,8 @@ fn video_choices(
         }
         let show = Act::Reveal(path.into());
         add(ICON_FOLDER_OPEN.outlined(), "Show in folder", show);
+        let to = Act::Tidy(Tidy::Move(Moving::Files(vec![path.into()])));
+        add(ICON_DRIVE_FILE_MOVE.outlined(), "Move to folder", to);
         let delete = Act::DeleteFile(path.into());
         add(ICON_DELETE.outlined(), "Delete file", delete);
     }

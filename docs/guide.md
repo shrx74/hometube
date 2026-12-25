@@ -44,3 +44,14 @@ Small things that are easy to miss.
   the video on Invidious.
 - **Privacy**: [PRIVACY.md](../PRIVACY.md) lists who is contacted, when, what they learn, and how to turn
   it off.
+
+## Folders for downloads
+
+**Downloads** shows playlists as folders. You can make your own with **New folder**, and move videos and
+folders with the three dots, by dragging, or several at once with **Select**. They are real folders in
+your download folder. Where you stopped in a video, playlists and notes stay with it when you move it in
+HomeTube. In a file manager, move only what you don't need that for.
+
+A playlist you downloaded can fetch videos that are missing: open its folder and press **Get what is
+missing**. Playlists from before this version don't know what belongs to them until you download them
+once more.

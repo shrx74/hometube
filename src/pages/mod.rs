@@ -221,7 +221,8 @@ impl App {
             }
             Route::Settings => self.settings_view(ui),
             Route::Server => self.server_page(ui),
-            Route::Downloads => self.downloads_page(ui),
+            Route::Downloads => self.downloads_page(ui, ""),
+            Route::Folder(at) => self.downloads_page(ui, &at),
             Route::Stats => self.stats_page(ui),
         }
     }
@@ -330,6 +331,7 @@ mod tests {
             Route::Later,
             Route::List("L1".into()),
             Route::Downloads,
+            Route::Folder("Trips".into()),
             Route::Settings,
         ] {
             assert!(!needs_server(&r), "{r:?}");

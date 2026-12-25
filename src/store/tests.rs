@@ -1433,3 +1433,51 @@ fn a_library_put_aside_can_be_read_without_the_password_again() {
     assert!(raw.starts_with(b"SQLite format 3"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_moved_download_keeps_its_place_everywhere() {
+    let dir = std::env::temp_dir().join(format!("hometube-moved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let v = |id: &str| Video {
+        id: id.into(),
+        length: 1000,
+        ..Default::default()
+    };
+    let (old, new) = ("file:/d/one.mp4", "file:/d/Mine/one.mp4");
+    let mut s = Store::open(&dir, false, None);
+    for (n, x) in [old, "aaaaaaaaaaa", "file:/d/two.mp4"]
+        .into_iter()
+        .enumerate()
+    {
+        s.saw(&v(x), 100.0);
+        s.db.send(DbOp::UpsertLiked(v(x), 10 - n as i64));
+        s.data.liked.push(v(x));
+        s.data.later.push(v(x));
+    }
+    s.db.send(DbOp::ReplaceLater(s.data.later.clone()));
+    let list = s.new_list("Mine", Some(&v(old)));
+    s.data.notes.push(Note {
+        id: "n".into(),
+        video: old.into(),
+        text: "Good part".into(),
+        ..Default::default()
+    });
+    s.db.send(DbOp::UpsertNote(s.data.notes[0].clone()));
+    s.follow_moved(|id| (id == old).then(|| new.into()));
+    assert!(s.flushed());
+    drop(s);
+    let s = Store::open(&dir, false, None);
+    assert_eq!(s.resume_at(&v(new)), 100.0);
+    assert!(s.data.history.find(old).is_none() && s.data.history.len() == 3);
+    assert_eq!(s.data.notes[0].video, new);
+    let ids = |all: &[Video]| -> Vec<String> { all.iter().map(|v| v.id.clone()).collect() };
+    let want = [new, "aaaaaaaaaaa", "file:/d/two.mp4"];
+    assert_eq!(
+        (ids(&s.data.later), ids(&s.data.liked)),
+        (want.map(String::from).into(), want.map(String::from).into())
+    );
+    let l = s.data.lists.iter().find(|l| l.id == list).unwrap();
+    assert_eq!(ids(&l.videos), [new]);
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -451,6 +451,159 @@ mod tests {
         );
     }
 
+    /// Making folders and moving things into them: from the menu, by dragging and several at once.
+    #[test]
+    fn downloads_go_into_folders() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let root = r.app.download_root();
+        for f in [
+            "Trips/01 - Start/Start.mp4",
+            "Trips/02 - End/End.mp4",
+            "Loose.mp4",
+            "Other.mp4",
+        ] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), f).unwrap();
+        }
+        let id = |f: &str| format!("{}{}", crate::downloads::FILE, root.join(f).display());
+        let loose = crate::api::Video {
+            id: id("Loose.mp4"),
+            length: 1000,
+            ..Default::default()
+        };
+        r.app.store.saw(&loose, 400.0);
+        r.app.downloads.library.look(&root, 0);
+        r.go(Route::Downloads);
+        r.until("the folder is there", |r| r.find("Trips").is_some());
+        assert!(r.find("Loose").is_some() && r.find("Start").is_none());
+        assert!(nameless(&r).is_empty(), "{:?}", nameless(&r));
+
+        r.press("New folder");
+        r.write("Mine");
+        r.press("Create");
+        r.until("it is made", |r| {
+            r.find("Mine").is_some() && r.app.ask.dialog.is_none()
+        });
+        r.press("More for Loose");
+        r.press("Move to folder");
+        assert!(nameless(&r).is_empty(), "{:?}", nameless(&r));
+        let line = r
+            .things
+            .iter()
+            .find(|t| t.name == "Mine" && t.role == Role::MenuItem);
+        let at = line.expect("a line for the folder").rect.center();
+        r.click(at);
+        r.until("it is gone from here", |r| r.find("Loose").is_none());
+        let new = crate::api::Video {
+            id: id("Mine/Loose.mp4"),
+            ..loose.clone()
+        };
+        assert_eq!(
+            r.app.store.resume_at(&new),
+            400.0,
+            "it goes on where it was left"
+        );
+        // The old address, from a tab or a playlist, still opens it.
+        let mut old = loose;
+        assert!(r.app.find_moved(&mut old) && old.id == new.id);
+
+        // One folder dragged onto the other.
+        let place = |r: &Robot, name: &str| r.find(name).unwrap().rect.center();
+        let (from, to) = (place(&r, "Trips"), place(&r, "Mine"));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        r.frame(vec![Event::PointerMoved(from)]);
+        r.frame(vec![button(from, true)]);
+        for part in [0.2, 0.6, 1.0] {
+            r.frame(vec![Event::PointerMoved(from.lerp(to, part))]);
+        }
+        r.frame(vec![button(to, false)]);
+        r.until("it went in", |r| r.find("Trips").is_none());
+        assert!(root.join("Mine/Trips/02 - End/End.mp4").is_file());
+
+        r.go(Route::Folder("Mine".into()));
+        r.until("the folder shows what is in it", |r| {
+            r.find("Trips").is_some()
+        });
+        r.press("Rename");
+        r.press("Folder name");
+        r.write("!");
+        r.press("Save");
+        r.until(
+            "the page goes along",
+            |r| matches!(&r.app.tabs.now.route, Some(Route::Folder(f)) if f != "Mine"),
+        );
+        let Some(Route::Folder(name)) = r.app.tabs.now.route.clone() else {
+            unreachable!()
+        };
+        r.go(Route::Folder(format!("{name}/Trips")));
+        r.until("in order", |r| {
+            r.find("Play all").is_some() && r.find("Start").is_some()
+        });
+        let (a, b) = (place(&r, "Start"), place(&r, "End"));
+        assert!(a.x < b.x || a.y < b.y, "in its own order");
+        assert!(nameless(&r).is_empty(), "{:?}", nameless(&r));
+
+        // Several at once, back to the top.
+        r.press("Select");
+        for name in ["Start", "End"] {
+            let tick = r
+                .things
+                .iter()
+                .find(|t| t.name == name && t.role == Role::CheckBox);
+            let at = tick.expect(name).rect.center();
+            r.click(at);
+        }
+        r.press("Move 2 videos");
+        let all: Vec<_> = r
+            .things
+            .iter()
+            .filter(|t| t.name == "Downloads" && t.role == Role::MenuItem)
+            .collect();
+        let at = all.last().expect("a line for the top").rect.center();
+        r.click(at);
+        r.go(Route::Downloads);
+        r.until("they are here", |r| {
+            r.find("Start").is_some() && r.find("End").is_some()
+        });
+        assert_eq!(r.app.downloads.library.items().len(), 4);
+    }
+
+    #[test]
+    fn a_download_can_go_into_a_new_folder() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let v = r.app.store.data.later[0].clone();
+        r.app
+            .acts
+            .push(Act::Download(vec![v.clone()], String::new()));
+        r.frames(6);
+        r.press("Change the folder");
+        r.press("New folder");
+        r.write("Mine");
+        r.press("Create");
+        let sheet = |r: &Robot| r.app.saving.sheet.as_ref().map(|s| s.goes_to().to_string());
+        assert_eq!(sheet(&r).as_deref(), Some("Mine"));
+        assert!(nameless(&r).is_empty(), "{:?}", nameless(&r));
+        assert!(r.app.download_root().join("Mine").is_dir());
+        // Remembered, but not once the folder is gone.
+        r.app.saving.sheet = None;
+        r.app.store.data.settings.dl.into = "Mine".into();
+        r.app
+            .acts
+            .push(Act::Download(vec![v.clone()], String::new()));
+        r.frames(6);
+        assert_eq!(sheet(&r).as_deref(), Some("Mine"));
+        r.app.saving.sheet = None;
+        std::fs::remove_dir_all(r.app.download_root().join("Mine")).unwrap();
+        r.app.acts.push(Act::Download(vec![v], String::new()));
+        r.frames(6);
+        assert_eq!(sheet(&r).as_deref(), Some(""));
+    }
+
     #[test]
     fn one_press_moves_a_video_one_place() {
         let mut r = Robot::with(Mood::Fine, |app| {

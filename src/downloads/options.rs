@@ -1,5 +1,7 @@
 //! What can be chosen for a download, and how yt-dlp is told.
 
+use super::files::clean_name;
+use super::folders::{clean_folder, join};
 use crate::sponsor::{KINDS, SKIP};
 use crate::store::Settings;
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,9 @@ pub struct DlOptions {
     pub naming: u8,
     pub channel_folder: bool,
     pub playlist_folder: bool,
+    /// The person's own folder inside the download folder that things go to.
+    #[serde(default)]
+    pub into: String,
     // Only for one download, never remembered.
     #[serde(skip)]
     pub from: String,
@@ -69,6 +74,7 @@ impl Default for DlOptions {
             naming: 0,
             channel_folder: false,
             playlist_folder: true,
+            into: String::new(),
             from: String::new(),
             to: String::new(),
             exact: String::new(),
@@ -77,6 +83,15 @@ impl Default for DlOptions {
 }
 
 impl DlOptions {
+    /// The folder a playlist of this name goes to, inside the download folder.
+    pub fn folder_for(&self, title: &str) -> String {
+        let into = clean_folder(&self.into);
+        match clean_name(title) {
+            own if self.playlist_folder && !own.is_empty() => join(&into, &own),
+            _ => into,
+        }
+    }
+
     /// "0:10" to "1:30", or what is wrong with it.
     pub fn clip(&self) -> Result<Option<(f64, Option<f64>)>, String> {
         let read = |s: &str, name: &str| match s.trim() {

@@ -2,6 +2,7 @@
 //! method in one of the files below.
 
 mod bring;
+mod folders;
 mod library;
 mod lists;
 mod profiles;
@@ -88,6 +89,10 @@ impl App {
             Dialog::NewAccount => self.ask_new_account(ui),
             Dialog::EditAccount(id) => self.ask_edit_account(ui, id),
             Dialog::DeleteFile(path, ask) => self.ask_delete_file(ui, path, ask),
+            Dialog::NewFolder(at, what) => self.ask_new_folder(ui, at, what.as_ref()),
+            Dialog::RenameFolder(at) => self.ask_rename_folder(ui, at),
+            Dialog::DeleteFolder(at, ask) => self.ask_delete_folder(ui, at, ask),
+            Dialog::Move(what) => self.ask_move(ui, what),
             Dialog::DeleteAccount(id) => self.ask_delete_account(ui, id),
         }
     }

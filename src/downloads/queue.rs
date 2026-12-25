@@ -4,9 +4,8 @@ use super::answers::{
     captions_of, ffmpeg_tries_again, first_text, friendly, last_error, left_out,
     parse_ytdlp_details, previews_of, read_probe, stage_name, Probe, PIECE_MISSING,
 };
-use super::files::{
-    as_asked, clean_name, clear_half_made, clear_work, finish, hide, in_pieces, work_dir,
-};
+use super::files::{as_asked, clear_half_made, clear_work, finish, hide, in_pieces, work_dir};
+use super::folders::{clean_folder, last, missing, note_playlist, Folder};
 use super::library::{is_kind, Library};
 use super::options::{arguments, way_out, DlOptions, Rules};
 use super::tools::{has_ffmpeg, stop, Tools};
@@ -93,7 +92,7 @@ impl Job {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Batch {
     pub id: u64,
     pub title: String,
@@ -513,7 +512,7 @@ impl Downloads {
             let mut q = self.q.lock();
             let id = q.next_id();
             q.jobs
-                .push(Job::new(id, video, opts, root, clean_name(folder)));
+                .push(Job::new(id, video, opts, root, clean_folder(folder)));
         }
         self.remember();
         self.pump();
@@ -531,20 +530,15 @@ impl Downloads {
         if !self.allowed {
             return Ok(BatchSummary::default());
         }
-        let folder = if opts.playlist_folder && !title.trim().is_empty() {
-            clean_name(title)
-        } else {
-            String::new()
-        };
-        let valid: Vec<Video> = videos
+        let folder = opts.folder_for(title);
+        let all: Vec<Video> = videos
             .into_iter()
             .filter(|v| crate::util::is_id(&v.id))
             .collect();
-        let total = valid.len();
-        let index_width = total.to_string().len().max(2);
+        let total = all.len();
         let mut skipped = 0usize;
         let mut candidates = Vec::new();
-        for (i, v) in valid.into_iter().enumerate() {
+        for (i, v) in all.iter().cloned().enumerate() {
             let track_num = i + 1;
             if skip_existing && self.library.find_in_folder(&folder, &v.id).is_some() {
                 skipped += 1;
@@ -552,14 +546,70 @@ impl Downloads {
             }
             candidates.push((track_num, v));
         }
+        if opts.playlist_folder && !title.trim().is_empty() {
+            note_playlist(&root, &folder, &all);
+        }
+        let title = match title.trim() {
+            "" => "Playlist",
+            t => t,
+        };
+        let batch = Batch {
+            title: title.into(),
+            folder,
+            root,
+            total,
+            skipped,
+            ..Default::default()
+        };
+        Ok(self.add_numbered(batch, candidates, opts, skip_existing))
+    }
+
+    /// Gets what isn't there of a playlist that was downloaded before.
+    pub fn add_missing(&self, folder: &Folder, opts: DlOptions, root: PathBuf) -> BatchSummary {
+        if !self.allowed {
+            return BatchSummary::default();
+        }
+        let gone = missing(folder, &self.library.items());
+        let total = folder.videos.len();
+        let batch = Batch {
+            title: last(&folder.path).into(),
+            folder: folder.path.clone(),
+            root,
+            total,
+            skipped: total - gone.len(),
+            ..Default::default()
+        };
+        self.add_numbered(batch, gone, opts, true)
+    }
+
+    /// Whether something is still on its way into this folder.
+    pub fn busy_in(&self, root: &Path, folder: &str) -> bool {
+        let below = |j: &Job| format!("{}/", j.folder).starts_with(&format!("{folder}/"));
+        self.q
+            .lock()
+            .jobs
+            .iter()
+            .any(|j| j.root == root && below(j))
+    }
+
+    /// Queues the videos of a playlist with their numbers in it.
+    fn add_numbered(
+        &self,
+        batch: Batch,
+        candidates: Vec<(usize, Video)>,
+        opts: DlOptions,
+        skip_queued: bool,
+    ) -> BatchSummary {
+        let mut skipped = batch.skipped;
+        let index_width = batch.total.to_string().len().max(2);
         let queued = {
             let mut q = self.q.lock();
             let mut to_add = Vec::new();
             for (track_num, v) in candidates {
-                if skip_existing
+                if skip_queued
                     && q.jobs
                         .iter()
-                        .any(|j| j.video.id == v.id && j.folder == folder)
+                        .any(|j| j.video.id == v.id && j.folder == batch.folder)
                 {
                     skipped += 1;
                     continue;
@@ -567,26 +617,15 @@ impl Downloads {
                 to_add.push((track_num, v));
             }
             if to_add.is_empty() {
-                return Ok(BatchSummary { queued: 0, skipped });
+                return BatchSummary { queued: 0, skipped };
             }
             let batch_id = q.next_id();
             let queued = to_add.len();
-            let batch_title = {
-                let t = title.trim();
-                if t.is_empty() {
-                    "Playlist".to_string()
-                } else {
-                    t.to_string()
-                }
-            };
+            let (root, folder) = (batch.root.clone(), batch.folder.clone());
             q.batches.push(Batch {
                 id: batch_id,
-                title: batch_title,
-                folder: folder.clone(),
-                root: root.clone(),
-                total,
-                done: 0,
                 skipped,
+                ..batch
             });
             for (track_num, video) in to_add {
                 let id = q.next_id();
@@ -601,7 +640,7 @@ impl Downloads {
         };
         self.remember();
         self.pump();
-        Ok(BatchSummary { queued, skipped })
+        BatchSummary { queued, skipped }
     }
 
     pub fn pause(&self, id: u64) {

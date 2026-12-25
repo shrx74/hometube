@@ -5,6 +5,7 @@
 
 mod answers;
 mod files;
+mod folders;
 mod library;
 mod options;
 mod queue;
@@ -13,6 +14,11 @@ mod tools;
 pub use answers::{bytes_text, Probe};
 pub use files::{
     choose_folder, clean_name, default_folder, delete, delete_question, path_inside, reveal,
+};
+pub use folders::{
+    below, clean_folder, delete_folder, depth, inside, join, last, missing, move_folder,
+    move_video, new_folder, number, order, parent, rename_folder, targets, Card, Finder, Folder,
+    OWN,
 };
 pub use library::{
     cover_in, is_audio, local_details, local_path, online, real_id, short_path, Item,

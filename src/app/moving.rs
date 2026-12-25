@@ -38,7 +38,8 @@ impl App {
             "playlists" => Route::Playlists,
             "later" => Route::Later,
             "liked" => Route::Liked,
-            "downloads" => Route::Downloads,
+            "downloads" if rest.is_empty() => Route::Downloads,
+            "downloads" => Route::Folder(rest.into()),
             "stats" => Route::Stats,
             "settings" => {
                 self.prefs.tab = settings_part(rest);

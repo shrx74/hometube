@@ -2,6 +2,7 @@
 
 use super::answers::bytes_text;
 use super::files::{path_inside, sidecars};
+use super::folders::{Folder, DEEP};
 use super::tools::{find_program, quiet};
 use super::{AUDIO_KINDS, FILE, HIDDEN, VIDEO_KINDS};
 use crate::api::{Caption, Details, Quality, Video};
@@ -41,13 +42,15 @@ pub(super) fn record_name(file: &str) -> String {
 }
 
 impl Record {
-    pub(super) fn save(&self, root: &Path) {
+    pub(super) fn write(&self, root: &Path) -> std::io::Result<()> {
         let dir = root.join(HIDDEN).join("info");
-        fs::create_dir_all(&dir).may_fail("writing the note there then fails as well");
-        if let Ok(b) = serde_json::to_vec(self) {
-            fs::write(dir.join(record_name(&self.file)), b)
-                .may_fail("the video is there without it, only with less known about it");
-        }
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(record_name(&self.file)), serde_json::to_vec(self)?)
+    }
+
+    pub(super) fn save(&self, root: &Path) {
+        self.write(root)
+            .may_fail("the video is there without it, only with less known about it");
     }
 
     /// What the app wrote down about a file at this very place, if it made it.
@@ -105,6 +108,7 @@ impl Item {
 pub(super) struct Shelf {
     pub(super) root: PathBuf,
     items: Arc<Vec<Item>>,
+    folders: Arc<Vec<Folder>>,
     loaded: bool,
     busy: bool,
     again: bool,
@@ -129,6 +133,11 @@ impl Library {
 
     pub fn items(&self) -> Arc<Vec<Item>> {
         self.shelf.lock().items.clone()
+    }
+
+    /// The folders that are more than the place of one video.
+    pub fn folders(&self) -> Arc<Vec<Folder>> {
+        self.shelf.lock().folders.clone()
     }
 
     pub fn loaded(&self) -> bool {
@@ -179,6 +188,19 @@ impl Library {
         videos.iter().filter(|v| have.contains(&*v.id)).count()
     }
 
+    /// How many of them are in a playlist's folder of this name, wherever that was put.
+    pub fn saved_as(&self, name: &str, videos: &[Video]) -> usize {
+        let part = format!("/{name}/");
+        let items = self.items();
+        let there = |i: &&Item| format!("/{}/", i.folder).contains(&part);
+        let have: HashSet<&str> = items
+            .iter()
+            .filter(there)
+            .filter_map(|i| i.yt_id.as_deref())
+            .collect();
+        videos.iter().filter(|v| have.contains(&*v.id)).count()
+    }
+
     pub fn yt_id_for(&self, id: &str) -> Option<String> {
         if crate::util::is_id(id) {
             return Some(id.to_string());
@@ -196,6 +218,7 @@ impl Library {
         if s.root != root {
             s.root = root.into();
             s.items = Arc::default();
+            s.folders = Arc::default();
             s.loaded = false;
             s.at = None;
         }
@@ -217,7 +240,13 @@ impl Library {
                 s.again = false;
                 (s.root.clone(), s.measured.clone())
             };
-            let (mut items, unknown) = scan(&root, &known);
+            let (mut items, unknown, folders) = look_through(&root, &known);
+            {
+                let mut s = me.shelf.lock();
+                if s.root == root {
+                    s.folders = Arc::new(folders);
+                }
+            }
             me.put(&root, items.clone());
             // Then the slower part: asking the files themselves.
             if !unknown.is_empty() && find_program("ffprobe").is_some() {
@@ -278,11 +307,21 @@ pub fn short_path(p: &Path) -> String {
     }
 }
 
-/// Everything playable in the folder, newest first, and which entries still need measuring.
+#[cfg(test)]
 pub(super) fn scan(
     root: &Path,
     known: &HashMap<(PathBuf, u64, i64), Measure>,
 ) -> (Vec<Item>, Vec<usize>) {
+    let (items, unknown, _) = look_through(root, known);
+    (items, unknown)
+}
+
+/// Everything playable in the folder, newest first, which entries still need measuring, and the
+/// folders with a note in them.
+pub(super) fn look_through(
+    root: &Path,
+    known: &HashMap<(PathBuf, u64, i64), Measure>,
+) -> (Vec<Item>, Vec<usize>, Vec<Folder>) {
     let mut records: HashMap<String, Record> = HashMap::new();
     for f in fs::read_dir(root.join(HIDDEN).join("info"))
         .into_iter()
@@ -297,9 +336,14 @@ pub(super) fn scan(
         }
     }
     let by_id: HashMap<&str, &Record> = records.values().map(|r| (&*r.video.id, r)).collect();
-    let mut items = Vec::new();
+    let (mut items, mut folders) = (Vec::new(), Vec::new());
     let mut dirs = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = dirs.pop() {
+        let own = dir.strip_prefix(root).unwrap_or(&dir);
+        let own = own.to_string_lossy().replace('\\', "/");
+        if depth > 0 {
+            folders.extend(Folder::read(&dir, &own));
+        }
         for f in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = f.path();
             if f.file_name().to_string_lossy().starts_with('.') {
@@ -307,7 +351,7 @@ pub(super) fn scan(
             }
             // Links are followed for files, never for folders, which could go round in circles.
             if f.file_type().is_ok_and(|t| t.is_dir()) {
-                if depth < 4 {
+                if depth < DEEP {
                     dirs.push((path, depth + 1));
                 }
                 continue;
@@ -378,7 +422,7 @@ pub(super) fn scan(
         })
         .map(|(n, _)| n)
         .collect();
-    (items, unknown)
+    (items, unknown, folders)
 }
 
 fn title_from(path: &Path) -> String {

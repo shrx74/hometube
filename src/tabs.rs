@@ -226,6 +226,7 @@ fn label(store: &Store, now: &Entry, video: Option<&Video>, hint: &str) -> (Mate
         Route::Settings => (ICON_SETTINGS.outlined(), "Settings".into()),
         Route::Server => (ICON_DNS.outlined(), "Video server".into()),
         Route::Downloads => (ICON_DOWNLOAD, "Downloads".into()),
+        Route::Folder(at) => (ICON_FOLDER.outlined(), crate::downloads::last(at).into()),
         Route::Stats => (ICON_BAR_CHART.outlined(), "Stats".into()),
     }
 }
@@ -451,7 +452,11 @@ impl App {
         }
         match self.tabs.all[to].waiting.take() {
             Some(w) => {
-                self.open_video(ctx, w.video, w.queue, w.title, w.start);
+                let mut video = w.video;
+                if self.find_moved(&mut video) {
+                    self.tabs.now.route = Some(Route::Watch(video.id.clone()));
+                }
+                self.open_video(ctx, video, w.queue, w.title, w.start);
                 if let Some(v) = self.playing.watch.as_mut().filter(|_| w.quiet) {
                     v.begin_paused = true;
                 }
