@@ -37,6 +37,7 @@ pub enum Do {
     Stats,
     Lock,
     NewTab,
+    NewWindow,
     CloseTab,
     ReopenTab,
     NextTab,
@@ -76,7 +77,7 @@ pub const GROUPS: [&str; 5] = [
     "Tabs",
 ];
 
-pub const ALL: [Def; 36] = [
+pub const ALL: [Def; 37] = [
     def(
         Do::Pause,
         "pause",
@@ -187,6 +188,13 @@ pub const ALL: [Def; 36] = [
     def(Do::Stats, "stats", "Stats", GROUPS[3], &[]),
     def(Do::Lock, "lock", "Lock HomeTube", GROUPS[3], &["Ctrl+L"]),
     def(Do::NewTab, "new-tab", "New tab", GROUPS[4], &["Ctrl+T"]),
+    def(
+        Do::NewWindow,
+        "new-window",
+        "New window",
+        GROUPS[4],
+        &["Ctrl+N"],
+    ),
     def(
         Do::CloseTab,
         "close-tab",

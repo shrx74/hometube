@@ -5,6 +5,7 @@ use crate::api::Video;
 use crate::app::{App, Entry};
 use crate::tabs::{Tab, Waiting};
 use crate::widgets::{Act, Route};
+use crate::windows::Place;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -80,7 +81,23 @@ fn slim(v: &Video) -> Video {
 }
 
 impl App {
-    fn tabs_now(&self) -> Kept {
+    /// Those of the other windows come behind: next time there is one window with all of them.
+    fn tabs_now(&mut self) -> Kept {
+        let mut all = self.tabs_here();
+        let others: Vec<u64> = self.others.iter().map(|w| w.id).collect();
+        for id in others {
+            let more = self.in_window(id, |app| app.tabs_here().tabs);
+            all.tabs
+                .extend(more.unwrap_or_default().into_iter().map(|t| KeptTab {
+                    // Pinned ones are in front, and `here` counts from there.
+                    pinned: false,
+                    ..t
+                }));
+        }
+        all
+    }
+
+    fn tabs_here(&self) -> Kept {
         let tabs = (0..self.tabs.all.len()).map(|i| {
             let t = &self.tabs.all[i];
             let (now, watch, engine) = if i == self.tabs.here {
@@ -231,17 +248,23 @@ impl App {
     /// Another start of HomeTube asked for this: an address or a page, or nothing.
     pub fn open_from_outside(&mut self, ctx: &egui::Context, what: Option<&str>) {
         let st = &self.store.data.settings;
-        let (tabs, in_tab) = (st.tabs, st.tabs && st.links_in_tab);
+        let (tabs, place) = (st.tabs, Place::of(&st.links_in, st.tabs));
         let Some(what) = what else {
             if tabs {
                 self.new_tab(ctx);
             }
             return;
         };
-        if !in_tab {
-            self.open_named(what);
-            // At once: what is chosen on a page may be meant for a new tab, but this isn't.
-            self.carry_out(ctx);
+        if place != Place::Tab {
+            // With too many windows it opens in this one.
+            let new = (place == Place::Window)
+                .then(|| self.open_window(ctx, None))
+                .flatten();
+            self.in_window(new.unwrap_or(self.window), |app| {
+                app.open_named(what);
+                // At once: what is chosen on a page may be meant for a new tab, but this isn't.
+                app.carry_out(ctx);
+            });
             return;
         }
         match self.add_tab_for(ctx, what).map(|i| self.tabs.all[i].id) {

@@ -169,6 +169,10 @@ pub struct Robot {
     pub focus: Option<NodeId>,
     /// Every line of letters in the last frame, and where it was drawn.
     pub words: Vec<(String, Rect)>,
+    /// The window it looks at and works in.
+    pub window: u64,
+    /// Whether that one is told to close, as its X does.
+    pub close: bool,
     dir: PathBuf,
     time: f64,
 }
@@ -205,6 +209,8 @@ impl Robot {
         crate::theme::install_fonts(&ctx);
         crate::focus::install(&ctx);
         ctx.enable_accesskit();
+        // Otherwise egui draws further windows inside the first.
+        ctx.set_embed_viewports(false);
         let mut app = App::new(&ctx, None, opts, None, None);
         app.store.data.settings.no_shorts = true;
         app.store.data.settings.sponsor_block = false;
@@ -217,6 +223,8 @@ impl Robot {
             things: Vec::new(),
             focus: None,
             words: Vec::new(),
+            window: crate::windows::FIRST,
+            close: false,
             dir,
             time: 1.0,
         };
@@ -230,14 +238,35 @@ impl Robot {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
-            events,
             focused: true,
             ..Default::default()
         };
         let mut window = eframe::Frame::_new_kittest();
         let app = &mut self.app;
         app.logic(&self.ctx, &mut window);
-        let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, &mut window));
+        let first = self.window == crate::windows::FIRST;
+        let mut mine = input.clone();
+        mine.focused = first;
+        if first {
+            mine.events = events.clone();
+        }
+        let mut out = self.ctx.run_ui(mine, |ui| app.ui(ui, &mut window));
+        if !first {
+            out.textures_delta.clear();
+            let id = crate::windows::viewport(self.window);
+            let mut its = egui::RawInput {
+                viewport_id: id,
+                events,
+                ..input
+            };
+            let mut info = egui::ViewportInfo::default();
+            if std::mem::take(&mut self.close) {
+                info.events.push(egui::ViewportEvent::Close);
+            }
+            its.viewports.insert(id, info);
+            let number = self.window;
+            out = self.ctx.run_ui(its, |ui| app.draw_window(ui, number));
+        }
         out.textures_delta.clear();
         self.words.clear();
         for s in &out.shapes {
@@ -713,8 +742,8 @@ mod tests {
         assert_eq!((tabs(&r), r.app.route()), (2, linked.clone()));
 
         // The other way round.
-        r.app.store.data.settings.videos_in_tab = true;
-        r.app.store.data.settings.links_in_tab = false;
+        r.app.store.data.settings.videos_in = "tab".into();
+        r.app.store.data.settings.links_in = "here".into();
         r.app.open_from_outside(&ctx, Some(link));
         r.frames(4);
         assert_eq!((tabs(&r), r.app.route()), (2, linked.clone()));
@@ -727,7 +756,7 @@ mod tests {
         assert_eq!((tabs(&r), r.app.route()), (3, watch_other.clone()));
 
         // Without tabs everything happens here, and what was open can be had again.
-        r.app.store.data.settings.links_in_tab = true;
+        r.app.store.data.settings.links_in = "tab".into();
         assert!(r.find("New tab").is_some());
         r.app.store.data.settings.tabs = false;
         r.frames(4);
@@ -752,6 +781,109 @@ mod tests {
         );
         r.frames(4);
         assert_eq!(tabs(&r), 2);
+    }
+
+    /// The page a window shows, and how many tabs it has.
+    fn shows(r: &mut Robot, window: u64) -> Option<(Route, usize)> {
+        r.app
+            .in_window(window, |app| (app.route(), app.tabs.all.len()))
+    }
+
+    #[test]
+    fn a_window_has_its_own_pages_and_the_library_is_shared() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let video = r.app.store.data.later[0].clone();
+        let watch = Route::Watch(video.id.clone());
+        r.go(Route::Later);
+        r.app
+            .acts
+            .push(Act::InWindow(Some(Box::new(crate::widgets::play(&video)))));
+        r.frames(4);
+        assert_eq!(shows(&mut r, 0), Some((Route::Later, 1)));
+        assert_eq!(shows(&mut r, 1), Some((watch.clone(), 1)));
+        assert_eq!(r.app.playing_in, 1);
+
+        // It can be used like the first one.
+        r.window = 1;
+        r.until("the video is there", |r| r.find("Download").is_some());
+        assert!(nameless(&r).is_empty(), "{:?}", nameless(&r));
+        r.press("New tab");
+        r.frames(4);
+        assert_eq!(shows(&mut r, 1), Some((Route::Home, 2)));
+        r.key(egui::Key::W, egui::Modifiers::COMMAND);
+        r.frames(4);
+        assert_eq!(shows(&mut r, 1), Some((watch, 1)));
+        assert_eq!(shows(&mut r, 0), Some((Route::Later, 1)));
+
+        // What is removed in one is gone in the other.
+        r.app
+            .in_window(1, |app| app.acts.push(Act::Go(Route::Later)));
+        r.frames(6);
+        let had = r.app.store.data.later.len();
+        let name = format!("More for {}", video.title);
+        r.press(&name);
+        r.press("Remove from Watch later");
+        r.frames(4);
+        assert_eq!(r.app.store.data.later.len(), had - 1);
+        r.window = 0;
+        r.frames(4);
+        assert!(!r.says(&video.title));
+
+        // Next time there is one window with everything.
+        r.app.keep_tabs(None, true);
+        let kept = r.app.store.data.tabs.clone();
+        assert_eq!(kept.matches("page").count(), 2, "{kept}");
+
+        // The X closes only that window.
+        r.window = 1;
+        r.close = true;
+        r.frame(vec![]);
+        r.window = 0;
+        r.frames(4);
+        assert_eq!(shows(&mut r, 1), None);
+        assert_eq!(shows(&mut r, 0), Some((Route::Later, 1)));
+        assert_eq!((r.app.window, r.app.playing_in), (0, 0));
+    }
+
+    #[test]
+    fn a_tab_moves_to_a_window_and_a_window_goes_with_its_profile() {
+        let mut r = Robot::with(Mood::Fine, library);
+        let ctx = r.ctx.clone();
+        r.go(Route::Later);
+        r.app.acts.push(Act::NewTab);
+        r.frames(3);
+        r.go(Route::History);
+        let id = r.app.tabs.all[1].id;
+        r.app.acts.push(Act::TabToWindow(id));
+        r.frames(4);
+        assert_eq!(shows(&mut r, 0), Some((Route::Later, 1)));
+        assert_eq!(shows(&mut r, 1), Some((Route::History, 1)));
+
+        // Links and videos can have one as well.
+        r.app.store.data.settings.links_in = "window".into();
+        let link = "hometube://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        r.app.open_from_outside(&ctx, Some(link));
+        r.frames(4);
+        let linked = Route::Watch("dQw4w9WgXcQ".into());
+        // Behind it is the start page.
+        assert_eq!(shows(&mut r, 2), Some((linked, 1)));
+        for _ in 0..20 {
+            r.app.acts.push(Act::InWindow(None));
+        }
+        r.frames(4);
+        assert_eq!(r.app.others.len(), 7, "not without end");
+
+        // Chosen in a further window: nothing of this profile stays open.
+        let theirs = r.app.store.create_account("Second", 1, "");
+        r.app
+            .in_window(2, |app| app.acts.push(Act::SwitchAccount(theirs.clone())));
+        r.window = 2;
+        r.frames(1);
+        r.window = 0;
+        r.frames(4);
+        assert_eq!(r.app.store.active_account_id, theirs);
+        assert_eq!((r.app.window, r.app.others.len()), (0, 0));
+        assert_eq!(r.app.tabs.all.len(), 1);
     }
 
     #[test]

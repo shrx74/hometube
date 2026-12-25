@@ -51,7 +51,7 @@ impl<T: Send + 'static> Fetch<T> {
                 .unwrap_or_else(|_| Err("Something went wrong while loading this.".into()));
             if !tok.is_cancelled() {
                 *out.lock() = Some(result);
-                ctx.request_repaint();
+                crate::windows::wake(&ctx);
             }
         });
         Self { slot, cancel }

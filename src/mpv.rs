@@ -6,7 +6,9 @@ use crate::locks::{Condvar, Mutex};
 use crate::net::Rule;
 use crate::stream::Order;
 use crate::util::MayFail;
-use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureId, TextureOptions};
+use eframe::egui::{
+    Color32, ColorImage, Context, TextureHandle, TextureId, TextureOptions, ViewportId,
+};
 use eframe::glow::{self, HasContext};
 use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, CStr, CString};
 use std::path::Path;
@@ -230,6 +232,8 @@ struct Shared {
     live: AtomicBool,
     /// Whether its tab is the one on screen. The others play on without drawing.
     shown: AtomicBool,
+    /// The window it is in.
+    window: Mutex<ViewportId>,
     rule: Mutex<Rule>,
     /// The way for whatever the engine fetches by itself.
     pass: Result<Pass, String>,
@@ -268,14 +272,14 @@ unsafe extern "C" fn on_gl_render_update(data: *mut c_void) {
     let shared = unsafe { &*(data as *const Shared) };
     shared.gl_dirty.store(true, Ordering::Release);
     if shared.shown.load(Ordering::Relaxed) {
-        draw_once(&shared.ctx);
+        draw_once(&shared.ctx, *shared.window.lock());
     }
 }
 
-/// Has the app drawn for a new picture. Asked without a delay, egui always draws a second time, so
+/// Has the window drawn for a new picture. Asked without a delay, egui always draws a second time, so
 /// that a click settles; for every picture of a video that would be twice the work.
-fn draw_once(ctx: &Context) {
-    ctx.request_repaint_after(Duration::from_nanos(1));
+fn draw_once(ctx: &Context, window: ViewportId) {
+    ctx.request_repaint_after_for(Duration::from_nanos(1), window);
 }
 
 /// # Safety
@@ -526,6 +530,7 @@ impl Player {
             gl_dirty: AtomicBool::new(false),
             live: AtomicBool::new(false),
             shown: AtomicBool::new(true),
+            window: Mutex::new(ctx.viewport_id()),
             rule: Mutex::new(rule),
             pass,
             ctx: ctx.clone(),
@@ -616,18 +621,24 @@ impl Player {
         self.gl_state.is_some()
     }
 
+    /// Gives the texture that pictures are drawn into its name for egui.
+    pub fn know_picture(&mut self, frame: &mut eframe::Frame) {
+        if let Some(gs) = &mut self.gl_state {
+            gs.tex_id
+                .get_or_insert_with(|| frame.register_native_glow_texture(gs.tex));
+        }
+    }
+
     /// Renders the latest frame directly into the OpenGL FBO texture (zero CPU copy)
     /// and returns `(TextureId, [width, height])` ready for egui painting.
-    pub fn render_gl(&mut self, frame: &mut eframe::Frame) -> Option<(TextureId, [usize; 2])> {
+    pub fn render_gl(&mut self) -> Option<(TextureId, [usize; 2])> {
         let gs = self.gl_state.as_mut()?;
         let loaded = self.shared.status.lock().loaded;
         if !loaded {
             gs.has_frame = false;
             return None;
         }
-        let tex_id = *gs
-            .tex_id
-            .get_or_insert_with(|| frame.register_native_glow_texture(gs.tex));
+        let tex_id = gs.tex_id?;
 
         let [w, h] = *self.shared.want.lock();
         let w = w.max(2);
@@ -972,6 +983,10 @@ impl Player {
     }
 
     /// Whether its picture is on screen. Without one it plays on, but nothing is drawn for it.
+    pub fn set_window(&self, id: ViewportId) {
+        *self.shared.window.lock() = id;
+    }
+
     pub fn set_shown(&self, on: bool) {
         self.shared.shown.store(on, Ordering::SeqCst);
         if on {
@@ -1473,7 +1488,9 @@ fn event_loop(fns: Fns, handle: Handle, shared: &Shared, ctx: &Context) {
             _ => {}
         }
         if repaint {
-            ctx.request_repaint();
+            // The first window also looks after those that can't be seen.
+            ctx.request_repaint_of(ViewportId::ROOT);
+            ctx.request_repaint_of(*shared.window.lock());
         }
     }
 }
@@ -1578,7 +1595,7 @@ fn render_loop(fns: Fns, render: Handle, shared: &Shared, ctx: &Context) {
         if shared.status.lock().loaded {
             *shared.frame.lock() = Some(ColorImage::new([w, h], pixels));
             shared.frame_no.fetch_add(1, Ordering::SeqCst);
-            draw_once(ctx);
+            draw_once(ctx, *shared.window.lock());
         }
     }
     // SAFETY: `render` as above, and it isn't used again. Without a callback mpv no longer looks at
@@ -1648,7 +1665,7 @@ fn a_picture_is_drawn_once() {
     while ctx.has_requested_repaint() {
         draw();
     }
-    draw_once(&ctx);
+    draw_once(&ctx, ViewportId::ROOT);
     assert!(ctx.has_requested_repaint());
     draw();
     assert!(!ctx.has_requested_repaint());

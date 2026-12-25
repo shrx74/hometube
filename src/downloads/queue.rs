@@ -793,14 +793,14 @@ impl Downloads {
             std::thread::spawn(move || me.work(job));
         }
         drop(q);
-        self.ctx.request_repaint();
+        crate::windows::wake(&self.ctx);
     }
 
     fn change(&self, id: u64, f: impl FnOnce(&mut Job)) {
         if let Some(j) = self.q.lock().jobs.iter_mut().find(|j| j.id == id) {
             f(j);
         }
-        self.ctx.request_repaint();
+        crate::windows::wake(&self.ctx);
     }
 
     fn work(&self, job: Job) {

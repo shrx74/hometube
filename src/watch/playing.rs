@@ -27,10 +27,20 @@ impl App {
             .unwrap_or_default()
     }
 
-    pub fn render_gl_frame(&mut self, frame: &mut eframe::Frame) {
+    /// Tells the window system about the picture of a new player. Only the first window can.
+    pub fn know_picture(&mut self, frame: &mut eframe::Frame) {
         if let Some(e) = &mut self.playing.engine {
+            e.know_picture(frame);
+        }
+    }
+
+    /// Has the player draw its newest picture, before the window that shows it is drawn.
+    pub fn draw_picture(&mut self) {
+        if let Some(e) = &mut self.playing.engine {
+            // A player can go from one window to another with its tab.
+            e.set_window(crate::windows::viewport(self.window));
             if e.is_gl() {
-                self.playing.screen.gl_tex = e.render_gl(frame);
+                self.playing.screen.gl_tex = e.render_gl();
             }
         }
     }
@@ -221,7 +231,13 @@ impl App {
         if let Some(e) = &self.playing.engine {
             e.set_volume(volume, muted || self.playing.screen.sponsor_muted);
         }
-        for t in &self.tabs.all {
+        let others = self.others.iter();
+        for w in others.clone() {
+            if let Some(e) = &w.playing.engine {
+                e.set_volume(volume, muted || w.playing.screen.sponsor_muted);
+            }
+        }
+        for t in self.tabs.all.iter().chain(others.flat_map(|w| &w.tabs.all)) {
             if let Some(e) = &t.engine {
                 e.set_volume(volume, muted || t.screen.sponsor_muted);
             }
@@ -305,7 +321,14 @@ impl App {
         if let Some(e) = self.playing.engine.as_ref().filter(|_| !live) {
             e.set_speed(clamped);
         }
-        for t in &self.tabs.all {
+        let others = self.others.iter();
+        for w in others.clone() {
+            let live = w.playing.watch.as_ref().is_some_and(|w| w.video.live);
+            if let Some(e) = w.playing.engine.as_ref().filter(|_| !live) {
+                e.set_speed(clamped);
+            }
+        }
+        for t in self.tabs.all.iter().chain(others.flat_map(|w| &w.tabs.all)) {
             let live = t.watch.as_ref().is_some_and(|w| w.video.live);
             if let Some(e) = t.engine.as_ref().filter(|_| !live) {
                 e.set_speed(clamped);

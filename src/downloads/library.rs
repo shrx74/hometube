@@ -278,7 +278,7 @@ impl Library {
         if s.root == root {
             s.items = Arc::new(items);
             s.loaded = true;
-            self.ctx.request_repaint();
+            crate::windows::wake(&self.ctx);
         }
     }
 }

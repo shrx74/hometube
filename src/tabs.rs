@@ -11,6 +11,7 @@ use crate::store::Store;
 use crate::theme::*;
 use crate::watch::{PendingCaption, Screen, Watch};
 use crate::widgets::*;
+use crate::windows::Place;
 use eframe::egui::{self, pos2, vec2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder};
 use egui_material_icons::icons::*;
 use egui_material_icons::MaterialIcon;
@@ -71,6 +72,13 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// Pauses its video, because another one begins.
+    pub fn hold(&mut self) {
+        if let Some(w) = &mut self.watch {
+            w.hold(self.engine.as_ref());
+        }
+    }
+
     /// One that was open when HomeTube was closed. Nothing is loaded for it yet.
     pub fn from_last_time(
         id: u64,
@@ -263,7 +271,7 @@ fn tab_face(store: &Store, now: &Entry, video: Option<&Video>) -> Option<String>
 }
 
 /// What the right mouse button offers on a tab.
-fn tab_menu(tab: &egui::Response, pinned: bool, pal: &Pal) -> Option<fn(u64) -> Act> {
+fn tab_menu(tab: &egui::Response, pinned: bool, alone: bool, pal: &Pal) -> Option<fn(u64) -> Act> {
     let mut chosen: Option<fn(u64) -> Act> = None;
     egui::Popup::context_menu(tab)
         .frame(menu_frame(pal))
@@ -280,6 +288,10 @@ fn tab_menu(tab: &egui::Response, pinned: bool, pal: &Pal) -> Option<fn(u64) -> 
             };
             if menu_item(ui, Some(ic), name, pal) {
                 chosen = Some(Act::PinTab);
+            }
+            let ic = Some(ICON_OPEN_IN_NEW);
+            if !alone && menu_item(ui, ic, "Move to a new window", pal) {
+                chosen = Some(Act::TabToWindow);
             }
             if menu_item(ui, Some(ICON_CLOSE), "Close", pal) {
                 chosen = Some(Act::CloseTab);
@@ -359,22 +371,23 @@ impl App {
     }
 
     pub fn on_stage(&self) -> bool {
-        self.stage_at() == self.tabs.here
+        self.window == self.playing_in && self.stage_at() == self.tabs.here
     }
 
-    /// Like `in_tab`, for the tab whose video plays.
-    pub fn with_stage<R>(&mut self, ctx: &egui::Context, work: impl FnOnce(&mut Self) -> R) -> R {
-        self.in_tab(ctx, self.stage_at(), work)
+    /// Like `in_tab`, for the tab whose video plays, whichever window it is in.
+    pub fn with_stage(&mut self, ctx: &egui::Context, work: impl FnOnce(&mut Self)) {
+        self.in_window(self.playing_in, |app| {
+            app.in_tab(ctx, app.stage_at(), work);
+        });
     }
 
     /// Only one video plays at a time: this tab's from now on, so the others pause.
     pub fn hold_others(&mut self) {
         self.tabs.stage = self.tabs.all[self.tabs.here].id;
         for t in &mut self.tabs.all {
-            if let Some(w) = &mut t.watch {
-                w.hold(t.engine.as_ref());
-            }
+            t.hold();
         }
+        self.hold_other_windows();
     }
 
     /// A player that is there already, once there are as many as there should be. Nothing means
@@ -497,25 +510,35 @@ impl App {
         ));
     }
 
-    /// Which of the things just chosen go to a tab of their own.
-    pub fn choose_tabs(&mut self, ctx: &egui::Context, on_watch: bool) {
+    /// Which of the things just chosen go to a tab or window of their own.
+    pub fn choose_place(&mut self, ctx: &egui::Context, on_watch: bool) {
         let st = &self.store.data.settings;
-        // Ctrl opens whatever was clicked in a new tab, also where a link doesn't say its name.
-        let ctrl = ctx.input(|i| i.modifiers.command && i.pointer.primary_released());
+        // As in browsers, also where a link doesn't say its name.
+        let (ctrl, shift) = ctx.input(|i| {
+            let up = i.pointer.primary_released();
+            (i.modifiers.command && up, i.modifiers.shift && up)
+        });
         // Beside a video, the next one takes its place.
-        let videos = st.videos_in_tab && !on_watch && self.route() != Route::Shorts;
-        if !st.tabs {
-            return;
-        }
+        let beside = on_watch || self.route() == Route::Shorts;
+        let videos = match Place::of(&st.videos_in, st.tabs) {
+            _ if beside => Place::Here,
+            place => place,
+        };
+        let tabs = st.tabs;
         for act in &mut self.acts {
             let video = matches!(act, Act::Play { .. });
-            if ctrl && (video || matches!(act, Act::Go(_))) {
-                let plain = std::mem::replace(act, Act::NewTab);
-                *act = Act::InTab(Box::new(plain), String::new());
-            } else if videos && video {
-                let plain = std::mem::replace(act, Act::NewTab);
-                *act = Act::InNewTab(Box::new(plain));
+            if !video && !matches!(act, Act::Go(_)) {
+                continue;
             }
+            let to: fn(Box<Act>) -> Act = match videos {
+                _ if shift => |act| Act::InWindow(Some(act)),
+                _ if ctrl && tabs => |act| Act::InTab(act, String::new()),
+                Place::Tab if video => Act::InNewTab,
+                Place::Window if video => |act| Act::InWindow(Some(act)),
+                _ => continue,
+            };
+            let plain = std::mem::replace(act, Act::NewTab);
+            *act = to(Box::new(plain));
         }
     }
 
@@ -534,6 +557,10 @@ impl App {
             Act::CloseTab(id) => self.close_tab(ctx, id),
             Act::RefreshTab(id) => self.refresh_tab(ctx, id),
             Act::PinTab(id) => self.pin_tab(id),
+            Act::InWindow(act) => {
+                self.open_window(ctx, act.map(|a| *a));
+            }
+            Act::TabToWindow(id) => self.tab_to_window(ctx, id),
             _ => {}
         }
     }
@@ -634,6 +661,17 @@ impl App {
                 self.tabs.here -= 1;
             }
         }
+    }
+
+    /// Takes a tab away for another window. It goes on there if it was playing.
+    pub fn take_tab(&mut self, ctx: &egui::Context, id: u64) -> Option<Tab> {
+        let closed = self.tabs.closed.len();
+        self.close_tab(ctx, id);
+        // Many closed ones make room for each other, so the number can stay the same.
+        let last = self.tabs.closed.last().is_some_and(|(_, t)| t.id == id);
+        (last || self.tabs.closed.len() > closed)
+            .then(|| self.tabs.closed.pop())?
+            .map(|(_, t)| t)
     }
 
     /// Moves a tab that isn't on screen to the closed ones.
@@ -871,6 +909,10 @@ impl App {
 
     /// Closes a video wherever it is open, before its file is deleted.
     pub fn close_everywhere(&mut self, ctx: &egui::Context, video: &str) {
+        self.each_window(|app| app.close_here(ctx, video));
+    }
+
+    fn close_here(&mut self, ctx: &egui::Context, video: &str) {
         for i in 0..self.tabs.all.len() {
             self.in_tab(ctx, i, |app| {
                 if app
@@ -1016,7 +1058,7 @@ impl App {
 
         let (ic, name) = self.tab_label(i);
         let resp = resp.named(egui::Role::Tab, Some(on), &name);
-        if let Some(act) = tab_menu(&resp, pinned, &pal) {
+        if let Some(act) = tab_menu(&resp, pinned, self.tabs.all.len() == 1, &pal) {
             acts.push(act(id));
         }
         let ink = if on { pal.text } else { pal.sub };

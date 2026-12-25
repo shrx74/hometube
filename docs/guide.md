@@ -11,6 +11,10 @@ Small things that are easy to miss.
   HomeTube, each profile with its own, and links open in the window that is already there. Whether a
   video or a link gets a new tab, and whether there are tabs at all, is up to you
   (Settings › General).
+- **Windows**: Shift+click, "Open in new window" or `Ctrl+N` opens another one, and a right-click on a tab
+  moves it to its own. Each has its own tabs; the library, downloads and settings are the same in all. One
+  video plays at a time, whichever window it is in. The first window belongs to HomeTube itself: closing it
+  closes all, and next time their tabs are there together.
 - **Shortcuts**, jump lengths and the entries of the side menu can be changed in Settings.
 - **Shorts**: turn on **Block Shorts** (Settings › General) to remove them from the whole app,
   subscriptions included.

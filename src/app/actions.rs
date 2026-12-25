@@ -44,6 +44,8 @@ impl App {
                 act @ (Act::InTab(..)
                 | Act::InNewTab(_)
                 | Act::NewTab
+                | Act::InWindow(_)
+                | Act::TabToWindow(_)
                 | Act::ShowTab(_)
                 | Act::CloseTab(_)
                 | Act::RefreshTab(_)

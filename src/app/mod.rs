@@ -234,6 +234,18 @@ pub struct App {
     pub trial: Trial,
     pub lock: Locking,
     pub menu: SideMenu,
+    /// The window whose things are in the fields above; see `windows`.
+    pub window: u64,
+    /// The other windows, each with its own.
+    pub others: Vec<crate::windows::Window>,
+    /// The number of the newest one.
+    pub windows: u64,
+    /// The window whose video plays, or played last.
+    pub playing_in: u64,
+    /// The window that keys go to, if it is one of ours.
+    pub focus_in: Option<u64>,
+    /// When this window was last drawn.
+    pub drawn: Option<Instant>,
 }
 
 impl eframe::App for App {
@@ -263,25 +275,20 @@ impl eframe::App for App {
 
     /// Runs before every frame, and by itself while the window is on another workspace or behind
     /// a full-screen one, so that music goes on to the next video there too.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.opts.screenshot.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
         }
-        if let Some(dir) = self.moves.pending_swipe.take() {
-            self.step(ctx, dir == SwipeDir::Back);
-        }
+        self.know_picture(frame);
         self.watch_server(ctx);
-        self.tick_video(ctx);
-        if !self.on_stage() {
-            self.with_stage(ctx, |app| app.tick_video(ctx));
-        }
+        self.window_logic(ctx);
+        self.look_after_windows(ctx, frame);
         // Not in `ui`: eframe leaves that out while the window can't be seen.
         self.with_stage(ctx, |app| app.media_keys(ctx));
         self.watch_channels(ctx);
         self.mind_home(ctx);
         self.keep_tabs(Some(ctx), false);
-        self.tell_moment(ctx);
         self.dearrow.tick();
         self.poll_sub_feed();
         self.tick_downloads();
@@ -315,19 +322,6 @@ impl eframe::App for App {
                 Ok(ImportOutcome::Saved(msg)) => self.toast(&msg),
                 Err(e) if !e.is_empty() => self.toast(&e),
                 Err(_) => {}
-            }
-        }
-        let resolving = self.search.resolving.as_ref();
-        if let Some((tab, r)) = resolving.and_then(|(tab, r)| Some((*tab, r.take()?))) {
-            self.search.resolving = None;
-            // In the tab that asked, if it is still there.
-            let at = self.tabs.all.iter().position(|t| t.id == tab);
-            match (r, at) {
-                (Ok(id), Some(i)) => {
-                    self.in_tab(ctx, i, |app| app.acts.push(Act::Go(Route::Channel(id))))
-                }
-                (Err(e), _) => self.toast(&e),
-                (Ok(_), None) => {}
             }
         }
         if let Some(r) = self.prefs.dearrow_test.as_ref().and_then(|t| t.take()) {
@@ -392,14 +386,59 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.know_picture(frame);
+        self.draw_picture();
+        self.show_windows(ui.ctx());
+        self.window_ui(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.opts.timings && self.opts.screenshot.is_none() {
+            self.say_timings();
+        }
+        self.put_away();
+    }
+}
+
+impl App {
+    /// What a window does before it is drawn, or without being drawn while it can't be seen.
+    pub fn window_logic(&mut self, ctx: &egui::Context) {
+        if let Some(dir) = self.moves.pending_swipe.take() {
+            self.step(ctx, dir == SwipeDir::Back);
+        }
+        self.tick_video(ctx);
+        if self.stage_at() != self.tabs.here {
+            self.in_tab(ctx, self.stage_at(), |app| app.tick_video(ctx));
+        }
+        let resolving = self.search.resolving.as_ref();
+        if let Some((tab, r)) = resolving.and_then(|(tab, r)| Some((*tab, r.take()?))) {
+            self.search.resolving = None;
+            // In the tab that asked, if it is still there.
+            let at = self.tabs.all.iter().position(|t| t.id == tab);
+            match (r, at) {
+                (Ok(id), Some(i)) => {
+                    self.in_tab(ctx, i, |app| app.acts.push(Act::Go(Route::Channel(id))))
+                }
+                (Err(e), _) => self.toast(&e),
+                (Ok(_), None) => {}
+            }
+        }
+        self.carry_out(ctx);
+    }
+
+    /// Draws the window whose things are in the fields.
+    pub fn window_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        self.render_gl_frame(frame);
+        self.note_focus(&ctx);
+        self.tell_moment(&ctx);
         let began = Instant::now();
         // A hidden window gets a few frames a second; each then stands for the time it took.
         let gap = (began - std::mem::replace(&mut self.trial.drawn, began)).as_secs_f64();
         self.frame += if gap > 0.15 { (gap * 60.0) as u64 } else { 1 };
         self.moves.no_swipe_rects.clear();
-        self.note_geometry(&ctx);
+        if self.window == crate::windows::FIRST {
+            self.note_geometry(&ctx);
+        }
         self.watch_for_news();
         // "System" mode: switch with the computer's light/dark setting.
         if self.store.data.settings.follow_system && self.opts.theme.is_none() {
@@ -495,25 +534,18 @@ impl eframe::App for App {
         }
         self.show_swipe(&ctx, all);
         self.show_toast(&ctx, all);
-        self.choose_tabs(&ctx, on_watch);
+        self.choose_place(&ctx, on_watch);
         self.carry_out(&ctx);
         self.moves.nudge = None;
         self.trial.rehearsed.clear();
         if self.opts.timings {
             self.note_timings(began);
         }
-        self.take_shot(&ctx);
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.opts.timings && self.opts.screenshot.is_none() {
-            self.say_timings();
+        if self.window == crate::windows::FIRST {
+            self.take_shot(&ctx);
         }
-        self.put_away();
     }
-}
 
-impl App {
     pub fn new(
         ctx: &egui::Context,
         gl_init: Option<GlInit>,
@@ -654,6 +686,12 @@ impl App {
             looking: None,
             frame: 0,
             opts,
+            window: crate::windows::FIRST,
+            others: Vec::new(),
+            windows: crate::windows::FIRST,
+            playing_in: crate::windows::FIRST,
+            focus_in: None,
+            drawn: None,
         };
         if locked && !read_only {
             // Usually long gone, unless HomeTube was cut off while the password was being set.
@@ -685,6 +723,7 @@ impl App {
             .iter()
             .chain(behind)
             .chain(&self.tabs.spare)
+            .chain(self.others.iter().flat_map(crate::windows::Window::players))
     }
 
     /// Seconds since the start. Unlike the drawing clock, it runs on while the window is hidden.

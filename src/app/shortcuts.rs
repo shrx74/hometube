@@ -135,6 +135,7 @@ impl App {
                 return false;
             }
             Do::NewTab => self.new_tab(ctx),
+            Do::NewWindow => self.acts.push(Act::InWindow(None)),
             Do::CloseTab => self.close_tab(ctx, self.tabs.all[self.tabs.here].id),
             Do::ReopenTab => self.reopen_tab(ctx),
             Do::NextTab => self.step_tab(ctx, 1),

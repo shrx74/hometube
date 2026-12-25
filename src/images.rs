@@ -335,7 +335,7 @@ impl Images {
                     })
                 };
                 queue.done.lock().push((key, max, picture));
-                ctx.request_repaint();
+                crate::windows::wake(&ctx);
             });
         }
         Self {
@@ -363,7 +363,7 @@ impl Images {
             d.drain(..n).collect()
         };
         if !done.is_empty() {
-            self.ctx.request_repaint();
+            crate::windows::wake(&self.ctx);
         }
         for (key, max, picture) in done {
             if let (None, Some(e)) = (&picture, self.entries.get_mut(&key)) {

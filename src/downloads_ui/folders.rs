@@ -125,12 +125,14 @@ impl App {
             *into = format!("{new}{rest}");
             self.store.touch();
         }
-        let tabs = self.tabs.all.iter_mut().map(|t| &mut t.now);
-        for e in tabs.chain([&mut self.tabs.now]) {
-            if e.route == Some(Route::Folder(at.into())) {
-                e.route = Some(Route::Folder(new.clone()));
+        self.each_window(|app| {
+            let tabs = app.tabs.all.iter_mut().map(|t| &mut t.now);
+            for e in tabs.chain([&mut app.tabs.now]) {
+                if e.route == Some(Route::Folder(at.into())) {
+                    e.route = Some(Route::Folder(new.clone()));
+                }
             }
-        }
+        });
         self.follow_moved();
         self.downloads.library.look(&root, 0);
         true

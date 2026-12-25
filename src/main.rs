@@ -69,6 +69,7 @@ mod watch;
 mod wayland;
 mod widgets;
 mod window;
+mod windows;
 
 use app::{Options, NAME};
 use eframe::{egui, Renderer};
@@ -200,7 +201,7 @@ fn open(opts: &Options, viewport: egui::ViewportBuilder, renderer: Renderer) -> 
     eframe::run_native(
         NAME,
         native,
-        Box::new(move |cc| Ok(Box::new(Root::new(cc, opts)))),
+        Box::new(move |cc| Ok(Box::new(windows::Program::new(Root::new(cc, opts))))),
     )
 }
 

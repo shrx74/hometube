@@ -533,7 +533,7 @@ impl Helper {
             *slot.lock() = found;
             *looked.lock() = Some(Instant::now());
             looking.store(false, Ordering::SeqCst);
-            ctx.request_repaint();
+            crate::windows::wake(&ctx);
         });
     }
 
@@ -638,7 +638,7 @@ impl Helper {
                         // Odd bytes in a line must not end the reading.
                         for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
                             slot.lock().take(&String::from_utf8_lossy(&line));
-                            ctx.request_repaint();
+                            crate::windows::wake(&ctx);
                         }
                     }
                     child.wait().is_ok_and(|s| s.success())
@@ -660,7 +660,7 @@ impl Helper {
                 p.finished = ok;
                 p.since = Some(Instant::now());
             }
-            ctx.request_repaint();
+            crate::windows::wake(&ctx);
         });
     }
 }

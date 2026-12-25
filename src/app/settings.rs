@@ -43,6 +43,9 @@ impl App {
         if rule != Rule::of(before) || Rule::agreed(&now) != Rule::agreed(before) {
             // Also for what is playing: its next piece already goes the new way.
             self.preview.set_rule(&rule);
+            for w in &mut self.others {
+                w.preview.set_rule(&rule);
+            }
             self.playing.ahead.clear();
             self.follow_rules();
         }
@@ -50,7 +53,7 @@ impl App {
             self.playing.ahead.clear();
         }
         if !now.hover_previews && before.hover_previews {
-            self.preview.stop();
+            self.each_window(|app| app.preview.stop());
         }
         for e in self.players() {
             if now.volume_boost != before.volume_boost {
@@ -78,14 +81,16 @@ impl App {
             )
         };
         if cut(&now) != cut(before) {
-            self.reshow_subtitles();
-            for i in 0..self.tabs.all.len() {
-                self.in_tab(ctx, i, |app| {
-                    if app.tabs.behind {
-                        app.reshow_subtitles();
-                    }
-                });
-            }
+            self.each_window(|app| {
+                app.reshow_subtitles();
+                for i in 0..app.tabs.all.len() {
+                    app.in_tab(ctx, i, |app| {
+                        if app.tabs.behind {
+                            app.reshow_subtitles();
+                        }
+                    });
+                }
+            });
         }
         if now.dearrow_server != before.dearrow_server || now.dearrow != before.dearrow {
             self.dearrow.clear();
@@ -96,7 +101,7 @@ impl App {
         let shorts = now.no_shorts != before.no_shorts;
         if now.hide_home != before.hide_home {
             self.looking = None;
-            self.close_home();
+            self.each_window(Self::close_home);
         }
         if !shorts && now.home_history == before.home_history {
             return;
@@ -105,14 +110,16 @@ impl App {
         if shorts {
             self.feed.videos = Load::Idle;
         }
-        self.change_pages(|app, e| {
-            if now.no_shorts && !without_shorts(e) {
-                return false;
-            }
-            if e.feed.is_some() {
-                app.fill(e);
-            }
-            true
+        self.each_window(|app| {
+            app.change_pages(|app, e| {
+                if now.no_shorts && !without_shorts(e) {
+                    return false;
+                }
+                if e.feed.is_some() {
+                    app.fill(e);
+                }
+                true
+            });
         });
     }
 
@@ -213,6 +220,7 @@ impl App {
     /// Makes everything follow the store after its whole content changed: another profile, or a
     /// restored backup.
     pub(super) fn adopt_settings(&mut self, ctx: &egui::Context, before: &Settings) {
+        self.only_first_window(ctx);
         self.follow_server();
         let st = self.store.data.settings.clone();
         let active_dir = self.store.dir().to_path_buf();

@@ -146,10 +146,10 @@ pub struct Settings {
     pub landing: String,
     /// Whether there are tabs at all.
     pub tabs: bool,
-    /// A video chosen on a page opens in a tab of its own, which is shown at once.
-    pub videos_in_tab: bool,
+    /// Where a video chosen on a page opens: "here", "tab" or "window".
+    pub videos_in: String,
     /// The same for what the browser or another program sends.
-    pub links_in_tab: bool,
+    pub links_in: String,
     /// Open the tabs from last time again.
     pub keep_tabs: bool,
     /// Active subscription profile ID (empty = All Subscriptions).
@@ -446,8 +446,8 @@ impl Default for Settings {
             round_corners: true,
             landing: "home".into(),
             tabs: true,
-            videos_in_tab: false,
-            links_in_tab: true,
+            videos_in: "here".into(),
+            links_in: "tab".into(),
             keep_tabs: true,
             active_profile: String::new(),
             download_dir: String::new(),

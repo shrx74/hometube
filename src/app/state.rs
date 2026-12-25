@@ -41,7 +41,7 @@ pub struct Playing {
 }
 
 impl Playing {
-    pub(super) fn new(gl_init: Option<GlInit>) -> Self {
+    pub fn new(gl_init: Option<GlInit>) -> Self {
         Self {
             gl_init,
             flip_armed: true,
@@ -80,7 +80,7 @@ pub struct Tabs {
 
 impl Tabs {
     /// None yet; `App::open_tabs` puts the first ones in.
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             next_key: 1,
             ..Default::default()
@@ -166,7 +166,7 @@ pub struct Saving {
 }
 
 impl Saving {
-    pub(super) fn new(rules: Rules) -> Self {
+    pub fn new(rules: Rules) -> Self {
         Self {
             rules,
             sheet: None,

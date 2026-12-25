@@ -165,22 +165,20 @@ pub fn share_menu(button: &Response, id: &str, at: Option<f64>, pal: &Pal, acts:
 /// the right-click menu opens it in a new tab. `name` is for the tab, until its page has loaded.
 pub fn link(r: &Response, pal: &Pal, acts: &mut Vec<Act>, name: &str, act: impl FnOnce() -> Act) {
     r.clone().link_to(name);
-    if crate::tabs::off(&r.ctx) {
-        if r.clicked() {
-            acts.push(act());
-        }
-        return;
-    }
-    let mut chosen = false;
+    let tabs = !crate::tabs::off(&r.ctx);
+    let (mut chosen, mut window) = (false, false);
     egui::Popup::context_menu(r)
         .frame(menu_frame(pal))
         .width(220.0)
         .show(|ui| {
             ui.set_width(220.0);
-            chosen = menu_item(ui, Some(ICON_TAB.outlined()), "Open in new tab", pal);
+            chosen = tabs && menu_item(ui, Some(ICON_TAB.outlined()), "Open in new tab", pal);
+            window = menu_item(ui, Some(ICON_OPEN_IN_NEW), "Open in new window", pal);
         });
     let ctrl = r.ctx.input(|i| i.modifiers.command);
-    if chosen || r.middle_clicked() || (r.clicked() && ctrl) {
+    if window {
+        acts.push(Act::InWindow(Some(Box::new(act()))));
+    } else if tabs && (chosen || r.middle_clicked() || (r.clicked() && ctrl)) {
         acts.push(Act::InTab(Box::new(act()), name.into()));
     } else if r.clicked() {
         acts.push(act());
@@ -379,6 +377,8 @@ fn video_choices(
         let tab = Act::InTab(Box::new(play(v)), v.title.clone());
         add(ICON_TAB.outlined(), "Open in new tab", tab);
     }
+    let window = Act::InWindow(Some(Box::new(play(v))));
+    add(ICON_OPEN_IN_NEW, "Open in new window", window);
     let queue = Act::Enqueue(v.clone());
     add(ICON_QUEUE_MUSIC.outlined(), "Add to queue", queue);
     if let Some(path) = file {

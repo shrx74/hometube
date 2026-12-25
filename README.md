@@ -40,8 +40,8 @@ It is a native app written in Rust, not a website in a window. Videos play throu
   Shorts, comments and related videos can each be hidden.
 - **Calm mode.** One switch hides everything that wants to keep you watching. HomeTube opens with
   the channels you chose, and can tell you about new videos once a day instead of all day.
-- **Tabs.** Open videos, channels and playlists side by side, as in a browser. They come back the
-  next time.
+- **Tabs and windows.** Open videos, channels and playlists side by side, as in a browser. They come
+  back the next time.
 - **Subscriptions.** Follow channels without an account, sort them into groups, and hear about new
   videos.
 - **Bring your things.** Channels, playlists and watch history from YouTube, FreeTube and others

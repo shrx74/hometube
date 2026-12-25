@@ -390,6 +390,7 @@ impl Root {
     fn lock(&mut self, ctx: &egui::Context) {
         if let State::Open(app) = &mut self.state {
             app.close(ctx);
+            app.only_first_window(ctx);
             self.opts = app.opts.after(app.frame);
         }
         // Nothing the app kept in memory for drawing stays: positions, typed text, pictures.
@@ -402,6 +403,17 @@ impl Root {
             self.unsaved = store.waiting().then_some(Unsaved { store, alone });
         }
         ctx.request_repaint();
+    }
+
+    /// Draws one of the further windows. Nothing of the library shows in it once that is locked,
+    /// and the first window has the page for the password.
+    pub fn draw_window(&mut self, ui: &mut Ui, id: u64) {
+        match &mut self.state {
+            State::Open(app) if !(app.lock.now && app.store.has_password()) => {
+                app.draw_window(ui, id);
+            }
+            _ => crate::windows::blank(ui),
+        }
     }
 
     /// While the password page is up: tries again to save what couldn't be saved before.
@@ -473,7 +485,10 @@ impl Root {
 impl eframe::App for Root {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         match &mut self.state {
-            State::Open(app) => app.raw_input_hook(ctx, raw),
+            State::Open(app) => {
+                let window = crate::windows::window_of(app, raw.viewport_id);
+                app.in_window(window, |app| app.raw_input_hook(ctx, raw));
+            }
             State::Locked(g) => {
                 if self.opts.screenshot.is_some() {
                     raw.events.clear();
@@ -1134,6 +1149,66 @@ mod tests {
             assert_eq!(s.data.lists.len(), 2);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn no_window_shows_anything_of_a_locked_library() {
+        use eframe::App as _;
+        let dir =
+            std::env::temp_dir().join(format!("hometube-lock-windows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        ctx.enable_accesskit();
+        theme::install_fonts(&ctx);
+        let opts = Options {
+            screenshot: Some(dir.join("never.png")),
+            frames: u64::MAX,
+            writes: true,
+            silent: true,
+            server: Some("http://127.0.0.1:9".into()),
+            data_dir: Some(dir.clone()),
+            download_dir: Some(dir.join("downloads")),
+            ..Default::default()
+        };
+        let mut app = App::new(&ctx, None, opts.clone(), None, Alone::take(&dir));
+        let new = vault::prepare(&dir, "a password", &app.look()).unwrap();
+        app.store.set_password(new).unwrap();
+        app.store.new_list("A secret list", None);
+        let mut root = Root {
+            opts,
+            gl: None,
+            dir: dir.clone(),
+            state: State::Open(Box::new(app)),
+            window: None,
+            asked: Vec::new(),
+            unsaved: None,
+        };
+        let State::Open(app) = &mut root.state else {
+            panic!("it is open");
+        };
+        let playlists = Act::Go(crate::widgets::Route::Playlists);
+        app.open_window(&ctx, Some(playlists));
+        let words = |root: &mut Root| {
+            let mut out = ctx.run_ui(Default::default(), |ui| root.draw_window(ui, 1));
+            out.textures_delta.clear();
+            // What a screen reader hears is what is there to be seen.
+            format!("{:?}", out.platform_output.accesskit_update)
+        };
+        let shown = (0..20).any(|_| words(&mut root).contains("A secret list"));
+        assert!(shown);
+        let State::Open(app) = &mut root.state else {
+            panic!("it is open");
+        };
+        app.lock.now = true;
+        // Already before the first window has heard of it.
+        assert!(!words(&mut root).contains("secret"));
+        root.logic(&ctx, &mut eframe::Frame::_new_kittest());
+        assert!(matches!(root.state, State::Locked(_)));
+        assert!(!words(&mut root).contains("secret"));
+        drop(root);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

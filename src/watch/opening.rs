@@ -309,6 +309,7 @@ impl App {
                 Ok(p) => {
                     self.tune(&p);
                     p.set_shown(!self.tabs.behind);
+                    p.set_window(crate::windows::viewport(self.window));
                     self.playing.screen.sub_margin = SUB_MARGIN;
                     self.playing.engine = Some(p);
                 }

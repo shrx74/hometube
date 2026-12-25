@@ -14,21 +14,24 @@ impl App {
             return;
         }
         self.playing.fullscreen = !self.playing.fullscreen;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.playing.fullscreen));
+        self.command(
+            ctx,
+            egui::ViewportCommand::Fullscreen(self.playing.fullscreen),
+        );
     }
 
     /// Shrinks the window to just the video, kept above other windows, or brings it back.
     pub fn toggle_popout(&mut self, ctx: &egui::Context) {
         use egui::ViewportCommand as V;
         if let Some(size) = self.playing.popout.take() {
-            ctx.send_viewport_cmd(V::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(V::MinInnerSize(vec2(560.0, 420.0)));
-            ctx.send_viewport_cmd(V::InnerSize(size));
+            self.command(ctx, V::WindowLevel(egui::WindowLevel::Normal));
+            self.command(ctx, V::MinInnerSize(vec2(560.0, 420.0)));
+            self.command(ctx, V::InnerSize(size));
             return;
         }
         if self.playing.fullscreen {
             self.playing.fullscreen = false;
-            ctx.send_viewport_cmd(V::Fullscreen(false));
+            self.command(ctx, V::Fullscreen(false));
         }
         self.playing.screen.menu = None;
         let size = ctx
@@ -36,10 +39,10 @@ impl App {
             .map(|r| r.size())
             .unwrap_or(vec2(1280.0, 800.0));
         self.playing.popout = Some(size);
-        ctx.send_viewport_cmd(V::Maximized(false));
-        ctx.send_viewport_cmd(V::MinInnerSize(vec2(256.0, 144.0)));
-        ctx.send_viewport_cmd(V::InnerSize(vec2(480.0, 270.0)));
-        ctx.send_viewport_cmd(V::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        self.command(ctx, V::Maximized(false));
+        self.command(ctx, V::MinInnerSize(vec2(256.0, 144.0)));
+        self.command(ctx, V::InnerSize(vec2(480.0, 270.0)));
+        self.command(ctx, V::WindowLevel(egui::WindowLevel::AlwaysOnTop));
     }
 
     /// Leaves everything saved and stopped, for the end or for the password page.
@@ -111,7 +114,7 @@ impl App {
                     self.seek_by(way * big);
                 }
                 Cmd::SetPos(to) => self.seek_to(to),
-                Cmd::Raise => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
+                Cmd::Raise => self.command(ctx, egui::ViewportCommand::Focus),
                 _ => {}
             }
         }

@@ -6,6 +6,7 @@ use crate::discord::State;
 use crate::rows::*;
 use crate::store::Settings;
 use crate::widgets::*;
+use crate::windows::Place;
 use eframe::egui::Ui;
 use egui_material_icons::icons::*;
 
@@ -71,20 +72,22 @@ impl App {
                 s.notify_new = i < 2;
                 s.notify_daily = i == 1;
             }
-            if s.tabs {
-                let places = ["This tab", "A new tab"];
-                for (id, label, in_tab) in [
-                    ("videos-in", "Open videos in", &mut s.videos_in_tab),
-                    (
-                        "links-in",
-                        "Open links from the browser in",
-                        &mut s.links_in_tab,
-                    ),
-                ] {
-                    let on = usize::from(*in_tab);
-                    if let Some(i) = dropdown_row(ui, id, label, "", &places, on, &pal) {
-                        *in_tab = i == 1;
-                    }
+            for (id, label, saved) in [
+                ("videos-in", "Open videos in", &mut s.videos_in),
+                (
+                    "links-in",
+                    "Open links from the browser in",
+                    &mut s.links_in,
+                ),
+            ] {
+                // Without tabs "tab" isn't there to choose, but it is kept for when they are back.
+                let choices = Place::choices(s.tabs);
+                let known = choices.iter().any(|(id, _)| id == saved);
+                let shown = if known { saved.as_str() } else { "here" };
+                let mut picked = shown.to_string();
+                word_row(ui, id, label, "", choices, &mut picked, &pal);
+                if picked != shown {
+                    *saved = picked;
                 }
             }
             ui.add_space(6.0);

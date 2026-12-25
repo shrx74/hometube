@@ -85,6 +85,10 @@ pub enum Act {
     InTab(Box<Act>, String),
     /// The same, but the new tab is shown.
     InNewTab(Box<Act>),
+    /// A page or video in a window of its own, or a new window with the start page.
+    InWindow(Option<Box<Act>>),
+    /// This tab leaves for a window of its own.
+    TabToWindow(u64),
     NewTab,
     /// Ask whether to open Home for a while, where it is hidden.
     LookAround,

@@ -165,7 +165,7 @@ fn start(ctx: egui::Context, tx: Sender<Cmd>) -> Option<Controls> {
         };
         tx.send(cmd)
             .may_fail("the app is closing and listens no more");
-        ctx.request_repaint();
+        crate::windows::wake(&ctx);
     })
     .ok()?;
     Some(c)

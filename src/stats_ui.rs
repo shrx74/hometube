@@ -434,7 +434,8 @@ impl App {
         let shorts_page = self.route() == Route::Shorts;
         let u = &mut self.usage;
         // `raw`: while the window can't be seen, only that is up to date.
-        if on && ctx.input(|i| i.raw.focused) {
+        let other = self.focus_in.is_some_and(|w| w != crate::windows::FIRST);
+        if on && (other || ctx.input(|i| i.raw.focused)) {
             u.tally.add(day, stats::OPEN, "", "", dt);
             // Reading without touching anything counts as well.
             ctx.request_repaint_after(Duration::from_secs(10));
