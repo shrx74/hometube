@@ -1,7 +1,7 @@
 # Bring your things
 
 HomeTube can take over your channels, groups, playlists, Watch later and watch history. Open
-**Subscriptions** or Settings › Privacy › **Your data**, and choose **Import**. You see what was found
+**Subscriptions** or Settings › Data, and choose **Import**. You see what was found
 and pick what to add. Nothing you already have is replaced, and a copy of your library is kept from
 before.
 

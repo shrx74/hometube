@@ -8,8 +8,8 @@ your proxy's if you use one.
 
 ## In short
 
-- You choose where pages, searches, pictures and videos come from (Settings › Privacy › **Where
-  videos come from**). New libraries start with YouTube. An update never changes the choice.
+- You choose where pages, searches, pictures and videos come from (Settings › Privacy › **Get
+  videos from**). New libraries start with YouTube. An update never changes the choice.
 - **From YouTube directly:** YouTube sees your address and what you search and watch. It sees no
   account, and HomeTube sends no cookies and nothing else to know you by.
 - **From your own server** (Invidious): YouTube sees the server, not the app.
@@ -23,7 +23,7 @@ your proxy's if you use one.
 
 ### YouTube, without a server
 
-Only with **Where videos come from** set to YouTube. With your own server, the next two parts count
+Only with **Get videos from** set to YouTube. With your own server, the next two parts count
 instead of this one.
 
 | What | Who | When | They learn |
@@ -43,7 +43,7 @@ instead of this one.
 | New videos of the channels you follow | While the app is open | Your subscriptions |
 | Videos and livestreams | While watching, and when you rest the pointer on one | What you watch |
 
-If you add backup servers (Settings › Advanced), they are asked when the first one doesn't answer,
+If you add backup servers (Settings › Network), they are asked when the first one doesn't answer,
 and learn the same things. There are none unless you add them.
 
 The server gets everything from YouTube and Google. If it runs on your computer, that happens from
@@ -63,14 +63,14 @@ your address, **also when a proxy is set in HomeTube**.
 
 | Who | What for | When | They learn | How to turn it off |
 |---|---|---|---|---|
-| `sponsor.ajay.app` | SponsorBlock: which parts to skip | Each video. On by default | Your address and the first 4 characters of a scrambled video ID, which many videos share | Settings › SponsorBlock & DeArrow › **Skip marked segments** |
-| `sponsor.ajay.app` | DeArrow: better titles | Off by default | The same | The **DeArrow** switch there |
+| `sponsor.ajay.app` | SponsorBlock: which parts to skip | Each video. On by default | Your address and the first 4 characters of a scrambled video ID, which many videos share | Settings › SponsorBlock › **Use SponsorBlock** |
+| `sponsor.ajay.app` | DeArrow: better titles | Off by default | The same | **Use DeArrow** there |
 | `dearrow-thumb.ajay.app` | DeArrow: better thumbnails | Off by default | Your address and the **full video ID** | **Clean thumbnails** there |
-| `github.com` | Is there a new HomeTube? | Each time it starts. On by default | Your address, and that HomeTube runs | Settings › General › **Tell me about new versions** |
-| `github.com` and GitHub's downloads | yt-dlp and its helper, used to play and download videos | At the first start without a server or the first download, then once a week | Your address, and that yt-dlp is fetched | Settings › Advanced › **Check for yt-dlp updates automatically**. The first time it is always needed |
+| `github.com` | Is there a new HomeTube? | Each time it starts. On by default | Your address, and that HomeTube runs | Settings › General › **Check for updates** |
+| `github.com` and GitHub's downloads | yt-dlp and its helper, used to play and download videos | At the first start without a server or the first download, then once a week | Your address, and that yt-dlp is fetched | Settings › Downloads › **Update yt-dlp automatically**. The first time it is always needed |
 | Discord, through its program on your computer | Shows what you watch on your profile | Off by default | The title, channel, thumbnail, time and a link with the video. Each can be turned off; without the title only that you watch something | Settings › General › **Discord** |
 
-You can enter other servers for SponsorBlock and DeArrow in Settings › Advanced.
+You can enter other servers for both in Settings › SponsorBlock.
 
 ### The browser extension
 
@@ -91,7 +91,7 @@ The proxy set in HomeTube doesn't cover this.
 
 ## With a proxy
 
-Settings › Advanced › **Proxy** takes HTTP, SOCKS5 and Tor (`socks5h://127.0.0.1:9050`).
+Settings › Network › **Proxy** takes HTTP, SOCKS5 and Tor (`socks5h://127.0.0.1:9050`).
 
 - **Covered:** everything the app itself and the programs it starts ask for: pages from a server
   elsewhere, videos, livestreams, downloads, SponsorBlock, DeArrow and GitHub. Names of other computers
@@ -120,7 +120,7 @@ five days it was used, and from before an update or a restore. What you delete f
 the stats goes from them too. A damaged library that was put aside there keeps what it knew
 until you clear the whole history.
 
-- **Save watch and search history** (Settings › Privacy) and **Stats** (Settings › Focus) can be
+- **Save history** (Settings › Privacy) and **Count what I watch** (Settings › Data) can be
   turned off.
 - With a **password** (Settings › Privacy) the library, its cache and its automatic copies are
   encrypted. Not encrypted: downloaded videos, the list of downloads, the names, pictures

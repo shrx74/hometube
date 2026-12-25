@@ -15,9 +15,9 @@ Small things that are easy to miss.
   moves it to its own. Each has its own tabs; the library, downloads and settings are the same in all. One
   video plays at a time, whichever window it is in. The first window belongs to HomeTube itself: closing it
   closes all, and next time their tabs are there together.
-- **Shortcuts**, jump lengths and the entries of the side menu can be changed in Settings.
-- **Shorts**: turn on **Block Shorts** (Settings › General) to remove them from the whole app,
-  subscriptions included.
+- **Shortcuts** and jump lengths can be changed in Settings › Shortcuts.
+- **Show what you want**: Settings › Distraction Free has a switch for each thing that can be hidden, such
+  as Shorts, comments, view counts or an entry of the side menu. All are off at first.
 - **Notifications** only tell about videos that came out after you subscribed. In the bell you can
   clear them and choose which channels tell you; the **Subscribed** button does the same.
 
@@ -29,8 +29,8 @@ Small things that are easy to miss.
   the video, or press `B`. The time beside a note is the moment you are at; click it to make the
   note about the whole video instead. Click a saved time to jump there.
 - **Stats** count watch time, channels, Shorts and scrolling, on your computer only. Turn them off,
-  delete them, or set daily limits and break reminders in Settings › Focus. **Strict limits** there
-  makes a looser limit wait until tomorrow.
+  or delete them in Settings › Data. Settings › Distraction Free has daily limits and break reminders;
+  **Strict limits** there makes a looser limit wait until tomorrow.
 - **Sharing** gives an Invidious or a YouTube link, also starting where you are. Invidious links go
   through `redirect.invidious.io`, where friends pick a public server, since yours is only at home.
 
@@ -40,9 +40,9 @@ Small things that are easy to miss.
   encrypted (XChaCha20-Poly1305, with a key made from your password by Argon2id). Nobody can open
   the library without it, so don't lose it. Downloaded videos, the list of downloads, and the names
   and pictures of profiles are not encrypted, and neither are backups you export.
-- **Where videos come from** (Settings › Privacy): YouTube directly, or an Invidious server of your
+- **Get videos from** (Settings › Privacy): YouTube directly, or an Invidious server of your
   own. On another computer, a server keeps your internet address from YouTube.
-- **Proxy** (Settings › Advanced): covers HomeTube itself, **not the Invidious server on your own
+- **Proxy** (Settings › Network): covers HomeTube itself, **not the Invidious server on your own
   computer**. That one runs in Docker and asks YouTube for everything from your own address, also
   when a proxy is set.
 - **Discord** (Settings › General, off by default): your profile shows what you watch, also through
