@@ -313,7 +313,7 @@ FACES = [
 # Name: what the server does, the settings, the page, and what must have arrived, or the check is
 # worth nothing. "outside" goes with a proxy, "server" is asked in any case.
 FEATURES = {
-    "everything around a video": dict(settings={**SERVICES, **ASKS}, outside=[r"sponsor\.ajay\.app", r"api\.github\.com"], server=["videoplayback"]),
+    "everything around a video": dict(settings={**SERVICES, **ASKS}, outside=[r"sponsor\.ajay\.app", r"github\.com"], server=["videoplayback"]),
     "a video from YouTube": dict(does="direct", settings=DIRECT, outside=[r"googlevideo.*v1080", r"googlevideo.*a\.m4a"]),
     "a livestream from YouTube": dict(settings=DIRECT, page=LIVE, outside=[r"www\.youtube", r"googlevideo.*live\.m3u8", r"googlevideo.*\.ts"]),
     "a video the server refuses": dict(does="refuses", settings=DIRECT, outside=[r"www\.youtube", r"googlevideo.*v360"]),

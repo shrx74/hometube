@@ -50,8 +50,8 @@ your address, **also when a proxy is set in HomeTube**.
 | `sponsor.ajay.app` | SponsorBlock: which parts to skip | Each video. On by default | Your address and the first 4 characters of a scrambled video ID, which many videos share | Settings › SponsorBlock & DeArrow › **Skip marked segments** |
 | `sponsor.ajay.app` | DeArrow: better titles | Off by default | The same | The **DeArrow** switch there |
 | `dearrow-thumb.ajay.app` | DeArrow: better thumbnails | Off by default | Your address and the **full video ID** | **Clean thumbnails** there |
-| `api.github.com` | Is there a new HomeTube? | Each time it starts. On by default | Your address, and that HomeTube runs | Settings › General › **Tell me about new versions** |
-| `api.github.com` and GitHub's downloads | yt-dlp and its helper, used for downloads | At the first use, then once a week | Your address, and that yt-dlp is fetched | Settings › Advanced › **Check for yt-dlp updates automatically**. The first time it is always needed |
+| `github.com` | Is there a new HomeTube? | Each time it starts. On by default | Your address, and that HomeTube runs | Settings › General › **Tell me about new versions** |
+| `github.com` and GitHub's downloads | yt-dlp and its helper, used to play and download videos | At the first use, then once a week | Your address, and that yt-dlp is fetched | Settings › Advanced › **Check for yt-dlp updates automatically**. The first time it is always needed |
 | Discord, through its program on your computer | Shows what you watch on your profile | Off by default | The title, channel, thumbnail, time and a link with the video. Each can be turned off; without the title only that you watch something | Settings › General › **Discord** |
 
 You can enter other servers for SponsorBlock and DeArrow in Settings › Advanced.

@@ -347,6 +347,23 @@ impl Client {
         Err("The server sent this request in circles.".into())
     }
 
+    /// Where `url` points to, without going there.
+    pub fn leads_to(&self, url: &str) -> Result<Option<String>, String> {
+        self.rule.allows(url)?;
+        let resp = self
+            .far
+            .as_ref()
+            .map_err(String::clone)?
+            .get(url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build()
+            .call()
+            .map_err(|e| e.to_string())?;
+        let to = resp.headers().get("location").and_then(|l| l.to_str().ok());
+        Ok(to.and_then(|to| joined(url, to)))
+    }
+
     /// Hands `json` to `url`. Nothing is followed from there: it would get what was handed over.
     pub fn post(
         &self,

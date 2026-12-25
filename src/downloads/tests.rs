@@ -1062,6 +1062,8 @@ fn real_tool_is_fetched_and_asked() {
     let tools = Tools {
         dir: dir.clone(),
         busy: Arc::default(),
+        writing: Arc::default(),
+        coming: Arc::default(),
     };
     assert_eq!(tools.version(), None);
     let v = tools.update("").unwrap();

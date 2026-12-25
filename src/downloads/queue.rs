@@ -322,6 +322,8 @@ impl Downloads {
             tools: Tools {
                 dir,
                 busy: Arc::default(),
+                writing: Arc::default(),
+                coming: Arc::default(),
             },
             memory,
             saving: Arc::default(),

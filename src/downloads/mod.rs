@@ -20,7 +20,7 @@ pub use library::{
 pub use options::{DlOptions, Rules};
 pub use queue::{Batch, BatchSummary, Downloads, Job, News, State};
 use std::time::Duration;
-pub(crate) use tools::fetch_bytes;
+pub(crate) use tools::newest;
 pub use tools::{has_ffmpeg, quiet};
 
 /// Ids of videos that are files on this computer start with this, then the full path.

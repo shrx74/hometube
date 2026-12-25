@@ -1,17 +1,12 @@
 //! Two quiet background checks: is a newer HomeTube out, and desktop notes for new videos.
 
-use serde_json::Value;
-
 pub const REPO: &str = "shrx74/hometube";
 pub const RELEASES: &str = "https://github.com/shrx74/hometube/releases/latest";
 
 /// The newest published version, when it is newer than this one: (version, page address).
 pub fn newer_version(proxy: &str) -> Result<Option<String>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let bytes = crate::downloads::fetch_bytes(&url, proxy)?;
-    let info: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let tag = info["tag_name"].as_str().unwrap_or("").trim();
-    Ok(is_newer(tag, env!("CARGO_PKG_VERSION")).then(|| clean(tag).to_string()))
+    let tag = crate::downloads::newest(REPO, proxy)?;
+    Ok(is_newer(&tag, env!("CARGO_PKG_VERSION")).then(|| clean(&tag).to_string()))
 }
 
 fn clean(v: &str) -> &str {
