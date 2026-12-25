@@ -31,11 +31,11 @@ fn limit<'a>(
 }
 
 /// What stands below a daily limit; `counts` is the one of today.
-fn limit_about(counts: u32, waits: bool) -> String {
+fn limit_about(counts: u32, waits: bool, strict: bool) -> String {
     if waits {
         let today = crate::stats::span(counts as f64 * 60.0);
         format!("From tomorrow. Today it stays at {today}.")
-    } else if counts == 0 {
+    } else if counts == 0 || !strict {
         "The video pauses then and you're asked".into()
     } else {
         "A stricter limit counts at once, a looser one from tomorrow".into()
@@ -145,7 +145,7 @@ impl App {
         (id, label, steps): (&str, &str, &[u32]),
     ) {
         let counts = if shorts { s.limit_shorts } else { s.limit_day };
-        let about = limit_about(counts, limits::waits(s, shorts));
+        let about = limit_about(counts, limits::waits(s, shorts), s.limit_strict);
         let before = limits::chosen(s, shorts);
         let mut new = before;
         let row = limit(id, label, &about, steps, before);
@@ -171,6 +171,15 @@ impl App {
             self.limit_row(ui, s, false, ("limit-day", "Watching per day", &DAY));
             if !s.no_shorts {
                 self.limit_row(ui, s, true, ("limit-shorts", "Shorts per day", &SHORTS));
+            }
+            if s.limit_day > 0 || s.limit_shorts > 0 {
+                toggle_row(
+                    ui,
+                    "Strict limits",
+                    "A looser limit counts from tomorrow, and there are 15 more minutes only once a day",
+                    &mut s.limit_strict,
+                    &pal,
+                );
             }
             toggle_row(
                 ui,

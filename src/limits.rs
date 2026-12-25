@@ -1,5 +1,5 @@
-//! Daily limits that hold: a stricter one counts at once, a looser one from tomorrow, and extra
-//! time is given once a day.
+//! Daily limits. Whoever wants them to hold makes them strict: then a looser one counts from
+//! tomorrow, and extra time is given once a day.
 
 use crate::store::Settings;
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ fn looser(than: u32, new: u32) -> bool {
 /// slider can be put right again after it went too far.
 pub fn choose(s: &mut Settings, shorts: bool, new: u32, was: u32, today: i64) {
     let i = usize::from(shorts);
-    if looser(was, new) {
+    if s.limit_strict && looser(was, new) {
         *minutes(s, shorts) = was;
         s.limits.next[i] = Some((today + 1, new));
     } else {
@@ -41,7 +41,8 @@ pub fn choose(s: &mut Settings, shorts: bool, new: u32, was: u32, today: i64) {
     }
 }
 
-/// Lets a looser limit count when its day has come. True when something changed.
+/// Lets a looser limit count when its day has come, or when limits aren't strict any more. True
+/// when something changed.
 pub fn settle(s: &mut Settings, today: i64) -> bool {
     let mut changed = false;
     for shorts in [false, true] {
@@ -49,7 +50,7 @@ pub fn settle(s: &mut Settings, today: i64) -> bool {
         let Some((from, new)) = s.limits.next[i] else {
             continue;
         };
-        if today >= from {
+        if today >= from || !s.limit_strict {
             *minutes(s, shorts) = new;
             s.limits.next[i] = None;
             changed = true;
@@ -82,9 +83,14 @@ pub fn extra(s: &Settings, shorts: bool, today: i64) -> f64 {
     }
 }
 
-/// Allows more for today, once.
+/// Whether today's extra time was taken, and there is no more.
+pub fn no_more(s: &Settings, shorts: bool, today: i64) -> bool {
+    s.limit_strict && extra(s, shorts, today) > 0.0
+}
+
+/// Allows more for today; only once when limits are strict.
 pub fn allow(s: &mut Settings, shorts: bool, seconds: f64, today: i64) {
-    if extra(s, shorts, today) > 0.0 {
+    if no_more(s, shorts, today) {
         return;
     }
     if s.limits.extra_day != today {
@@ -101,6 +107,7 @@ mod tests {
     fn with(limit_day: u32) -> Settings {
         Settings {
             limit_day,
+            limit_strict: true,
             ..Default::default()
         }
     }
@@ -122,6 +129,22 @@ mod tests {
         // From none at all, any limit is stricter.
         choose(&mut s, false, 15, 0, 6);
         assert_eq!(s.limit_day, 15);
+    }
+
+    #[test]
+    fn nothing_waits_unless_limits_are_strict() {
+        let mut s = with(60);
+        choose(&mut s, false, 90, 60, 5);
+        assert_eq!(s.limit_day, 60);
+        s.limit_strict = false;
+        assert!(settle(&mut s, 5));
+        assert_eq!((s.limit_day, waits(&s, false)), (90, false));
+        choose(&mut s, false, 0, 90, 5);
+        assert_eq!((s.limit_day, waits(&s, false)), (0, false));
+        allow(&mut s, false, 900.0, 5);
+        allow(&mut s, false, 1800.0, 5);
+        assert_eq!(extra(&s, false, 5), 1800.0);
+        assert!(!no_more(&s, false, 5));
     }
 
     #[test]

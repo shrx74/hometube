@@ -32,7 +32,7 @@ impl App {
         title(ui, "That's your limit for today", &pal);
         note(ui, &self.limit_words(shorts), &pal);
         let enough = "Stop for today";
-        let stop = if self.had_more(shorts) {
+        let stop = if self.no_more(shorts) {
             one(ui, enough, &pal).then_some(true)
         } else {
             either(ui, "15 more minutes", enough, &pal)

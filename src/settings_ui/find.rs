@@ -18,7 +18,7 @@ pub struct Find {
 }
 
 /// Other words people use for the same thing.
-const ALSO: [(&str, &str); 22] = [
+const ALSO: [(&str, &str); 23] = [
     ("Mode", "dark light night theme colour color"),
     ("Interface size", "zoom scale bigger smaller text dpi"),
     ("Accent color", "colour theme"),
@@ -37,6 +37,7 @@ const ALSO: [(&str, &str); 22] = [
     ),
     ("Watching per day", "limit timer screen time wellbeing"),
     ("Shorts per day", "limit timer screen time wellbeing"),
+    ("Strict limits", "tomorrow extra time screen time wellbeing"),
     ("Break reminder", "rest pause wellbeing timer"),
     ("Count what I watch", "statistics tracking usage"),
     ("Proxy", "tor vpn socks"),

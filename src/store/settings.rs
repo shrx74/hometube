@@ -176,6 +176,8 @@ pub struct Settings {
     /// Minutes a day, for everything and for Shorts alone; 0 is no limit.
     pub limit_day: u32,
     pub limit_shorts: u32,
+    /// A looser limit waits until tomorrow, and extra time is given once a day.
+    pub limit_strict: bool,
     pub limits: crate::limits::Limits,
     /// Shortcuts that differ from the usual ones: what they do, and the keys.
     pub keys: BTreeMap<String, Vec<String>>,
@@ -464,6 +466,7 @@ impl Default for Settings {
             break_pause: true,
             limit_day: 0,
             limit_shorts: 0,
+            limit_strict: false,
             limits: Default::default(),
             keys: BTreeMap::new(),
             seek_small: 5,

@@ -29,7 +29,8 @@ Small things that are easy to miss.
   the video, or press `B`. The time beside a note is the moment you are at; click it to make the
   note about the whole video instead. Click a saved time to jump there.
 - **Stats** count watch time, channels, Shorts and scrolling, on your computer only. Turn them off,
-  delete them, or set daily limits and break reminders in Settings › Focus.
+  delete them, or set daily limits and break reminders in Settings › Focus. **Strict limits** there
+  makes a looser limit wait until tomorrow.
 - **Sharing** gives an Invidious or a YouTube link, also starting where you are. Invidious links go
   through `redirect.invidious.io`, where friends pick a public server, since yours is only at home.
 

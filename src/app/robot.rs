@@ -1116,6 +1116,8 @@ mod tests {
     #[test]
     fn a_menu_says_what_is_chosen_in_it() {
         let mut r = Robot::with(Mood::Fine, library);
+        r.app.store.data.settings.landing = "subscriptions".into();
+        r.app.store.data.settings.no_shorts = true;
         r.go(Route::Settings);
         let start = r
             .find("Start page: Subscriptions")
@@ -1520,22 +1522,27 @@ mod tests {
     #[test]
     fn extra_time_is_for_the_profile_that_took_it() {
         let mut r = Robot::with(Mood::Fine, library);
+        let today = crate::stats::today();
+        let extra = |r: &Robot| crate::limits::extra(&r.app.store.data.settings, false, today);
         r.app.store.data.settings.limit_day = 60;
         r.app.allow_more(false);
-        assert!(r.app.had_more(false));
+        assert!(extra(&r) > 0.0);
         let id = r.app.store.create_account("Kid", 1, "");
         let c = r.ctx.clone();
         r.app.switch_account(&c, &id);
-        assert!(!r.app.had_more(false));
+        assert_eq!(extra(&r), 0.0);
     }
 
     #[test]
-    fn a_second_quarter_of_an_hour_is_not_offered() {
+    fn a_strict_limit_offers_no_second_quarter_of_an_hour() {
         let mut r = Robot::with(Mood::Fine, library);
         r.app.store.data.settings.limit_day = 60;
-        r.ask(Dialog::Limit(false));
-        r.press("15 more minutes");
-        assert!(r.app.ask.dialog.is_none() && r.app.had_more(false));
+        for _ in 0..2 {
+            r.ask(Dialog::Limit(false));
+            r.press("15 more minutes");
+            assert!(r.app.ask.dialog.is_none() && !r.app.no_more(false));
+        }
+        r.app.store.data.settings.limit_strict = true;
         r.ask(Dialog::Limit(false));
         assert!(r.find("15 more minutes").is_none());
         r.press("Stop for today");

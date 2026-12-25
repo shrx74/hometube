@@ -562,7 +562,7 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// A quarter of an hour on top of what was watched so far today. Only once a day.
+    /// A quarter of an hour on top of what was watched so far today.
     pub fn allow_more(&mut self, shorts: bool) {
         let st = &self.store.data.settings;
         let limit = if shorts {
@@ -577,9 +577,9 @@ impl App {
         self.store.touch();
     }
 
-    /// Whether today's extra time was taken already.
-    pub fn had_more(&self, shorts: bool) -> bool {
-        limits::extra(&self.store.data.settings, shorts, stats::today()) > 0.0
+    /// Whether limits are strict and today's extra time was taken already.
+    pub fn no_more(&self, shorts: bool) -> bool {
+        limits::no_more(&self.store.data.settings, shorts, stats::today())
     }
 
     pub fn limit_words(&self, shorts: bool) -> String {
@@ -588,7 +588,7 @@ impl App {
             stats::span(self.watched_today(shorts)),
             if shorts { "Shorts" } else { "videos" }
         );
-        if self.had_more(shorts) {
+        if self.no_more(shorts) {
             said + " The extra 15 minutes are in there."
         } else {
             said
