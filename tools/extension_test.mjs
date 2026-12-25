@@ -81,11 +81,11 @@ class Browser {
     });
   }
 
-  send(method, params = {}, sessionId) {
+  send(method, params = {}, sessionId, seconds = 15) {
     const id = ++this.next;
     this.child.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
     return new Promise((ok, no) => {
-      const late = setTimeout(() => no(new Error(`${method}: no answer`)), 15000);
+      const late = setTimeout(() => no(new Error(`${method}: no answer`)), seconds * 1000);
       this.waiting.set(id, (m) => {
         clearTimeout(late);
         if (m.error) no(new Error(`${method}: ${m.error.message}`));
@@ -189,6 +189,8 @@ async function inBrowser(program, always, trials) {
   }
   const browser = new Browser(program, dir, server.address().port);
   try {
+    // The first start on a new computer can take long, and says nothing about the extension.
+    await browser.send("Browser.getVersion", {}, undefined, 90);
     const { id } = await browser.send("Extensions.loadUnpacked", { path });
     await trials(browser, id);
   } finally {
