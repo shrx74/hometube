@@ -535,15 +535,17 @@ fn a_damaged_library_is_noticed_and_left_alone() {
 }
 
 /// Libraries as the released versions wrote them with their own code. 0.1.1 and 0.1.2 had
-/// the same as 0.1.0.
-const RELEASED: [(&str, &str); 2] = [
+/// the same as 0.1.0, and 0.3.1 and 0.3.2 the same as 0.3.0.
+const RELEASED: [(&str, &str); 3] = [
     ("0.1.0", include_str!("../old/library-0.1.0.sql")),
     ("0.2.0", include_str!("../old/library-0.2.0.sql")),
+    ("0.3.0", include_str!("../old/library-0.3.0.sql")),
 ];
 
 #[test]
 fn a_library_of_every_released_version_comes_along() {
     for (version, sql) in RELEASED {
+        let first = version == "0.1.0";
         for password in [false, true] {
             let dir = tmp_dir("released");
             let path = dir.join(DB_FILE);
@@ -561,8 +563,8 @@ fn a_library_of_every_released_version_comes_along() {
                 // As loud as 0.5 was then.
                 assert_eq!((d.settings.quality, d.settings.volume), (720, 0.125));
                 assert_eq!(d.settings.theme, "nord");
-                assert_eq!(d.settings.strict_server_only, version == "0.2.0");
-                assert_eq!(d.settings.through_server, version == "0.2.0");
+                assert_eq!(d.settings.strict_server_only, !first);
+                assert_eq!(d.settings.through_server, !first);
                 assert!(d.unread.settings.is_empty());
                 let names: Vec<_> = d.subs.iter().map(|s| s.name.as_str()).collect();
                 assert_eq!(names, ["O'Hara", "Pine & Paper"]);
@@ -577,11 +579,11 @@ fn a_library_of_every_released_version_comes_along() {
                 assert_eq!(d.blocked_channels[0].name, "Loud");
                 assert_eq!(d.blocked_keywords, ["prank"]);
                 assert_eq!(d.sponsor_allowlist.len(), 1);
-                let n = usize::from(version == "0.2.0");
+                let n = usize::from(!first);
                 // What this start adds is there at the next one.
-                let more = if version == "0.2.0" { 0 } else { start - 1 };
+                let more = if first { start - 1 } else { 0 };
                 assert_eq!((d.notes.len(), d.stats.len()), (n + more, n));
-                if version != "0.2.0" {
+                if first {
                     db.send(DbOp::UpsertNote(Note {
                         id: format!("new{start}"),
                         ..Default::default()
@@ -591,12 +593,14 @@ fn a_library_of_every_released_version_comes_along() {
                 assert!(db.flush());
                 drop(db);
                 let names: Vec<_> = std::fs::read_dir(dir.join("backups"))
-                    .unwrap()
+                    .into_iter()
+                    .flatten()
                     .flatten()
                     .map(|e| e.file_name().into_string().unwrap())
                     .collect();
                 let before = names.iter().filter(|n| n.starts_with("before-update"));
-                assert_eq!(before.count(), 1, "one copy from before, not one per start");
+                // One copy from before, not one per start; none where the layout is today's.
+                assert_eq!(before.count(), usize::from(version != "0.3.0"));
                 assert!(names.iter().all(|n| n.ends_with(".vault") == password));
             }
             let _ = std::fs::remove_dir_all(&dir);
