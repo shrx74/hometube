@@ -309,6 +309,10 @@ pub(super) fn together(
         (Ok(a), Ok(mut d)) => {
             let (v, from) = (&mut d.video, a.video);
             (v.avatar, v.verified) = (from.avatar, from.verified || v.verified);
+            if v.live && !from.title.is_empty() {
+                // yt-dlp puts the date and time behind the title of a livestream.
+                v.title = from.title.clone();
+            }
             for (mine, other) in [
                 (&mut v.title, from.title),
                 (&mut v.author, from.author),

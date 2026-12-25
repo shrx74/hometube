@@ -293,6 +293,13 @@ fn a_video_that_does_not_play_can_still_be_read_about() {
         ("From yt-dlp", "Blender")
     );
     assert!(!d.related.is_empty() && d.problem.is_none());
+    let mut live = how().unwrap();
+    (live.video.live, live.video.title) = (true, "Big Buck Bunny 2026-12-25 05:30".into());
+    let d = together(around(), Ok(live)).unwrap();
+    assert!(
+        d.video.title.starts_with("Big Buck Bunny 60fps"),
+        "without the date"
+    );
     let d = together(around(), Err("Private video.".into())).unwrap();
     assert_eq!(d.problem.as_deref(), Some("Private video."));
     assert!(together(Err("offline".into()), how())
