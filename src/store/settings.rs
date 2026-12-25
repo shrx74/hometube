@@ -18,13 +18,18 @@ pub fn zoom_step(cur: f32, up: bool) -> f32 {
     next.unwrap_or(if up { ZOOM_MAX } else { ZOOM_MIN })
 }
 
-pub const LANDINGS: [(&str, &str); 5] = [
+const LANDINGS: [(&str, &str); 5] = [
     ("home", "Home"),
     ("subscriptions", "Subscriptions"),
     ("playlists", "Playlists"),
     ("later", "Watch later"),
     ("history", "History"),
 ];
+
+/// The pages that can be the first one.
+pub fn landings(no_home: bool) -> &'static [(&'static str, &'static str)] {
+    &LANDINGS[usize::from(no_home)..]
+}
 
 /// Stands where a proxy was that couldn't be read.
 pub(super) const UNREADABLE: &str = "couldn't be read:";
@@ -109,6 +114,8 @@ pub struct Settings {
     pub dearrow_thumbs: bool,
     pub dearrow_server: String,
     // Distraction-free settings
+    /// No Home page: what was chosen by the person comes first, not what somebody recommends.
+    pub hide_home: bool,
     pub hide_related: bool,
     pub hide_comments: bool,
     pub hide_chat: bool,
@@ -375,6 +382,7 @@ impl Default for Settings {
             dearrow_title_case: false,
             dearrow_thumbs: false,
             dearrow_server: crate::sponsor::SERVER.into(),
+            hide_home: false,
             hide_related: false,
             hide_comments: false,
             hide_chat: false,

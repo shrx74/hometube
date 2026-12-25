@@ -33,7 +33,7 @@ impl App {
         if stop {
             self.with_stage(ui.ctx(), |app| {
                 if app.route() == Route::Shorts {
-                    app.acts.push(Act::Go(Route::Home));
+                    app.acts.push(Act::Go(app.landing()));
                 }
             });
         } else {

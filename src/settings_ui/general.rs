@@ -45,8 +45,16 @@ impl App {
                 s.scroll_speed = (picked.round() as usize).min(3);
             }
 
-            let pages = &crate::store::LANDINGS;
-            word_row(ui, "landing", "Start page", "", pages, &mut s.landing, &pal);
+            let pages = crate::store::landings(s.hide_home);
+            let shown = match &*s.landing {
+                "home" if s.hide_home => "subscriptions",
+                chosen => chosen,
+            };
+            let mut first = shown.to_string();
+            word_row(ui, "landing", "Start page", "", pages, &mut first, &pal);
+            if first != shown {
+                s.landing = first;
+            }
             ui.add_space(6.0);
             toggle_grid(
                 ui,

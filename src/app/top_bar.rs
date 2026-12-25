@@ -24,7 +24,7 @@ impl App {
         let hide_logo = self.store.data.settings.hide_logo;
         let compact_logo = bar.width() < 560.0;
         if !hide_logo && self.logo(ui, pos2(bar.left() + 72.0, mid), compact_logo) {
-            self.acts.push(Act::Go(Route::Home));
+            self.acts.push(Act::Go(self.landing()));
         }
 
         // Right side: create, notifications, account.
@@ -154,7 +154,7 @@ impl App {
             Rect::from_min_size(at - vec2(4.0, 20.0), vec2(w + 36.0, 40.0)),
             "logo",
         )
-        .link_to("Home")
+        .link_to("Start page")
         .clicked()
     }
 }

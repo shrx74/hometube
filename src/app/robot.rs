@@ -1372,4 +1372,49 @@ mod tests {
             "no look for new videos"
         );
     }
+
+    /// Every page the app can be on, in all tabs, also those that are a step back or closed.
+    fn pages(r: &Robot) -> Vec<Route> {
+        let (a, t) = (&r.app, &r.app.tabs);
+        let mine = t.past.iter().chain(&t.future).chain([&t.now]);
+        let all = t.all.iter().chain(t.closed.iter().map(|(_, t)| t));
+        let others = all.flat_map(|t| t.past.iter().chain(&t.future).chain([&t.now]));
+        let mut out: Vec<Route> = mine.chain(others).filter_map(|e| e.route.clone()).collect();
+        out.push(a.landing());
+        out
+    }
+
+    #[test]
+    fn nothing_leads_to_a_hidden_home() {
+        let mut r = Robot::with(Mood::Fine, library);
+        r.go(Route::Home);
+        r.go(Route::Subscriptions);
+        r.app.acts.push(Act::NewTab);
+        r.frames(6);
+        r.go(Route::Settings);
+        let before = r.app.store.data.settings.clone();
+        assert!(pages(&r).contains(&Route::Home), "it was there before");
+        r.app.store.data.settings.hide_home = true;
+        let c = r.ctx.clone();
+        r.app.settings_changed(&c, &before);
+        r.frames(6);
+        for size in [1440.0, 900.0] {
+            r.size.x = size;
+            r.frames(4);
+            assert!(r.find("Home").is_none(), "not in the menu, {size} wide");
+        }
+        for act in [Act::Go(Route::Home), Act::NewTab, Act::Go(Route::Shorts)] {
+            r.app.acts.push(act);
+            r.frames(6);
+            assert_eq!(r.app.route(), Route::Subscriptions);
+        }
+        for named in ["home", "shorts"] {
+            r.go(Route::History);
+            r.app.open_named(named);
+            r.frames(6);
+            assert_eq!(r.app.route(), Route::Subscriptions, "{named}");
+        }
+        let all = pages(&r);
+        assert!(!all.contains(&Route::Home), "{all:?}");
+    }
 }

@@ -7,12 +7,28 @@ use crate::widgets::*;
 use eframe::egui::{self};
 
 impl App {
-    /// The page that a new window or tab starts with.
+    /// The page everything begins with: a new tab, the logo, and what stands in for a page that
+    /// isn't shown.
     pub fn landing(&self) -> Route {
-        if self.opts.screenshot.is_some() {
-            return Route::Home;
+        let name = match self.opts.screenshot {
+            Some(_) => "home",
+            None => &self.store.data.settings.landing,
+        };
+        landing(name, self.home_open())
+    }
+
+    /// Whether there is a Home page at the moment.
+    pub fn home_open(&self) -> bool {
+        !self.store.data.settings.hide_home
+    }
+
+    /// The page itself, or the first one where it isn't to be shown.
+    pub fn allowed(&self, route: Route) -> Route {
+        match route {
+            Route::Home if !self.home_open() => self.landing(),
+            Route::Shorts if self.no_shorts() => self.landing(),
+            r => r,
         }
-        landing(&self.store.data.settings.landing)
     }
 
     /// Opens a page named on the command line: a video address or "search:cats", "history"…
@@ -20,8 +36,7 @@ impl App {
         let (name, rest) = what.split_once(':').unwrap_or((what, ""));
         let route = match name {
             "home" => Route::Home,
-            "shorts" if !self.no_shorts() => Route::Shorts,
-            "shorts" => Route::Home,
+            "shorts" => Route::Shorts,
             "subscriptions" => Route::Subscriptions,
             "history" => Route::History,
             "you" => Route::You,
@@ -65,6 +80,7 @@ impl App {
     }
 
     pub fn entry_for(&mut self, route: Route) -> Entry {
+        let route = self.allowed(route);
         self.tabs.next_key += 1;
         let mut e = Entry {
             key: self.tabs.next_key,
@@ -76,6 +92,7 @@ impl App {
     }
 
     pub(super) fn go(&mut self, ctx: &egui::Context, route: Route) {
+        let route = self.allowed(route);
         if !self.tabs.behind {
             self.preview.stop();
             self.moves.swipe.cancel();
@@ -175,7 +192,7 @@ impl App {
     pub fn leave_watch(&mut self) {
         self.playing.keep_going = true;
         let back = last_without_video(self.tabs.past.iter().filter_map(|e| e.route.as_ref()));
-        self.acts.push(Act::Go(back));
+        self.acts.push(Act::Go(back.unwrap_or(self.landing())));
     }
 
     pub fn refresh_page(&mut self, ctx: &egui::Context) {
@@ -207,13 +224,14 @@ impl App {
     }
 }
 
-/// The page that was chosen in Settings to begin with.
-fn landing(name: &str) -> Route {
+/// The page that was chosen in Settings to begin with. `home` is false when that one is hidden.
+fn landing(name: &str, home: bool) -> Route {
     match name {
         "subscriptions" => Route::Subscriptions,
         "playlists" => Route::Playlists,
         "later" => Route::Later,
         "history" => Route::History,
+        _ if !home => Route::Subscriptions,
         _ => Route::Home,
     }
 }
@@ -235,11 +253,10 @@ fn settings_part(name: &str) -> usize {
 }
 
 /// The page to go back to while the video goes on in the corner: the last one that shows none.
-fn last_without_video<'a>(past: impl DoubleEndedIterator<Item = &'a Route>) -> Route {
+fn last_without_video<'a>(past: impl DoubleEndedIterator<Item = &'a Route>) -> Option<Route> {
     past.rev()
         .find(|r| !matches!(r, Route::Watch(_) | Route::Shorts))
         .cloned()
-        .unwrap_or(Route::Home)
 }
 
 #[cfg(test)]
@@ -256,16 +273,17 @@ mod tests {
             Route::Shorts,
             watch("b"),
         ];
-        assert_eq!(last_without_video(past.iter()), Route::Liked);
-        assert_eq!(last_without_video(past[2..].iter()), Route::Home);
-        assert_eq!(last_without_video([].iter()), Route::Home);
+        assert_eq!(last_without_video(past.iter()), Some(Route::Liked));
+        assert_eq!(last_without_video(past[2..].iter()), None);
+        assert_eq!(last_without_video([].iter()), None);
     }
 
     #[test]
     fn unknown_names_lead_to_the_first_page() {
         // A later version may know more of them, and settings can be edited by hand.
-        assert_eq!(landing("something new"), Route::Home);
-        assert_eq!(landing("later"), Route::Later);
+        assert_eq!(landing("something new", true), Route::Home);
+        assert_eq!(landing("home", false), Route::Subscriptions);
+        assert_eq!(landing("later", false), Route::Later);
         assert_eq!(settings_part("something new"), 0);
         assert_eq!(settings_part("proxy"), settings_part("advanced"));
         let all = "appearance playback advanced profiles focus privacy sponsor downloads shortcuts";

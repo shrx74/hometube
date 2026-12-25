@@ -71,6 +71,7 @@ impl App {
         ]
         .into_iter()
         .filter(|row| match row.3 {
+            Route::Home => self.home_open(),
             Route::Shorts => self.in_guide("shorts"),
             Route::Subscriptions => self.in_guide("subscriptions"),
             Route::Downloads => self.in_guide("downloads"),
@@ -127,7 +128,9 @@ impl App {
         crate::focus::follow(ui);
         let mut go = Vec::new();
         ui.add_space(12.0);
-        self.guide_row(ui, &mut go, ICON_HOME, "Home", Route::Home);
+        if self.home_open() {
+            self.guide_row(ui, &mut go, ICON_HOME, "Home", Route::Home);
+        }
         if self.in_guide("shorts") {
             self.guide_row(ui, &mut go, ICON_BOLT, "Shorts", Route::Shorts);
         }
@@ -347,7 +350,7 @@ impl App {
                     self.menu.drawer = false;
                 }
                 if self.logo(ui, pos2(panel.left() + 72.0, panel.top() + 28.0), false) {
-                    self.acts.push(Act::Go(Route::Home));
+                    self.acts.push(Act::Go(self.landing()));
                 }
                 let mut list = panel;
                 list.min.y += 56.0;

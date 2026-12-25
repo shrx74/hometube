@@ -734,7 +734,7 @@ impl App {
     }
 
     /// Goes through the pages of all tabs, except the one that is on screen now. The change
-    /// returns false for a page that has to go; a tab that shows such a page goes Home.
+    /// returns false for a page that has to go; a tab that shows such a page gets the first one.
     pub fn change_pages(&mut self, change: impl Fn(&mut Self, &mut Entry) -> bool) {
         let all = |app: &mut Self, list: &mut Vec<Entry>| {
             let mut kept = std::mem::take(list);
@@ -767,7 +767,7 @@ impl App {
                 None => {
                     self.tabs.spare.extend(t.release());
                     t.watch = None;
-                    self.entry_for(Route::Home)
+                    self.entry_for(self.landing())
                 }
             };
         }

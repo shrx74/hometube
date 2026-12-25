@@ -44,6 +44,11 @@ impl App {
                 ui,
                 &pal,
                 &mut [
+                    (
+                        "Home",
+                        "HomeTube begins with Subscriptions",
+                        &mut s.hide_home,
+                    ),
                     ("Related videos", "", &mut s.hide_related),
                     ("Comments", "", &mut s.hide_comments),
                     ("Live chat", "", &mut s.hide_chat),

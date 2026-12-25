@@ -91,7 +91,8 @@ impl App {
             self.feed.videos = Load::Idle;
         }
         let shorts = now.no_shorts != before.no_shorts;
-        if !shorts && now.home_history == before.home_history {
+        let home = now.hide_home != before.hide_home;
+        if !shorts && !home && now.home_history == before.home_history {
             return;
         }
         self.api.no_shorts.store(now.no_shorts, Ordering::Relaxed);
@@ -100,6 +101,9 @@ impl App {
         }
         self.change_pages(|app, e| {
             if now.no_shorts && !without_shorts(e) {
+                return false;
+            }
+            if !app.home_open() && e.route == Some(Route::Home) {
                 return false;
             }
             if e.feed.is_some() {

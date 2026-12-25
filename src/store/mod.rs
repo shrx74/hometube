@@ -18,7 +18,7 @@ pub use channels::Blocked;
 pub use data::{BlockedChannel, Data, List, Note, Profile, Removed, Seen, Sub, NOTE_LETTERS};
 pub use seen::History;
 use settings::UNREADABLE;
-pub use settings::{zoom_step, Settings, LANDINGS, ZOOM_MAX, ZOOM_MIN};
+pub use settings::{landings, zoom_step, Settings, ZOOM_MAX, ZOOM_MIN};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

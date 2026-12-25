@@ -159,13 +159,9 @@ impl App {
             return None;
         }
         let kept = Kept::read(&self.store.data.tabs)?;
-        let no_shorts = self.no_shorts();
         self.tabs.all.clear();
         for (i, k) in kept.tabs.iter().enumerate() {
-            let page = match k.page.clone() {
-                Some(Route::Shorts) if no_shorts => Route::Home,
-                p => p.unwrap_or(Route::Home),
-            };
+            let page = self.allowed(k.page.clone().unwrap_or(Route::Home));
             let query = match &page {
                 Route::Search(q) => q.clone(),
                 _ => String::new(),
