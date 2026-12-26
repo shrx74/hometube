@@ -163,6 +163,7 @@ impl App {
             }
             self.controls(&mut c, rect, &s, mode);
         }
+        self.nerd_stats(ui, rect, mode, now);
     }
 
     /// The video, or its thumbnail until there is a picture and while only the sound plays.
@@ -195,14 +196,22 @@ impl App {
     }
 
     fn picture_clicks(&mut self, ui: &Ui, rect: Rect, mode: Mode, now: f64) {
-        let Some(w) = &self.playing.watch else { return };
+        if self.playing.watch.is_none() {
+            return;
+        }
         let surface = ui
             .interact(rect, ui.scope_id().with("video"), Sense::click())
             .button("The video: play or pause");
         if surface.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
             self.playing.screen.moved = now;
         }
-        if surface.clicked() {
+        // Like everywhere, the click that closes a menu does nothing else.
+        let closes = mode != Mode::Mini && self.picture_menu(&surface);
+        if closes {
+            self.playing.screen.moved = now;
+        }
+        let Some(w) = &self.playing.watch else { return };
+        if surface.clicked() && !closes {
             if self.playing.screen.menu.is_some() {
                 self.playing.screen.menu = None;
             } else if mode == Mode::Mini {
@@ -508,7 +517,8 @@ mod tests {
     #[test]
     fn the_way_to_the_highlight_comes_and_goes_with_the_controls() {
         use crate::app::robot::{Mood, Robot};
-        let mut r = Robot::new(Mood::Fine);
+        // The invented video can't be played, and an answer about it would end in saying so.
+        let mut r = Robot::new(Mood::Silent);
         r.go(Route::Watch("demo0000001".into()));
         r.until("the video is there", |r| r.app.playing.watch.is_some());
         let highlight = crate::sponsor::Segment {

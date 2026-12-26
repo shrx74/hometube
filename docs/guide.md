@@ -27,6 +27,7 @@ Small things that are easy to miss.
 
 - **Livestreams** play close to live. You can go back in a stream and return with the **Live** button.
 - Hold `Space` to watch at double speed until you let go; a short press plays or pauses.
+- **Stats for nerds**: right-click the video, or press `Shift+I`, for its resolution, codecs, buffer and more.
 - **Watch later** keeps notes, as many as you like per video. Write them in the **Save** menu, under
   the video, or press `B`. The time beside a note is the moment you are at; click it to make the
   note about the whole video instead. Click a saved time to jump there.

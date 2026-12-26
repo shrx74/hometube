@@ -165,6 +165,10 @@ impl App {
             }
             Do::Subtitles => self.toggle_captions(ctx),
             Do::Transcript if on_page => self.toggle_transcript(ctx),
+            Do::Nerds if on_page => {
+                let on = &mut self.playing.screen.nerds;
+                *on = !*on;
+            }
             Do::Shot if on_page => self.take_video_screenshot(ctx),
             Do::Note => {
                 if let Some(w) = &self.playing.watch {

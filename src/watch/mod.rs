@@ -4,6 +4,7 @@ mod captions;
 mod comments;
 mod controls;
 mod menus;
+mod nerds;
 mod opening;
 mod page;
 mod player;
@@ -232,6 +233,9 @@ pub struct Screen {
     pub drag: Option<f64>,
     flash: Option<(MaterialIcon, f64)>,
     pub looping: bool,
+    /// "Stats for nerds" is open, and when its numbers were last asked for.
+    pub nerds: bool,
+    nerds_at: f64,
     sponsor_muted: bool,
     /// The subtitles' bottom margin last given to the player (raised above the controls).
     sub_margin: i32,
@@ -259,6 +263,8 @@ impl Default for Screen {
             drag: None,
             flash: None,
             looping: false,
+            nerds: false,
+            nerds_at: -10.0,
             sponsor_muted: false,
             sub_margin: player::SUB_MARGIN,
         }

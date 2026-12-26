@@ -10,6 +10,7 @@ use eframe::egui::{
     Color32, ColorImage, Context, TextureHandle, TextureId, TextureOptions, ViewportId,
 };
 use eframe::glow::{self, HasContext};
+use std::collections::HashMap;
 use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -97,6 +98,8 @@ struct Fns {
     wait_event: unsafe extern "C" fn(Handle, c_double) -> *mut Event,
     wakeup: unsafe extern "C" fn(Handle),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    get_property_string: unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
     terminate: unsafe extern "C" fn(Handle),
     render_create: unsafe extern "C" fn(*mut Handle, Handle, *mut RenderParam) -> c_int,
     render_callback:
@@ -163,6 +166,8 @@ fn load_fns_uncached() -> Result<Fns, String> {
             wait_event: sym!(b"mpv_wait_event\0"),
             wakeup: sym!(b"mpv_wakeup\0"),
             error_string: sym!(b"mpv_error_string\0"),
+            get_property_string: sym!(b"mpv_get_property_string\0"),
+            free: sym!(b"mpv_free\0"),
             terminate: sym!(b"mpv_terminate_destroy\0"),
             render_create: sym!(b"mpv_render_context_create\0"),
             render_callback: sym!(b"mpv_render_context_set_update_callback\0"),
@@ -221,8 +226,32 @@ impl Default for Status {
 /// The only addresses that a video or a list of its pieces may lead to: they all use the proxy.
 const KINDS_OF_ADDRESSES: &str = "protocol_whitelist=[http,https,tcp,tls,httpproxy,crypto,data]";
 
+/// What the engine says about the video, by the names it has for it.
+pub type Facts = HashMap<&'static str, String>;
+
+/// What "Stats for nerds" shows of it.
+const FACTS: [&str; 16] = [
+    "video-params/w",
+    "video-params/h",
+    "video-params/colormatrix",
+    "video-params/gamma",
+    "container-fps",
+    "video-format",
+    "video-bitrate",
+    "audio-codec-name",
+    "audio-bitrate",
+    "audio-params/samplerate",
+    "audio-params/hr-channels",
+    "hwdec-current",
+    "frame-drop-count",
+    "decoder-frame-drop-count",
+    "cache-speed",
+    "demuxer-cache-duration",
+];
+
 struct Shared {
     status: Mutex<Status>,
+    facts: Mutex<Facts>,
     frame: Mutex<Option<ColorImage>>,
     frame_no: AtomicU64,
     want: Mutex<[usize; 2]>,
@@ -357,6 +386,8 @@ enum Ask {
     Run(Vec<CString>, bool),
     /// Something new to play. The engine answers with the number once it knows about it.
     Load(CString, u64),
+    /// What it can say about the video now.
+    Facts(Arc<Shared>),
     /// The engine knows by now that this one is over.
     Ended(Order),
 }
@@ -401,7 +432,30 @@ fn pass_on(fns: Fns, handle: Handle, ask: Ask) {
             // SAFETY: as above.
             unsafe { (fns.command_async)(handle, number, list.as_ptr()) };
         }
+        Ask::Facts(shared) => {
+            let all = FACTS
+                .iter()
+                .filter_map(|n| Some((*n, property(fns, handle, n)?)));
+            let all: Facts = all.collect();
+            *shared.facts.lock() = all;
+        }
         Ask::Ended(order) => order.give_up(),
+    }
+}
+
+/// `handle` as for `pass_on`. Nothing if the engine doesn't know it, or not now.
+fn property(fns: Fns, handle: Handle, name: &str) -> Option<String> {
+    let name = c(name);
+    // SAFETY: the engine runs. What it gives back is null or a text that ends with a zero and is ours
+    // until it is freed, which happens once, after it was copied.
+    unsafe {
+        let text = (fns.get_property_string)(handle, name.as_ptr());
+        if text.is_null() {
+            return None;
+        }
+        let own = CStr::from_ptr(text).to_string_lossy().into_owned();
+        (fns.free)(text.cast());
+        Some(own)
     }
 }
 
@@ -522,6 +576,7 @@ impl Player {
         }
         let shared = Arc::new(Shared {
             status: Mutex::new(Status::default()),
+            facts: Mutex::default(),
             frame: Mutex::new(None),
             frame_no: AtomicU64::new(0),
             want: Mutex::new(initial_want),
@@ -765,6 +820,7 @@ impl Player {
     fn begin_anew(&self, status: Status) -> u64 {
         let mut s = self.shared.status.lock();
         *s = status;
+        self.shared.facts.lock().clear();
         self.shared.loads.fetch_add(1, Ordering::SeqCst) + 1
     }
 
@@ -848,6 +904,16 @@ impl Player {
         self.begin_anew(Status::default());
         *self.shared.frame.lock() = None;
         self.shared.frame_no.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Has the engine asked for its numbers; `facts` has them a moment later. The engine may need
+    /// a while to answer, so the window doesn't wait for it.
+    pub fn ask_facts(&self) {
+        self.ask(Ask::Facts(self.shared.clone()));
+    }
+
+    pub fn facts(&self) -> Facts {
+        self.shared.facts.lock().clone()
     }
 
     pub fn status(&self) -> Status {
@@ -1629,6 +1695,7 @@ fn nobody_waits_for_a_busy_engine() {
                     Ask::Run(args, _) => args[0].to_string_lossy().into_owned(),
                     Ask::Load(..) => "loadfile".into(),
                     Ask::Ended(_) => "ended".into(),
+                    Ask::Facts(_) => "facts".into(),
                 });
             },
         )

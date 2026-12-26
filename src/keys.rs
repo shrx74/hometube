@@ -30,6 +30,7 @@ pub enum Do {
     Shot,
     Note,
     Transcript,
+    Nerds,
     Search,
     Back,
     Forward,
@@ -77,7 +78,7 @@ pub const GROUPS: [&str; 5] = [
     "Tabs",
 ];
 
-pub const ALL: [Def; 37] = [
+pub const ALL: [Def; 38] = [
     def(
         Do::Pause,
         "pause",
@@ -222,6 +223,14 @@ pub const ALL: [Def; 37] = [
         "Previous tab",
         GROUPS[4],
         &["Ctrl+Shift+Tab", "Ctrl+PageUp"],
+    ),
+    // Last, so that whoever uses these keys for something else keeps that.
+    def(
+        Do::Nerds,
+        "nerds",
+        "Stats for nerds",
+        GROUPS[2],
+        &["Shift+I"],
     ),
 ];
 
