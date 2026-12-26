@@ -358,7 +358,9 @@ pub fn vtt_to_srt(input: &str) -> String {
     };
 
     for line in norm.lines() {
-        if line.trim().is_empty() {
+        // Automatic subtitles begin with a line of just a space, and the first words come after it.
+        let begins = !line.is_empty() && block.last().is_some_and(|l| l.contains("-->"));
+        if line.trim().is_empty() && !begins {
             flush(&mut block, &mut cue_index, &mut out);
         } else {
             block.push(line);
@@ -427,6 +429,18 @@ fn cleanup_ytdlp_temp(raw: &Path, cache: &Path) {
     }
 }
 
+/// Where the server has these subtitles, best place first. YouTube often gives Invidious itself an
+/// empty file or a page that says "Sorry", but not its companion, which gets the videos too.
+/// Servers without one say so at once.
+fn addresses(usual: &str) -> Vec<String> {
+    const PATH: &str = "/api/v1/captions/";
+    let companion = usual
+        .split_once(PATH)
+        .filter(|(server, _)| !server.ends_with("/companion"))
+        .map(|(server, rest)| format!("{server}/companion{PATH}{rest}"));
+    companion.into_iter().chain([usual.to_string()]).collect()
+}
+
 /// Fetches a subtitle file via cache → server captions (non-auto before auto) → yt-dlp.
 pub fn fetch_subtitle(
     api: &Api,
@@ -449,6 +463,7 @@ pub fn fetch_subtitle(
         });
     }
 
+    let mut failed = false;
     let mut candidates: Vec<(bool, u8, &Caption)> = server_captions
         .iter()
         .filter_map(|c| {
@@ -460,7 +475,8 @@ pub fn fetch_subtitle(
     candidates.sort_by_key(|(is_auto, rank, _)| (*is_auto, *rank));
 
     for (_, _, c) in candidates {
-        if let Ok(text) = api.own_text(&c.url) {
+        for address in addresses(&c.url) {
+            let text = api.own_text(&address).unwrap_or_default();
             if is_valid_subtitle_text(&text) {
                 let srt = vtt_to_srt(&text);
                 let dest = cache_file(cache, id, &norm_lang)
@@ -474,6 +490,7 @@ pub fn fetch_subtitle(
                 });
             }
         }
+        failed = true;
     }
 
     if allow_ytdlp {
@@ -497,7 +514,12 @@ pub fn fetch_subtitle(
         });
     }
 
-    Err("No subtitles were available for this video.".into())
+    Err(if failed {
+        "This video has subtitles, but YouTube isn't giving them out right now. Try again later."
+    } else {
+        "This video has no subtitles in this language."
+    }
+    .into())
 }
 
 /// Reads a subtitle file from disk, validates it, and returns normalized SRT text.
@@ -956,6 +978,71 @@ mod tests {
         assert!(is_valid_subtitle_text(
             "1\n00:00:01,000 --> 00:00:02,000\nHello world\n"
         ));
+    }
+
+    /// What YouTube does to a server: the way through the companion works, the usual one gives a
+    /// page or an empty file. And a server from before there was a companion.
+    #[test]
+    fn subtitles_come_from_whichever_part_of_the_server_has_them() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let good = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n";
+        for (companion, usual) in [
+            (good, "<html><title>Sorry...</title></html>"),
+            (good, "WEBVTT\nKind: captions\nLanguage: en\n\n"),
+            ("", good),
+            ("", ""),
+        ] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", l.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for mut c in l.incoming().flatten() {
+                    let mut line = String::new();
+                    BufReader::new(&c).read_line(&mut line).unwrap();
+                    let body = if line.contains(" /companion/api/v1/captions/demo0000001?label=") {
+                        companion
+                    } else {
+                        usual
+                    };
+                    let state = if body.is_empty() { "404 X" } else { "200 X" };
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 {state}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            let dir = std::env::temp_dir().join(format!("hometube-subs-{}", crate::util::now_ms()));
+            let api = Api::with_servers(vec![base.clone()], "");
+            let dl = Downloads::new(&Default::default(), &dir, Default::default(), true, false);
+            let list = [Caption {
+                label: "English (auto-generated)".into(),
+                lang: "en".into(),
+                url: format!(
+                    "{base}/api/v1/captions/demo0000001?label=English+%28auto-generated%29"
+                ),
+            }];
+            let get =
+                |lang: &str| fetch_subtitle(&api, &dl, &dir, "demo0000001", lang, &list, false);
+            let got = get("en");
+            if companion.is_empty() && usual.is_empty() {
+                assert!(got.unwrap_err().contains("has subtitles, but"));
+                assert!(get("de").unwrap_err().contains("no subtitles in this"));
+            } else {
+                assert!(read_as_srt(&got.unwrap().path).unwrap().contains("Hello"));
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn automatic_subtitles_keep_their_first_words() {
+        let vtt = "WEBVTT\n\n00:00:12.559 --> 00:00:14.350\n \nso<00:00:12.759><c> in</c>\n\n\
+                   00:00:14.350 --> 00:00:14.360\nso in\n \n\n\
+                   00:00:14.360 --> 00:00:17.029\nso in\ncollege<00:00:15.360><c> I</c>\n";
+        let srt = vtt_to_srt(vtt);
+        let said = [(12.559, "so in".to_string()), (14.36, "college I".into())];
+        assert_eq!(cues(&srt), said);
+        assert!(one_line(&srt, 40).contains("00:00:12,559 --> 00:00:14,360\nso in"));
     }
 
     #[test]

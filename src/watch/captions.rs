@@ -79,6 +79,7 @@ impl App {
             let id = w.video.id.clone();
             let lang = w
                 .caption
+                .or_else(|| (!caps.is_empty()).then(|| preferred_caption(&caps, &pref)))
                 .and_then(|i| caps.get(i).map(|c| crate::subtitles::clean_lang(&c.lang)))
                 .unwrap_or(pref);
             // One language, one try: the same safeguards as turning subtitles on.
