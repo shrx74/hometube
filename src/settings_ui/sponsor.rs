@@ -98,6 +98,13 @@ impl App {
             );
             if s.sponsor_block {
                 toggle_row(ui, "Skip silently", "", &mut s.sponsor_quiet, &pal);
+                toggle_row(
+                    ui,
+                    "Show highlights",
+                    "Marks the best part of a video, with a button that jumps to it",
+                    &mut s.highlights,
+                    &pal,
+                );
                 for (i, mark) in MARKS.iter().enumerate() {
                     if let Some(m) = kind_row(ui, i, s.sponsor_mode(i), &pal) {
                         s.sponsor.insert(mark.key.into(), m);

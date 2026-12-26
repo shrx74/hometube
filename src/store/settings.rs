@@ -83,6 +83,8 @@ pub struct Settings {
     pub sponsor_block: bool,
     /// Skip SponsorBlock segments without showing the skipped toast message.
     pub sponsor_quiet: bool,
+    /// The best part of a video, as SponsorBlock knows it: a dot on the time line and a button.
+    pub highlights: bool,
     /// What to do per kind of segment, where it differs from the usual.
     pub sponsor: BTreeMap<String, u8>,
     pub sponsor_server: String,
@@ -430,6 +432,7 @@ impl Default for Settings {
             scroll_speed: 1,
             sponsor_block: true,
             sponsor_quiet: false,
+            highlights: true,
             sponsor: BTreeMap::new(),
             sponsor_server: crate::sponsor::SERVER.into(),
             hover_previews: true,

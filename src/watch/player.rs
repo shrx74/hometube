@@ -30,16 +30,14 @@ fn helper_note(part: f32) -> String {
 }
 
 impl App {
-    /// "Sponsor skipped", with a way back, or "Jump to highlight" when a POI marker exists.
-    fn skip_note(&mut self, ui: &mut Ui, rect: Rect, now: f64) {
-        let pos = self.status().pos;
-        let sb_on = self.store.data.settings.sponsor_block;
+    /// "Sponsor skipped", with a way back. Returns whether it is there.
+    fn skip_note(&mut self, ui: &mut Ui, rect: Rect, now: f64) -> bool {
         let sb_quiet = self.store.data.settings.sponsor_quiet;
         let Some(w) = &mut self.playing.watch else {
-            return;
+            return false;
         };
         let Some(all) = w.segments.ready() else {
-            return;
+            return false;
         };
         let dark = Pal::new(true);
 
@@ -74,21 +72,35 @@ impl App {
                         w.kept.insert(i);
                         self.seek_to(from);
                     }
-                    return;
+                    return true;
                 }
             }
         }
+        false
+    }
 
-        // Show "Jump to highlight" pill before the POI timestamp when SponsorBlock has one.
-        if sb_on {
-            if let Some(poi) = highlight_time(all).filter(|&t| t > pos + 2.0) {
-                let label = format!("Jump to highlight ({})", clock(poi));
-                let bw = pill_width(ui, true, &label);
-                let at = pos2(rect.right() - bw - 16.0, rect.bottom() - 120.0);
-                if pill(ui, at, Some(ICON_STAR), &label, Tone::Soft, &dark).clicked() {
-                    self.seek_to(poi);
-                }
-            }
+    /// The way to the best part of the video, until it is reached. It comes and goes with the
+    /// player's other buttons.
+    fn highlight_button(&mut self, ui: &mut Ui, rect: Rect) {
+        let s = &self.store.data.settings;
+        if !(s.sponsor_block && s.highlights) {
+            return;
+        }
+        let pos = self.status().pos;
+        let marks = self.playing.watch.as_ref().and_then(|w| w.segments.ready());
+        let Some(to) = marks
+            .and_then(|m| highlight_time(m))
+            .filter(|&t| t > pos + 2.0)
+        else {
+            return;
+        };
+        let label = format!("Jump to highlight ({})", clock(to));
+        let at = pos2(
+            rect.right() - pill_width(ui, true, &label) - 16.0,
+            rect.bottom() - 120.0,
+        );
+        if pill(ui, at, Some(ICON_STAR), &label, Tone::Soft, &Pal::new(true)).clicked() {
+            self.seek_to(to);
         }
     }
 
@@ -129,10 +141,12 @@ impl App {
         if self.playing.held.is_some_and(|h| h.fast) && mode != Mode::Mini {
             paint_fast_note(ui, rect);
         }
+        let mut place_taken = mode == Mode::Mini;
         if over && mode != Mode::Short {
             self.up_next_card(ui, rect, now, mode);
+            place_taken = true;
         } else if mode != Mode::Mini {
-            self.skip_note(ui, rect, now);
+            place_taken = self.skip_note(ui, rect, now);
         }
 
         let show = self.shows_controls(ui, rect, mode, &s, now);
@@ -144,6 +158,9 @@ impl App {
         if mode == Mode::Mini {
             self.mini_controls(&mut c, rect, &s, a);
         } else if a > 0.01 {
+            if !place_taken {
+                self.highlight_button(&mut c, rect);
+            }
             self.controls(&mut c, rect, &s, mode);
         }
     }
@@ -487,6 +504,38 @@ pub(super) fn glass(ui: &Ui, rect: Rect, strong: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_way_to_the_highlight_comes_and_goes_with_the_controls() {
+        use crate::app::robot::{Mood, Robot};
+        let mut r = Robot::new(Mood::Fine);
+        r.go(Route::Watch("demo0000001".into()));
+        r.until("the video is there", |r| r.app.playing.watch.is_some());
+        let highlight = crate::sponsor::Segment {
+            action: crate::sponsor::Action::Poi,
+            kind: None,
+            from: 42.0,
+            to: 42.0,
+            description: String::new(),
+        };
+        if let Some(w) = &mut r.app.playing.watch {
+            w.segments = Load::Ready(vec![highlight]);
+        }
+        r.app.store.data.settings.sponsor_block = true;
+        let offered = |r: &Robot| r.find("Jump to highlight (0:42)").is_some();
+        r.app.opts.show_controls = true;
+        r.frames(12);
+        assert!(offered(&r));
+        r.app.opts.show_controls = false;
+        r.frames(40);
+        assert!(!offered(&r), "it doesn't lie over the video all the time");
+        r.app.opts.show_controls = true;
+        r.frames(12);
+        assert!(offered(&r));
+        r.app.store.data.settings.highlights = false;
+        r.frames(3);
+        assert!(!offered(&r));
+    }
 
     #[test]
     fn subtitles_make_room_for_the_buttons_and_only_for_them() {

@@ -120,7 +120,7 @@ impl App {
                         track.paint(ui, left..=right, 1.5 + grow, seg.color());
                     }
                 }
-                Action::Poi => {
+                Action::Poi if st.highlights => {
                     let at = pos2(track.x(seg.from), track.bar.center().y);
                     ui.painter()
                         .circle_filled(at, 4.5 + grow * 1.5, seg.color());
